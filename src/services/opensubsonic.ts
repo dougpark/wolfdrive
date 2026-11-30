@@ -1,0 +1,1375 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { dirname } from 'node:path'
+import { Hono, type Context } from 'hono'
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { parseFile } from 'music-metadata'
+import {
+    appSettings,
+    fileTags,
+    mediaDirectories,
+    mediaFiles,
+    playlists,
+    playlistTracks,
+    tags,
+} from '../db/schema'
+import type { db as defaultDb } from '../db'
+import {
+    isGenericAlbumArtist,
+    naturalCompare,
+    parsePathAudioFallback,
+    sortAlbumTracks,
+} from './audioMetadata'
+
+type DbClient = typeof defaultDb
+type AudioRow = typeof mediaFiles.$inferSelect
+
+export const OPENSUBSONIC_SETTINGS_KEY = 'opensubsonic_config'
+const SUBSONIC_API_VERSION = '1.16.1'
+const SERVER_TYPE = 'WolfDrive'
+const SERVER_VERSION = '1.0.0'
+const RATING_TAG_NAMES = ['1-star', '2-star', '3-star', '4-star', '5-star'] as const
+const RATING_TAG_PATTERN = /^([1-5])-star$/
+const STARRED_TAG_NAME = 'starred'
+
+export interface OpenSubsonicConfig {
+    enabled: boolean
+    username: string
+    password: string
+    envManaged?: boolean
+}
+
+export interface OpenSubsonicOptions {
+    userId?: string
+    envUser?: string
+    envPassword?: string
+    triggerScan?: () => Promise<unknown>
+}
+
+interface SubsonicParamBag {
+    get(key: string): string | undefined
+    getAll(key: string): string[]
+}
+
+interface ResolvedTrack {
+    row: AudioRow
+    title: string
+    artist: string
+    albumArtist: string
+    album: string
+    artistId: string
+    albumArtistId: string
+    albumId: string
+    trackNumber: number | null
+    discNumber: number | null
+    year: number | null
+    durationSec: number
+    rating: number
+    starredAt: string | null
+    folderIndex: number
+}
+
+interface VirtualAlbum {
+    id: string
+    name: string
+    artist: string
+    artistId: string
+    year: number | null
+    coverArt: string
+    created: string
+    tracks: ResolvedTrack[]
+    durationSec: number
+    averageRating: number
+}
+
+interface VirtualArtist {
+    id: string
+    name: string
+    coverArt: string
+    albums: VirtualAlbum[]
+    tracks: ResolvedTrack[]
+}
+
+function stableId(prefix: string, key: string): string {
+    const hash = createHash('sha256').update(key.toLowerCase()).digest('hex').slice(0, 16)
+    return `${prefix}_${hash}`
+}
+
+function md5Hex(value: string): string {
+    return new Bun.CryptoHasher('md5').update(value).digest('hex')
+}
+
+function safeStringEqual(a: string, b: string): boolean {
+    const bufA = Buffer.from(a, 'utf8')
+    const bufB = Buffer.from(b, 'utf8')
+    if (bufA.length !== bufB.length) return false
+    return timingSafeEqual(bufA, bufB)
+}
+
+function escapeXml(value: string): string {
+    return value
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;')
+}
+
+function serializeXmlElement(tagName: string, value: unknown): string {
+    if (value === null || value === undefined) return ''
+    if (typeof value !== 'object') {
+        return `<${tagName}>${escapeXml(String(value))}</${tagName}>`
+    }
+    if (Array.isArray(value)) {
+        return value.map((item) => serializeXmlElement(tagName, item)).join('')
+    }
+
+    const attrs: string[] = []
+    const children: string[] = []
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        if (entry === null || entry === undefined) continue
+        if (typeof entry === 'object') {
+            children.push(serializeXmlElement(key, entry))
+        } else {
+            attrs.push(`${key}="${escapeXml(String(entry))}"`)
+        }
+    }
+
+    const attrStr = attrs.length ? ` ${attrs.join(' ')}` : ''
+    if (children.length === 0) return `<${tagName}${attrStr}/>`
+    return `<${tagName}${attrStr}>${children.join('')}</${tagName}>`
+}
+
+export function formatSubsonicResponse(
+    c: Context,
+    format: string,
+    callback: string | undefined,
+    body: Record<string, unknown>,
+    status: 'ok' | 'failed' = 'ok',
+) {
+    const envelope: Record<string, unknown> = {
+        status,
+        version: SUBSONIC_API_VERSION,
+        type: SERVER_TYPE,
+        serverVersion: SERVER_VERSION,
+        openSubsonic: true,
+        ...body,
+    }
+
+    const normalized = format.toLowerCase()
+    if (normalized === 'json') {
+        return c.json({ 'subsonic-response': envelope })
+    }
+    if (normalized === 'jsonp') {
+        const safeCallback = (callback || 'callback').replace(/[^a-zA-Z0-9_$.]/g, '')
+        return new Response(`${safeCallback}(${JSON.stringify({ 'subsonic-response': envelope })});`, {
+            headers: { 'Content-Type': 'application/javascript; charset=utf-8' },
+        })
+    }
+
+    const xmlEnvelope = {
+        xmlns: 'http://subsonic.org/restapi',
+        ...envelope,
+    }
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>${serializeXmlElement('subsonic-response', xmlEnvelope)}`
+    return new Response(xml, {
+        headers: { 'Content-Type': 'application/xml; charset=utf-8' },
+    })
+}
+
+function subsonicError(
+    c: Context,
+    format: string,
+    callback: string | undefined,
+    code: number,
+    message: string,
+) {
+    return formatSubsonicResponse(c, format, callback, { error: { code, message } }, 'failed')
+}
+
+async function parseSubsonicParams(c: Context): Promise<SubsonicParamBag> {
+    const map = new Map<string, string[]>()
+    const add = (key: string, value: string) => {
+        const list = map.get(key)
+        if (list) list.push(value)
+        else map.set(key, [value])
+    }
+
+    const url = new URL(c.req.url)
+    for (const [key, value] of url.searchParams.entries()) {
+        add(key, value)
+    }
+
+    if (c.req.method === 'POST') {
+        const contentType = c.req.header('content-type') || ''
+        if (contentType.includes('application/x-www-form-urlencoded')) {
+            const raw = await c.req.text()
+            const form = new URLSearchParams(raw)
+            for (const [key, value] of form.entries()) {
+                add(key, value)
+            }
+        }
+    }
+
+    return {
+        get: (key: string) => map.get(key)?.[0],
+        getAll: (key: string) => map.get(key) ?? [],
+    }
+}
+
+export async function getOpenSubsonicConfig(
+    db: DbClient,
+    options?: { envUser?: string; envPassword?: string },
+): Promise<OpenSubsonicConfig> {
+    const envUser = options?.envUser?.trim()
+    const envPassword = options?.envPassword
+    if (envUser && envPassword) {
+        return {
+            enabled: true,
+            username: envUser,
+            password: envPassword,
+            envManaged: true,
+        }
+    }
+
+    const [row] = await db
+        .select()
+        .from(appSettings)
+        .where(eq(appSettings.key, OPENSUBSONIC_SETTINGS_KEY))
+        .limit(1)
+
+    if (!row) {
+        return { enabled: false, username: 'wolfdrive', password: '', envManaged: false }
+    }
+
+    try {
+        const parsed = JSON.parse(row.value) as Partial<OpenSubsonicConfig>
+        return {
+            enabled: Boolean(parsed.enabled),
+            username: typeof parsed.username === 'string' && parsed.username.trim()
+                ? parsed.username.trim()
+                : 'wolfdrive',
+            password: typeof parsed.password === 'string' ? parsed.password : '',
+            envManaged: false,
+        }
+    } catch {
+        return { enabled: false, username: 'wolfdrive', password: '', envManaged: false }
+    }
+}
+
+export async function saveOpenSubsonicConfig(
+    db: DbClient,
+    config: { enabled: boolean; username: string; password: string },
+): Promise<OpenSubsonicConfig> {
+    const clean: OpenSubsonicConfig = {
+        enabled: Boolean(config.enabled),
+        username: config.username.trim() || 'wolfdrive',
+        password: config.password,
+        envManaged: false,
+    }
+    const serialized = JSON.stringify({
+        enabled: clean.enabled,
+        username: clean.username,
+        password: clean.password,
+    })
+    await db
+        .insert(appSettings)
+        .values({ key: OPENSUBSONIC_SETTINGS_KEY, value: serialized, updatedAt: new Date().toISOString() })
+        .onConflictDoUpdate({
+            target: appSettings.key,
+            set: { value: serialized, updatedAt: new Date().toISOString() },
+        })
+    return clean
+}
+
+function verifySubsonicAuth(params: SubsonicParamBag, config: OpenSubsonicConfig): boolean {
+    if (!config.enabled || !config.password) return false
+    const u = params.get('u')?.trim()
+    if (!u || !safeStringEqual(u, config.username)) return false
+
+    const token = params.get('t')
+    const salt = params.get('s')
+    if (token && salt) {
+        const expected = md5Hex(config.password + salt)
+        return safeStringEqual(token.toLowerCase(), expected)
+    }
+
+    const rawPassword = params.get('p')
+    if (rawPassword) {
+        const decoded = rawPassword.startsWith('enc:')
+            ? Buffer.from(rawPassword.slice(4), 'hex').toString('utf8')
+            : rawPassword
+        return safeStringEqual(decoded, config.password)
+    }
+
+    return false
+}
+
+/** Stream a file with full HTTP Range (206 Partial Content) support required by iOS AVPlayer. */
+export async function streamFileWithRange(
+    c: Context,
+    filePath: string,
+    mimeType: string,
+    filename: string,
+    disposition: 'inline' | 'attachment' = 'inline',
+): Promise<Response> {
+    const diskFile = Bun.file(filePath)
+    if (!(await diskFile.exists())) {
+        return new Response('File not found', { status: 404 })
+    }
+
+    const totalSize = diskFile.size
+    const ascii = filename.replace(/[^\x20-\x7e]/g, '_').replaceAll('"', '')
+    const contentDisposition = `${disposition}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+    const rangeHeader = c.req.header('range')
+
+    if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+        if (!match) {
+            return new Response(null, {
+                status: 416,
+                headers: { 'Content-Range': `bytes */${totalSize}` },
+            })
+        }
+
+        let start = match[1] ? Number.parseInt(match[1], 10) : 0
+        let end = match[2] ? Number.parseInt(match[2], 10) : totalSize - 1
+
+        if (!match[1] && match[2]) {
+            // Suffix byte range: bytes=-N
+            const suffix = Number.parseInt(match[2], 10)
+            start = Math.max(0, totalSize - suffix)
+            end = totalSize - 1
+        }
+
+        if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || start >= totalSize || end < start) {
+            return new Response(null, {
+                status: 416,
+                headers: { 'Content-Range': `bytes */${totalSize}` },
+            })
+        }
+
+        end = Math.min(end, totalSize - 1)
+        const chunkLength = end - start + 1
+
+        return new Response(diskFile.slice(start, end + 1), {
+            status: 206,
+            headers: {
+                'Content-Type': mimeType || 'application/octet-stream',
+                'Content-Length': String(chunkLength),
+                'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+                'Accept-Ranges': 'bytes',
+                'Content-Disposition': contentDisposition,
+            },
+        })
+    }
+
+    return new Response(diskFile, {
+        status: 200,
+        headers: {
+            'Content-Type': mimeType || 'application/octet-stream',
+            'Content-Length': String(totalSize),
+            'Accept-Ranges': 'bytes',
+            'Content-Disposition': contentDisposition,
+        },
+    })
+}
+
+function formatIsoDate(value: string | number | null | undefined): string {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+        return new Date(value).toISOString()
+    }
+    if (typeof value === 'string' && value.trim()) {
+        const parsed = Date.parse(value)
+        if (!Number.isNaN(parsed)) return new Date(parsed).toISOString()
+    }
+    return new Date().toISOString()
+}
+
+function indexBucketForName(name: string): string {
+    const cleaned = name.replace(/^(the|a|an)\s+/i, '').trim()
+    const first = (cleaned[0] || '#').toUpperCase()
+    return /^[A-Z]$/.test(first) ? first : '#'
+}
+
+function toSubsonicSong(track: ResolvedTrack) {
+    const ext = track.row.extension.toLowerCase()
+    return {
+        id: track.row.id,
+        parent: track.albumId,
+        isDir: false,
+        title: track.title,
+        album: track.album,
+        artist: track.artist,
+        track: track.trackNumber ?? undefined,
+        discNumber: track.discNumber ?? undefined,
+        year: track.year ?? undefined,
+        coverArt: track.row.id,
+        size: track.row.sizeBytes,
+        contentType: track.row.mimeType || 'audio/mpeg',
+        suffix: ext,
+        duration: Math.round(track.durationSec),
+        path: track.row.relativePath,
+        created: formatIsoDate(track.row.mtimeMs || track.row.indexedAt),
+        albumId: track.albumId,
+        artistId: track.artistId,
+        type: 'music',
+        mediaType: 'song',
+        userRating: track.rating > 0 ? track.rating : undefined,
+        starred: track.starredAt ?? undefined,
+    }
+}
+
+function toSubsonicAlbum(album: VirtualAlbum) {
+    return {
+        id: album.id,
+        name: album.name,
+        artist: album.artist,
+        artistId: album.artistId,
+        coverArt: album.coverArt,
+        songCount: album.tracks.length,
+        duration: Math.round(album.durationSec),
+        created: album.created,
+        year: album.year ?? undefined,
+        userRating: album.averageRating > 0 ? Math.round(album.averageRating) : undefined,
+    }
+}
+
+function toSubsonicAlbumAsDirectory(album: VirtualAlbum) {
+    return {
+        id: album.id,
+        parent: album.artistId,
+        isDir: true,
+        title: album.name,
+        name: album.name,
+        album: album.name,
+        artist: album.artist,
+        artistId: album.artistId,
+        coverArt: album.coverArt,
+        songCount: album.tracks.length,
+        duration: Math.round(album.durationSec),
+        created: album.created,
+        year: album.year ?? undefined,
+    }
+}
+
+export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions = {}) {
+    const userId = options.userId ?? 'usr_default'
+    const app = new Hono()
+    let isScanning = false
+
+    async function loadAudioLibrary(musicFolderFilter?: number) {
+        const [dirs, audioRows, tagRows] = await Promise.all([
+            db
+                .select()
+                .from(mediaDirectories)
+                .where(and(eq(mediaDirectories.userId, userId), eq(mediaDirectories.enabled, true)))
+                .orderBy(asc(mediaDirectories.path)),
+            db
+                .select()
+                .from(mediaFiles)
+                .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio'))),
+            db
+                .select({
+                    fileId: fileTags.fileId,
+                    tagName: tags.name,
+                    createdAt: fileTags.createdAt,
+                })
+                .from(fileTags)
+                .innerJoin(tags, eq(tags.id, fileTags.tagId))
+                .where(eq(tags.userId, userId)),
+        ])
+
+        const dirIdsWithAudio = new Set(audioRows.map((row) => row.directoryId))
+        const musicFolders = dirs
+            .filter((dir) => dirIdsWithAudio.has(dir.id))
+            .map((dir, index) => ({
+                id: index + 1,
+                directoryId: dir.id,
+                name: dir.label || dir.path.split('/').filter(Boolean).pop() || dir.path,
+            }))
+        const folderIndexByDirId = new Map(musicFolders.map((f) => [f.directoryId, f.id]))
+
+        const ratingByFile = new Map<string, number>()
+        const starredByFile = new Map<string, string>()
+        for (const row of tagRows) {
+            const match = RATING_TAG_PATTERN.exec(row.tagName)
+            if (match) {
+                ratingByFile.set(row.fileId, Number(match[1]))
+            } else if (row.tagName.toLowerCase() === STARRED_TAG_NAME) {
+                starredByFile.set(row.fileId, formatIsoDate(row.createdAt))
+            }
+        }
+
+        const filteredRows = musicFolderFilter
+            ? audioRows.filter((row) => folderIndexByDirId.get(row.directoryId) === musicFolderFilter)
+            : audioRows
+
+        // Resolve tracks into virtual albums and artists.
+        const rawTracks: ResolvedTrack[] = filteredRows.map((row) => {
+            const { fallbackTitle, fallbackArtist, fallbackAlbum } = parsePathAudioFallback(row.relativePath, row.filename)
+            const title = row.audioTitle?.trim() || fallbackTitle
+            const artist = row.audioArtist?.trim() || row.audioAlbumArtist?.trim() || fallbackArtist || 'Unknown Artist'
+            const album = row.audioAlbum?.trim() || fallbackAlbum || 'Unknown Album'
+            const rawAlbumArtist = row.audioAlbumArtist?.trim() || ''
+            const specificAlbumArtist = !isGenericAlbumArtist(rawAlbumArtist) ? rawAlbumArtist : ''
+            const albumKey = specificAlbumArtist ? `${specificAlbumArtist}::${album}` : `album::${album}`
+            const albumId = stableId('al', albumKey)
+            const artistId = stableId('ar', artist)
+            const albumArtist = specificAlbumArtist || artist
+            const albumArtistId = stableId('ar', albumArtist)
+
+            return {
+                row,
+                title,
+                artist,
+                albumArtist,
+                album,
+                artistId,
+                albumArtistId,
+                albumId,
+                trackNumber: row.audioTrackNumber ?? null,
+                discNumber: row.audioDiscNumber ?? null,
+                year: row.audioYear ?? null,
+                durationSec: row.audioDurationSec ?? 0,
+                rating: ratingByFile.get(row.id) ?? 0,
+                starredAt: starredByFile.get(row.id) ?? null,
+                folderIndex: folderIndexByDirId.get(row.directoryId) ?? 1,
+            }
+        })
+
+        const tracksById = new Map<string, ResolvedTrack>()
+        const albumGroups = new Map<string, ResolvedTrack[]>()
+        for (const track of rawTracks) {
+            tracksById.set(track.row.id, track)
+            const list = albumGroups.get(track.albumId)
+            if (list) list.push(track)
+            else albumGroups.set(track.albumId, [track])
+        }
+
+        const albumsById = new Map<string, VirtualAlbum>()
+        for (const [albumId, tracks] of albumGroups.entries()) {
+            const sorted = sortAlbumTracks(tracks.map((t) => ({
+                ...t,
+                filename: t.row.filename,
+                relativePath: t.row.relativePath,
+                audioAlbum: t.album,
+                audioDiscNumber: t.discNumber,
+                audioTrackNumber: t.trackNumber,
+            })))
+
+            const distinctArtists = new Set(sorted.map((t) => t.artist.toLowerCase()))
+            const explicitAlbumArtist = sorted.find((t) => !isGenericAlbumArtist(t.row.audioAlbumArtist))?.row.audioAlbumArtist?.trim()
+            const albumDisplayArtist = explicitAlbumArtist
+                || (distinctArtists.size > 1 ? 'Various Artists' : sorted[0]!.artist)
+            const albumDisplayArtistId = stableId('ar', albumDisplayArtist)
+
+            const ratedTracks = sorted.filter((t) => t.rating > 0)
+            const averageRating = ratedTracks.length
+                ? ratedTracks.reduce((sum, t) => sum + t.rating, 0) / ratedTracks.length
+                : 0
+
+            const newestMtime = sorted.reduce((max, t) => Math.max(max, t.row.mtimeMs), 0)
+
+            albumsById.set(albumId, {
+                id: albumId,
+                name: sorted[0]!.album,
+                artist: albumDisplayArtist,
+                artistId: albumDisplayArtistId,
+                year: sorted.find((t) => t.year)?.year ?? null,
+                coverArt: sorted[0]!.row.id,
+                created: formatIsoDate(newestMtime),
+                tracks: sorted,
+                durationSec: sorted.reduce((sum, t) => sum + t.durationSec, 0),
+                averageRating,
+            })
+        }
+
+        const artistsById = new Map<string, VirtualArtist>()
+        const ensureArtist = (id: string, name: string, coverArt: string): VirtualArtist => {
+            let artist = artistsById.get(id)
+            if (!artist) {
+                artist = { id, name, coverArt, albums: [], tracks: [] }
+                artistsById.set(id, artist)
+            }
+            return artist
+        }
+
+        for (const track of rawTracks) {
+            const artist = ensureArtist(track.artistId, track.artist, track.row.id)
+            artist.tracks.push(track)
+        }
+
+        for (const album of albumsById.values()) {
+            // Link album to its album artist AND to every contributing track artist
+            // so clicking any artist on a multi-artist album shows that album too.
+            const linkedArtistIds = new Set<string>([album.artistId])
+            ensureArtist(album.artistId, album.artist, album.coverArt)
+            for (const track of album.tracks) {
+                linkedArtistIds.add(track.artistId)
+            }
+            for (const artistId of linkedArtistIds) {
+                const artist = artistsById.get(artistId)
+                if (artist) artist.albums.push(album)
+            }
+        }
+
+        for (const artist of artistsById.values()) {
+            artist.albums.sort((a, b) => naturalCompare(a.name, b.name))
+        }
+
+        return {
+            musicFolders,
+            tracks: rawTracks,
+            tracksById,
+            albums: [...albumsById.values()],
+            albumsById,
+            artists: [...artistsById.values()],
+            artistsById,
+        }
+    }
+
+    async function findOrCreateUserTag(tagName: string) {
+        const slug = tagName.trim().toLowerCase()
+        const [existing] = await db
+            .select()
+            .from(tags)
+            .where(and(eq(tags.userId, userId), eq(tags.slug, slug)))
+            .limit(1)
+        if (existing) return existing
+        const id = `tag_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+        await db.insert(tags).values({ id, userId, name: tagName, slug })
+        const [created] = await db.select().from(tags).where(eq(tags.id, id)).limit(1)
+        return created!
+    }
+
+    async function getPlaylistResponse(playlistId: string, library: Awaited<ReturnType<typeof loadAudioLibrary>>, config: OpenSubsonicConfig) {
+        const [pl] = await db
+            .select()
+            .from(playlists)
+            .where(and(eq(playlists.id, playlistId), eq(playlists.userId, userId)))
+            .limit(1)
+        if (!pl) return null
+
+        const rows = await db
+            .select({ fileId: playlistTracks.fileId })
+            .from(playlistTracks)
+            .where(eq(playlistTracks.playlistId, pl.id))
+            .orderBy(asc(playlistTracks.position))
+
+        const entries = rows
+            .map((r) => library.tracksById.get(r.fileId))
+            .filter((t): t is ResolvedTrack => Boolean(t))
+
+        const duration = Math.round(entries.reduce((sum, t) => sum + t.durationSec, 0))
+        return {
+            id: pl.id,
+            name: pl.name,
+            comment: pl.description || undefined,
+            owner: config.username,
+            public: false,
+            songCount: entries.length,
+            duration,
+            created: formatIsoDate(pl.createdAt),
+            changed: formatIsoDate(pl.updatedAt || pl.createdAt),
+            coverArt: entries[0]?.row.id,
+            entry: entries.map(toSubsonicSong),
+        }
+    }
+
+    async function handleCoverArt(c: Context, id: string): Promise<Response> {
+        const library = await loadAudioLibrary()
+        let track: ResolvedTrack | undefined = library.tracksById.get(id)
+
+        if (!track && id.startsWith('al_')) {
+            track = library.albumsById.get(id)?.tracks[0]
+        } else if (!track && id.startsWith('ar_')) {
+            track = library.artistsById.get(id)?.tracks[0]
+        } else if (!track && id.startsWith('pl_')) {
+            const [first] = await db
+                .select({ fileId: playlistTracks.fileId })
+                .from(playlistTracks)
+                .where(eq(playlistTracks.playlistId, id))
+                .orderBy(asc(playlistTracks.position))
+                .limit(1)
+            if (first) track = library.tracksById.get(first.fileId)
+        }
+
+        if (!track) {
+            return new Response('Cover art not found', { status: 404 })
+        }
+
+        try {
+            const parsed = await parseFile(track.row.path, { duration: false, skipCovers: false })
+            const picture = parsed.common.picture?.[0]
+            if (picture) {
+                return new Response(Buffer.from(picture.data), {
+                    headers: { 'Content-Type': picture.format, 'Cache-Control': 'private, max-age=86400' },
+                })
+            }
+        } catch {
+            // Fall through to folder cover image check
+        }
+
+        const albumDir = dirname(track.row.path)
+        for (const name of ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png']) {
+            const candidate = Bun.file(`${albumDir}/${name}`)
+            if (await candidate.exists()) {
+                return new Response(candidate, {
+                    headers: { 'Content-Type': candidate.type || 'image/jpeg', 'Cache-Control': 'private, max-age=86400' },
+                })
+            }
+        }
+
+        return new Response('Cover art not found', { status: 404 })
+    }
+
+    async function dispatch(c: Context) {
+        const rawAction = c.req.param('action') || ''
+        const action = rawAction.replace(/\.view$/i, '')
+        const params = await parseSubsonicParams(c)
+        const format = params.get('f') || 'xml'
+        const callback = params.get('callback')
+
+        const config = await getOpenSubsonicConfig(db, {
+            envUser: options.envUser,
+            envPassword: options.envPassword,
+        })
+
+        if (!verifySubsonicAuth(params, config)) {
+            return subsonicError(c, format, callback, 40, 'Wrong username or password.')
+        }
+
+        const ok = (body: Record<string, unknown> = {}) => formatSubsonicResponse(c, format, callback, body, 'ok')
+        const fail = (code: number, message: string) => subsonicError(c, format, callback, code, message)
+
+        switch (action) {
+            case 'ping':
+                return ok()
+
+            case 'getLicense':
+                return ok({
+                    license: {
+                        valid: true,
+                        email: `${config.username}@wolfdrive.local`,
+                        licenseExpires: '2099-12-31T23:59:59.000Z',
+                    },
+                })
+
+            case 'getOpenSubsonicExtensions':
+                return ok({
+                    openSubsonicExtensions: [
+                        { name: 'formPost', versions: [1] },
+                    ],
+                })
+
+            case 'getUser':
+                return ok({
+                    user: {
+                        username: config.username,
+                        email: `${config.username}@wolfdrive.local`,
+                        scrobblingEnabled: true,
+                        adminRole: true,
+                        settingsRole: true,
+                        downloadRole: true,
+                        uploadRole: false,
+                        playlistRole: true,
+                        coverArtRole: true,
+                        commentRole: false,
+                        podcastRole: false,
+                        streamRole: true,
+                        jukeboxRole: false,
+                        shareRole: false,
+                        videoConversionRole: false,
+                    },
+                })
+
+            case 'getMusicFolders': {
+                const library = await loadAudioLibrary()
+                return ok({
+                    musicFolders: {
+                        musicFolder: library.musicFolders.map((f) => ({ id: f.id, name: f.name })),
+                    },
+                })
+            }
+
+            case 'getArtists':
+            case 'getIndexes': {
+                const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
+                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+                const buckets = new Map<string, VirtualArtist[]>()
+                for (const artist of library.artists) {
+                    const letter = indexBucketForName(artist.name)
+                    const list = buckets.get(letter)
+                    if (list) list.push(artist)
+                    else buckets.set(letter, [artist])
+                }
+
+                const sortedKeys = [...buckets.keys()].sort((a, b) => {
+                    if (a === '#') return 1
+                    if (b === '#') return -1
+                    return a.localeCompare(b)
+                })
+
+                const index = sortedKeys.map((name) => ({
+                    name,
+                    artist: buckets.get(name)!
+                        .sort((a, b) => naturalCompare(a.name, b.name))
+                        .map((a) => ({
+                            id: a.id,
+                            name: a.name,
+                            coverArt: a.coverArt,
+                            albumCount: a.albums.length,
+                        })),
+                }))
+
+                if (action === 'getIndexes') {
+                    return ok({
+                        indexes: {
+                            lastModified: Date.now(),
+                            ignoredArticles: 'The El La Los Las Le Les',
+                            index,
+                        },
+                    })
+                }
+                return ok({
+                    artists: {
+                        ignoredArticles: 'The El La Los Las Le Les',
+                        index,
+                    },
+                })
+            }
+
+            case 'getArtist': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const library = await loadAudioLibrary()
+                const artist = library.artistsById.get(id)
+                if (!artist) return fail(70, 'Artist not found.')
+                return ok({
+                    artist: {
+                        id: artist.id,
+                        name: artist.name,
+                        coverArt: artist.coverArt,
+                        albumCount: artist.albums.length,
+                        album: artist.albums.map(toSubsonicAlbum),
+                    },
+                })
+            }
+
+            case 'getAlbum': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const library = await loadAudioLibrary()
+                const album = library.albumsById.get(id)
+                if (!album) return fail(70, 'Album not found.')
+                return ok({
+                    album: {
+                        ...toSubsonicAlbum(album),
+                        song: album.tracks.map(toSubsonicSong),
+                    },
+                })
+            }
+
+            case 'getMusicDirectory': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const library = await loadAudioLibrary()
+                const artist = library.artistsById.get(id)
+                if (artist) {
+                    return ok({
+                        directory: {
+                            id: artist.id,
+                            name: artist.name,
+                            child: artist.albums.map(toSubsonicAlbumAsDirectory),
+                        },
+                    })
+                }
+                const album = library.albumsById.get(id)
+                if (album) {
+                    return ok({
+                        directory: {
+                            id: album.id,
+                            parent: album.artistId,
+                            name: album.name,
+                            child: album.tracks.map(toSubsonicSong),
+                        },
+                    })
+                }
+                return fail(70, 'Directory not found.')
+            }
+
+            case 'getSong': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const library = await loadAudioLibrary()
+                const track = library.tracksById.get(id)
+                if (!track) return fail(70, 'Song not found.')
+                return ok({ song: toSubsonicSong(track) })
+            }
+
+            case 'getAlbumList':
+            case 'getAlbumList2': {
+                const type = params.get('type') || 'alphabeticalByName'
+                const size = Math.min(Math.max(Number(params.get('size') || 20), 1), 500)
+                const offset = Math.max(Number(params.get('offset') || 0), 0)
+                const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
+                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+
+                let list = [...library.albums]
+                if (type === 'alphabeticalByName') {
+                    list.sort((a, b) => naturalCompare(a.name, b.name))
+                } else if (type === 'alphabeticalByArtist') {
+                    list.sort((a, b) => naturalCompare(a.artist, b.artist) || naturalCompare(a.name, b.name))
+                } else if (type === 'newest' || type === 'recent') {
+                    list.sort((a, b) => b.created.localeCompare(a.created))
+                } else if (type === 'highest') {
+                    list = list.filter((a) => a.averageRating > 0).sort((a, b) => b.averageRating - a.averageRating)
+                } else if (type === 'starred') {
+                    list = list.filter((a) => a.tracks.some((t) => Boolean(t.starredAt)))
+                } else if (type === 'byYear') {
+                    const fromYear = Number(params.get('fromYear') || 0)
+                    const toYear = Number(params.get('toYear') || 9999)
+                    const minY = Math.min(fromYear, toYear)
+                    const maxY = Math.max(fromYear, toYear)
+                    list = list.filter((a) => a.year !== null && a.year >= minY && a.year <= maxY)
+                    list.sort((a, b) => fromYear <= toYear
+                        ? (a.year ?? 0) - (b.year ?? 0)
+                        : (b.year ?? 0) - (a.year ?? 0))
+                } else if (type === 'random') {
+                    for (let i = list.length - 1; i > 0; i--) {
+                        const j = Math.floor(Math.random() * (i + 1))
+                        ;[list[i], list[j]] = [list[j]!, list[i]!]
+                    }
+                } else if (type === 'byGenre') {
+                    list = []
+                }
+
+                const slice = list.slice(offset, offset + size)
+                const wrapperKey = action === 'getAlbumList2' ? 'albumList2' : 'albumList'
+                return ok({
+                    [wrapperKey]: {
+                        album: action === 'getAlbumList2'
+                            ? slice.map(toSubsonicAlbum)
+                            : slice.map(toSubsonicAlbumAsDirectory),
+                    },
+                })
+            }
+
+            case 'getRandomSongs': {
+                const size = Math.min(Math.max(Number(params.get('size') || 20), 1), 500)
+                const fromYear = params.get('fromYear') ? Number(params.get('fromYear')) : undefined
+                const toYear = params.get('toYear') ? Number(params.get('toYear')) : undefined
+                const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
+                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+
+                let pool = library.tracks
+                if (fromYear !== undefined && Number.isFinite(fromYear)) {
+                    pool = pool.filter((t) => t.year !== null && t.year >= fromYear)
+                }
+                if (toYear !== undefined && Number.isFinite(toYear)) {
+                    pool = pool.filter((t) => t.year !== null && t.year <= toYear)
+                }
+
+                const shuffled = [...pool]
+                for (let i = shuffled.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1))
+                    ;[shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!]
+                }
+
+                return ok({
+                    randomSongs: {
+                        song: shuffled.slice(0, size).map(toSubsonicSong),
+                    },
+                })
+            }
+
+            case 'getStarred':
+            case 'getStarred2': {
+                const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
+                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+                const starredSongs = library.tracks.filter((t) => Boolean(t.starredAt)).map(toSubsonicSong)
+                const key = action === 'getStarred2' ? 'starred2' : 'starred'
+                return ok({ [key]: { song: starredSongs } })
+            }
+
+            case 'getGenres':
+                return ok({ genres: { genre: [] } })
+
+            case 'getSongsByGenre':
+                return ok({ songsByGenre: { song: [] } })
+
+            case 'getArtistInfo':
+            case 'getArtistInfo2': {
+                const key = action === 'getArtistInfo2' ? 'artistInfo2' : 'artistInfo'
+                return ok({ [key]: {} })
+            }
+
+            case 'getAlbumInfo':
+            case 'getAlbumInfo2':
+                return ok({ albumInfo: {} })
+
+            case 'search2':
+            case 'search3': {
+                const rawQuery = (params.get('query') || '').trim().replace(/^"+|"+$/g, '').toLowerCase()
+                const artistCount = Math.min(Math.max(Number(params.get('artistCount') ?? 20), 0), 500)
+                const artistOffset = Math.max(Number(params.get('artistOffset') ?? 0), 0)
+                const albumCount = Math.min(Math.max(Number(params.get('albumCount') ?? 20), 0), 500)
+                const albumOffset = Math.max(Number(params.get('albumOffset') ?? 0), 0)
+                const songCount = Math.min(Math.max(Number(params.get('songCount') ?? 20), 0), 500)
+                const songOffset = Math.max(Number(params.get('songOffset') ?? 0), 0)
+                const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
+                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+
+                const matches = (value: string) => !rawQuery || value.toLowerCase().includes(rawQuery)
+
+                const matchedArtists = library.artists
+                    .filter((a) => matches(a.name))
+                    .sort((a, b) => naturalCompare(a.name, b.name))
+                    .slice(artistOffset, artistOffset + artistCount)
+                    .map((a) => ({ id: a.id, name: a.name, coverArt: a.coverArt, albumCount: a.albums.length }))
+
+                const matchedAlbumsSlice = library.albums
+                    .filter((a) => matches(a.name) || matches(a.artist))
+                    .sort((a, b) => naturalCompare(a.name, b.name))
+                    .slice(albumOffset, albumOffset + albumCount)
+                const matchedAlbums = action === 'search3'
+                    ? matchedAlbumsSlice.map(toSubsonicAlbum)
+                    : matchedAlbumsSlice.map(toSubsonicAlbumAsDirectory)
+
+                const matchedSongs = library.tracks
+                    .filter((t) => matches(t.title) || matches(t.artist) || matches(t.album) || matches(t.row.filename))
+                    .sort((a, b) => naturalCompare(a.title, b.title))
+                    .slice(songOffset, songOffset + songCount)
+                    .map(toSubsonicSong)
+
+                const key = action === 'search3' ? 'searchResult3' : 'searchResult2'
+                return ok({
+                    [key]: {
+                        artist: matchedArtists,
+                        album: matchedAlbums,
+                        song: matchedSongs,
+                    },
+                })
+            }
+
+            case 'getPlaylists': {
+                const library = await loadAudioLibrary()
+                const allPls = await db
+                    .select()
+                    .from(playlists)
+                    .where(eq(playlists.userId, userId))
+                    .orderBy(desc(playlists.updatedAt), asc(playlists.name))
+
+                const items = []
+                for (const pl of allPls) {
+                    const detail = await getPlaylistResponse(pl.id, library, config)
+                    if (detail) {
+                        const { entry: _entry, ...summary } = detail
+                        items.push(summary)
+                    }
+                }
+                return ok({ playlists: { playlist: items } })
+            }
+
+            case 'getPlaylist': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const library = await loadAudioLibrary()
+                const detail = await getPlaylistResponse(id, library, config)
+                if (!detail) return fail(70, 'Playlist not found.')
+                return ok({ playlist: detail })
+            }
+
+            case 'createPlaylist': {
+                const playlistId = params.get('playlistId')
+                const name = params.get('name')?.trim()
+                const songIds = [...new Set(params.getAll('songId').map((s) => s.trim()).filter(Boolean))]
+                const now = new Date().toISOString()
+
+                let validSongIds: string[] = []
+                if (songIds.length > 0) {
+                    const owned = await db
+                        .select({ id: mediaFiles.id })
+                        .from(mediaFiles)
+                        .where(and(
+                            eq(mediaFiles.userId, userId),
+                            eq(mediaFiles.mediaCategory, 'audio'),
+                            inArray(mediaFiles.id, songIds),
+                        ))
+                    const ownedSet = new Set(owned.map((r) => r.id))
+                    validSongIds = songIds.filter((id) => ownedSet.has(id))
+                }
+
+                let targetId = playlistId || ''
+                if (targetId) {
+                    const [existing] = await db
+                        .select()
+                        .from(playlists)
+                        .where(and(eq(playlists.id, targetId), eq(playlists.userId, userId)))
+                        .limit(1)
+                    if (!existing) return fail(70, 'Playlist not found.')
+                    db.transaction((tx) => {
+                        tx.delete(playlistTracks).where(eq(playlistTracks.playlistId, targetId)).run()
+                        validSongIds.forEach((fileId, index) => {
+                            tx.insert(playlistTracks).values({
+                                id: `plt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                                playlistId: targetId,
+                                fileId,
+                                position: index,
+                                addedAt: now,
+                            }).run()
+                        })
+                        tx.update(playlists)
+                            .set({ ...(name ? { name } : {}), updatedAt: now })
+                            .where(eq(playlists.id, targetId))
+                            .run()
+                    })
+                } else {
+                    if (!name) return fail(10, 'Required parameter "name" is missing.')
+                    targetId = `pl_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+                    db.transaction((tx) => {
+                        tx.insert(playlists).values({
+                            id: targetId,
+                            userId,
+                            name,
+                            description: null,
+                            createdAt: now,
+                            updatedAt: now,
+                        }).run()
+                        validSongIds.forEach((fileId, index) => {
+                            tx.insert(playlistTracks).values({
+                                id: `plt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                                playlistId: targetId,
+                                fileId,
+                                position: index,
+                                addedAt: now,
+                            }).run()
+                        })
+                    })
+                }
+
+                const library = await loadAudioLibrary()
+                const detail = await getPlaylistResponse(targetId, library, config)
+                return ok({ playlist: detail })
+            }
+
+            case 'updatePlaylist': {
+                const playlistId = params.get('playlistId')
+                if (!playlistId) return fail(10, 'Required parameter "playlistId" is missing.')
+                const [existing] = await db
+                    .select()
+                    .from(playlists)
+                    .where(and(eq(playlists.id, playlistId), eq(playlists.userId, userId)))
+                    .limit(1)
+                if (!existing) return fail(70, 'Playlist not found.')
+
+                const name = params.get('name')?.trim()
+                const comment = params.get('comment')
+                const toAdd = [...new Set(params.getAll('songIdToAdd').map((s) => s.trim()).filter(Boolean))]
+                const toRemoveIndexes = new Set(
+                    params.getAll('songIndexToRemove')
+                        .map((v) => Number.parseInt(v, 10))
+                        .filter((n) => Number.isInteger(n) && n >= 0),
+                )
+
+                const ownedAddIds = toAdd.length
+                    ? new Set((await db
+                        .select({ id: mediaFiles.id })
+                        .from(mediaFiles)
+                        .where(and(
+                            eq(mediaFiles.userId, userId),
+                            eq(mediaFiles.mediaCategory, 'audio'),
+                            inArray(mediaFiles.id, toAdd),
+                        ))).map((r) => r.id))
+                    : new Set<string>()
+
+                const now = new Date().toISOString()
+                db.transaction((tx) => {
+                    const current = tx
+                        .select({ id: playlistTracks.id, fileId: playlistTracks.fileId })
+                        .from(playlistTracks)
+                        .where(eq(playlistTracks.playlistId, playlistId))
+                        .orderBy(asc(playlistTracks.position))
+                        .all()
+
+                    const keptFileIds = current
+                        .filter((_, idx) => !toRemoveIndexes.has(idx))
+                        .map((row) => row.fileId)
+                    const keptSet = new Set(keptFileIds)
+
+                    for (const fileId of toAdd) {
+                        if (ownedAddIds.has(fileId) && !keptSet.has(fileId)) {
+                            keptFileIds.push(fileId)
+                            keptSet.add(fileId)
+                        }
+                    }
+
+                    if (toRemoveIndexes.size > 0 || toAdd.length > 0) {
+                        tx.delete(playlistTracks).where(eq(playlistTracks.playlistId, playlistId)).run()
+                        keptFileIds.forEach((fileId, index) => {
+                            tx.insert(playlistTracks).values({
+                                id: `plt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                                playlistId,
+                                fileId,
+                                position: index,
+                                addedAt: now,
+                            }).run()
+                        })
+                    }
+
+                    tx.update(playlists)
+                        .set({
+                            ...(name ? { name } : {}),
+                            ...(comment !== undefined ? { description: comment.trim() || null } : {}),
+                            updatedAt: now,
+                        })
+                        .where(eq(playlists.id, playlistId))
+                        .run()
+                })
+
+                return ok()
+            }
+
+            case 'deletePlaylist': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const [existing] = await db
+                    .select({ id: playlists.id })
+                    .from(playlists)
+                    .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+                    .limit(1)
+                if (!existing) return fail(70, 'Playlist not found.')
+
+                db.transaction((tx) => {
+                    tx.delete(playlistTracks).where(eq(playlistTracks.playlistId, id)).run()
+                    tx.delete(playlists).where(and(eq(playlists.id, id), eq(playlists.userId, userId))).run()
+                })
+                return ok()
+            }
+
+            case 'stream':
+            case 'download': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const [file] = await db
+                    .select()
+                    .from(mediaFiles)
+                    .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+                    .limit(1)
+                if (!file) return fail(70, 'Song not found.')
+                return streamFileWithRange(
+                    c,
+                    file.path,
+                    file.mimeType || 'audio/mpeg',
+                    file.filename,
+                    action === 'download' ? 'attachment' : 'inline',
+                )
+            }
+
+            case 'getCoverArt': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                return handleCoverArt(c, id)
+            }
+
+            case 'setRating': {
+                const id = params.get('id')
+                const rawRating = params.get('rating')
+                if (!id || rawRating === undefined) return fail(10, 'Required parameters "id" and "rating" are missing.')
+                const rating = Number.parseInt(rawRating, 10)
+                if (!Number.isInteger(rating) || rating < 0 || rating > 5) {
+                    return fail(0, 'rating must be between 0 and 5.')
+                }
+
+                const [file] = await db
+                    .select({ id: mediaFiles.id })
+                    .from(mediaFiles)
+                    .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+                    .limit(1)
+                if (!file) return fail(70, 'Song not found.')
+
+                const ratingTags = await db
+                    .select({ id: tags.id })
+                    .from(tags)
+                    .where(and(eq(tags.userId, userId), inArray(tags.name, [...RATING_TAG_NAMES])))
+                const ratingTagIds = ratingTags.map((t) => t.id)
+                const targetTag = rating > 0 ? await findOrCreateUserTag(`${rating}-star`) : null
+
+                db.transaction((tx) => {
+                    if (ratingTagIds.length) {
+                        tx.delete(fileTags).where(and(eq(fileTags.fileId, id), inArray(fileTags.tagId, ratingTagIds))).run()
+                    }
+                    if (targetTag) {
+                        tx.insert(fileTags).values({ fileId: id, tagId: targetTag.id }).run()
+                    }
+                })
+                return ok()
+            }
+
+            case 'star':
+            case 'unstar': {
+                const ids = params.getAll('id').map((v) => v.trim()).filter(Boolean)
+                if (ids.length === 0) return ok()
+                const starredTag = await findOrCreateUserTag(STARRED_TAG_NAME)
+                if (action === 'star') {
+                    const owned = await db
+                        .select({ id: mediaFiles.id })
+                        .from(mediaFiles)
+                        .where(and(eq(mediaFiles.userId, userId), inArray(mediaFiles.id, ids)))
+                    db.transaction((tx) => {
+                        for (const row of owned) {
+                            tx.insert(fileTags)
+                                .values({ fileId: row.id, tagId: starredTag.id })
+                                .onConflictDoNothing()
+                                .run()
+                        }
+                    })
+                } else {
+                    await db
+                        .delete(fileTags)
+                        .where(and(eq(fileTags.tagId, starredTag.id), inArray(fileTags.fileId, ids)))
+                }
+                return ok()
+            }
+
+            case 'scrobble':
+                return ok()
+
+            case 'getScanStatus': {
+                const [countRow] = await db
+                    .select({ count: sql<number>`count(*)` })
+                    .from(mediaFiles)
+                    .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+                return ok({
+                    scanStatus: {
+                        scanning: isScanning,
+                        count: Number(countRow?.count ?? 0),
+                    },
+                })
+            }
+
+            case 'startScan': {
+                if (!isScanning && options.triggerScan) {
+                    isScanning = true
+                    void options.triggerScan().finally(() => { isScanning = false })
+                }
+                const [countRow] = await db
+                    .select({ count: sql<number>`count(*)` })
+                    .from(mediaFiles)
+                    .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+                return ok({
+                    scanStatus: {
+                        scanning: isScanning,
+                        count: Number(countRow?.count ?? 0),
+                    },
+                })
+            }
+
+            default:
+                return fail(0, `Unsupported OpenSubsonic endpoint: ${action}`)
+        }
+    }
+
+    app.all('/:action', dispatch)
+    return { app }
+}

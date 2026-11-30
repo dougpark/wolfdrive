@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -71,9 +71,78 @@ async function ignoreRulesSaved(patterns: string[]) {
   await fetchDirectories()
 }
 
+// OpenSubsonic Mobile Music API State
+const subsonicEnabled = ref(false)
+const subsonicUsername = ref('wolfdrive')
+const subsonicPassword = ref('')
+const subsonicEnvManaged = ref(false)
+const showSubsonicPassword = ref(false)
+const savingSubsonic = ref(false)
+const subsonicError = ref('')
+const subsonicNotice = ref('')
+const serverOrigin = typeof window !== 'undefined' ? window.location.origin : ''
+
+async function fetchSubsonicSettings() {
+  try {
+    const res = await fetch('/api/settings/opensubsonic')
+    if (!res.ok) return
+    const data = await res.json() as {
+      enabled: boolean
+      username: string
+      password: string
+      envManaged: boolean
+    }
+    subsonicEnabled.value = data.enabled
+    subsonicUsername.value = data.username || 'wolfdrive'
+    subsonicPassword.value = data.password || ''
+    subsonicEnvManaged.value = Boolean(data.envManaged)
+  } catch (err) {
+    console.error('Failed to load OpenSubsonic settings:', err)
+  }
+}
+
+function generateSubsonicPassword() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  const bytes = new Uint8Array(20)
+  crypto.getRandomValues(bytes)
+  subsonicPassword.value = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')
+  showSubsonicPassword.value = true
+}
+
+async function saveSubsonicSettings() {
+  savingSubsonic.value = true
+  subsonicError.value = ''
+  subsonicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/opensubsonic', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        enabled: subsonicEnabled.value,
+        username: subsonicUsername.value.trim() || 'wolfdrive',
+        password: subsonicPassword.value,
+      }),
+    })
+    const data = await res.json().catch(() => ({})) as { error?: string; enabled?: boolean; username?: string; password?: string }
+    if (!res.ok) {
+      subsonicError.value = data.error || 'Failed to save OpenSubsonic settings.'
+      return
+    }
+    subsonicEnabled.value = Boolean(data.enabled)
+    subsonicUsername.value = data.username || 'wolfdrive'
+    subsonicPassword.value = data.password || ''
+    subsonicNotice.value = subsonicEnabled.value
+      ? 'OpenSubsonic API enabled. You can now connect Amperfy or another iOS Subsonic client.'
+      : 'OpenSubsonic API disabled.'
+  } finally {
+    savingSubsonic.value = false
+  }
+}
+
 onMounted(() => {
   initTheme()
   fetchIgnorePatterns()
+  fetchSubsonicSettings()
 })
 
 interface MediaDirectory {
@@ -600,9 +669,88 @@ onBeforeUnmount(() => clearInterval(storageTimer))
               <p class="text-sm text-gemini-subtext">Monitor local Ollama LLM execution and GPU performance.</p>
             </div>
 
-            <div v-else-if="activeCategory === 'account'" class="space-y-4">
-              <h2 class="text-xl font-semibold text-gemini-text">Account & Security</h2>
-              <p class="text-sm text-gemini-subtext">Manage session parameters and access permissions.</p>
+            <div v-else-if="activeCategory === 'account'" class="space-y-6">
+              <div>
+                <h2 class="text-xl font-semibold text-gemini-text">Account & Security</h2>
+                <p class="text-sm text-gemini-subtext">Manage mobile music API credentials and access permissions.</p>
+              </div>
+
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-5">
+                <div class="flex flex-wrap items-start justify-between gap-4">
+                  <div class="space-y-1">
+                    <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                      OpenSubsonic Music API (iOS / CarPlay)
+                    </h3>
+                    <p class="text-sm text-gemini-subtext">
+                      Connect native iOS music apps like <strong>Amperfy</strong>, <strong>play:Sub</strong>, or <strong>SubStreamer</strong> over Tailscale using the Subsonic / OpenSubsonic protocol.
+                    </p>
+                  </div>
+                  <label class="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-gemini-text">
+                    <input v-model="subsonicEnabled" type="checkbox" :disabled="subsonicEnvManaged"
+                      class="h-4 w-4 accent-gemini-blue" />
+                    <span>Enabled</span>
+                  </label>
+                </div>
+
+                <p v-if="subsonicEnvManaged"
+                  class="rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-xs text-gemini-blue">
+                  Credentials are currently managed by <code>OPENSUBSONIC_USER</code> and <code>OPENSUBSONIC_PASSWORD</code> environment variables.
+                </p>
+
+                <p v-if="subsonicError" role="alert"
+                  class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
+                  {{ subsonicError }}
+                </p>
+                <p v-if="subsonicNotice"
+                  class="rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-sm text-gemini-blue">
+                  {{ subsonicNotice }}
+                </p>
+
+                <div class="rounded-xl border border-gemini-border bg-gemini-card px-4 py-3 text-xs space-y-1">
+                  <div class="font-medium text-gemini-subtext">Server URL for your iOS app</div>
+                  <div class="font-mono text-sm text-gemini-text break-all">{{ serverOrigin }}</div>
+                  <div class="text-gemini-subtext">
+                    Enter your Tailscale URL (without <code>/rest</code> — the app appends <code>/rest/...</code> automatically).
+                  </div>
+                </div>
+
+                <form class="space-y-4" @submit.prevent="saveSubsonicSettings">
+                  <div class="grid gap-4 sm:grid-cols-2">
+                    <label class="block space-y-1.5 text-sm font-medium text-gemini-text">
+                      <span>Username</span>
+                      <BaseInput v-model="subsonicUsername" :disabled="subsonicEnvManaged" placeholder="wolfdrive" />
+                    </label>
+                    <label class="block space-y-1.5 text-sm font-medium text-gemini-text">
+                      <span>Password</span>
+                      <div class="flex items-center gap-2">
+                        <BaseInput v-model="subsonicPassword"
+                          :type="showSubsonicPassword ? 'text' : 'password'"
+                          :disabled="subsonicEnvManaged"
+                          placeholder="Set a password for mobile apps"
+                          class="flex-1" />
+                        <BaseButton variant="secondary" :disabled="subsonicEnvManaged"
+                          :aria-label="showSubsonicPassword ? 'Hide password' : 'Show password'"
+                          @click="showSubsonicPassword = !showSubsonicPassword">
+                          <EyeOff v-if="showSubsonicPassword" class="h-4 w-4" />
+                          <Eye v-else class="h-4 w-4" />
+                        </BaseButton>
+                        <BaseButton variant="secondary" :disabled="subsonicEnvManaged"
+                          title="Generate random password"
+                          @click="generateSubsonicPassword">
+                          <KeyRound class="h-4 w-4" />
+                        </BaseButton>
+                      </div>
+                    </label>
+                  </div>
+
+                  <div class="flex justify-end">
+                    <BaseButton type="submit" variant="primary" :disabled="savingSubsonic || subsonicEnvManaged">
+                      <Save class="h-4 w-4" />
+                      <span>Save Music API Settings</span>
+                    </BaseButton>
+                  </div>
+                </form>
+              </section>
             </div>
 
           </div>

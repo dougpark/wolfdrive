@@ -15,3 +15,8 @@
 # DONE Music Playlist
 - dedicated system for managing music playlists
 
+# Music OpenSubsonic-compatible API
+- implement API endpoints compatible with OpenSubsonic for music management
+
+# iphone music player
+

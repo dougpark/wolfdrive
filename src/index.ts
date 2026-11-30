@@ -44,6 +44,11 @@ import {
     sortAlbumTracks,
     sortArtistTracks,
 } from './services/audioMetadata'
+import {
+    createOpenSubsonicApi,
+    getOpenSubsonicConfig,
+    saveOpenSubsonicConfig,
+} from './services/opensubsonic'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -2513,6 +2518,57 @@ const statusApi = createStatusApi(db, {
 })
 app.route('/api/status/v1', statusApi.app)
 app.all('/api/status/*', c => c.json({ error: 'Unknown status endpoint' }, 404))
+
+// OpenSubsonic API Settings (used by Settings -> Account & Security)
+app.get('/api/settings/opensubsonic', async (c) => {
+    const config = await getOpenSubsonicConfig(db, {
+        envUser: process.env.OPENSUBSONIC_USER,
+        envPassword: process.env.OPENSUBSONIC_PASSWORD,
+    })
+    return c.json({
+        enabled: config.enabled,
+        username: config.username,
+        password: config.envManaged ? '' : config.password,
+        hasPassword: Boolean(config.password),
+        envManaged: Boolean(config.envManaged),
+    })
+})
+
+app.put('/api/settings/opensubsonic', async (c) => {
+    if (process.env.OPENSUBSONIC_USER && process.env.OPENSUBSONIC_PASSWORD) {
+        return c.json({ error: 'OpenSubsonic credentials are managed via environment variables.' }, 409)
+    }
+    const body = await c.req.json<{ enabled?: unknown; username?: unknown; password?: unknown }>()
+    const existing = await getOpenSubsonicConfig(db)
+    const enabled = typeof body.enabled === 'boolean' ? body.enabled : existing.enabled
+    const username = typeof body.username === 'string' && body.username.trim()
+        ? body.username.trim()
+        : existing.username
+    const password = typeof body.password === 'string'
+        ? body.password
+        : existing.password
+
+    if (enabled && !password) {
+        return c.json({ error: 'A password is required when enabling the OpenSubsonic API.' }, 400)
+    }
+
+    const saved = await saveOpenSubsonicConfig(db, { enabled, username, password })
+    return c.json({
+        enabled: saved.enabled,
+        username: saved.username,
+        password: saved.password,
+        hasPassword: Boolean(saved.password),
+        envManaged: false,
+    })
+})
+
+const openSubsonicApi = createOpenSubsonicApi(db, {
+    userId: 'usr_default',
+    envUser: process.env.OPENSUBSONIC_USER,
+    envPassword: process.env.OPENSUBSONIC_PASSWORD,
+    triggerScan: () => scanScheduler.run(() => scanAllUserDirectories('usr_default')),
+})
+app.route('/rest', openSubsonicApi.app)
 const statusSweepTimer = setInterval(() => {
     try {
         statusApi.sweep()
