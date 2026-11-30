@@ -5,6 +5,18 @@ import { mediaDirectories, mediaFiles } from '../db/schema'
 import { eq, inArray } from 'drizzle-orm'
 import { appSettings } from '../db/schema'
 import { getOrderedCategoryRules, resolveAutoCategory } from './categoryResolver'
+import { extractAudioMetadataForIndex, type IndexedAudioMetadata } from './audioMetadata'
+
+const EMPTY_AUDIO_METADATA: IndexedAudioMetadata = {
+    audioTitle: null,
+    audioArtist: null,
+    audioAlbumArtist: null,
+    audioAlbum: null,
+    audioTrackNumber: null,
+    audioDiscNumber: null,
+    audioYear: null,
+    audioDurationSec: null,
+}
 
 export const DEFAULT_IGNORES = ['.git/', 'node_modules/', '.DS_Store', '*.tmp']
 
@@ -111,15 +123,21 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                 .where(eq(mediaFiles.path, absolutePath))
 
             if (existing && existing.mtimeMs === mtime && existing.sizeBytes === size) {
+                const backfill: Record<string, unknown> = {}
                 // Backfill uncategorized files on rescan if a folder default or rule now matches;
                 // never overwrite manually categorized (or already categorized) files.
                 if (!existing.categoryId && autoCategory.categoryId) {
+                    backfill.categoryId = autoCategory.categoryId
+                    backfill.categorySource = autoCategory.categorySource
+                }
+                // Backfill audio tag metadata for audio files indexed before audio metadata columns existed.
+                if (category === 'audio' && existing.audioTitle === null) {
+                    Object.assign(backfill, await extractAudioMetadataForIndex(absolutePath, relPath, entry.name))
+                }
+                if (Object.keys(backfill).length > 0) {
                     await db
                         .update(mediaFiles)
-                        .set({
-                            categoryId: autoCategory.categoryId,
-                            categorySource: autoCategory.categorySource,
-                        })
+                        .set(backfill)
                         .where(eq(mediaFiles.id, existing.id))
                 }
                 skippedCount++
@@ -129,6 +147,9 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
             const keepExistingCategory = existing && (existing.categorySource === 'manual' || !!existing.categoryId)
             const nextCategoryId = keepExistingCategory ? existing.categoryId : autoCategory.categoryId
             const nextCategorySource = keepExistingCategory ? existing.categorySource : autoCategory.categorySource
+            const audioMeta = category === 'audio'
+                ? await extractAudioMetadataForIndex(absolutePath, relPath, entry.name)
+                : EMPTY_AUDIO_METADATA
 
             const record = {
                 id: `file_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
@@ -142,6 +163,7 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                 mediaCategory: category,
                 categoryId: nextCategoryId,
                 categorySource: nextCategorySource,
+                ...audioMeta,
                 sizeBytes: size,
                 mtimeMs: mtime,
                 indexedAt: new Date().toISOString(),
@@ -159,6 +181,7 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                         mediaCategory: category,
                         categoryId: nextCategoryId,
                         categorySource: nextCategorySource,
+                        ...audioMeta,
                         indexedAt: new Date().toISOString(),
                         aiSummary: null,
                         aiTags: null,

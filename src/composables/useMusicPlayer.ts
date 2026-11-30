@@ -90,6 +90,21 @@ export function useMusicPlayer() {
         playIndex(startIndex)
     }
 
+    /**
+     * Swap the queue without interrupting playback when the currently playing track
+     * is still in `tracks` at `activeIndex`; otherwise start playing `activeIndex`.
+     */
+    function replacePlaylist(tracks: MediaFile[], activeIndex = 0) {
+        const playingId = currentTrack()?.id
+        const nextTrack = tracks[activeIndex]
+        playlist.value = tracks
+        if (playingId && nextTrack && nextTrack.id === playingId && howl.value) {
+            currentIndex.value = activeIndex
+        } else {
+            playIndex(activeIndex)
+        }
+    }
+
     function toggle() {
         const active = howl.value
         if (!active) return
@@ -129,6 +144,7 @@ export function useMusicPlayer() {
         loadError,
         currentTrack,
         load,
+        replacePlaylist,
         playIndex,
         toggle,
         next,

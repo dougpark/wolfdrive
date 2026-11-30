@@ -354,3 +354,50 @@ test('excludeTags filters out files with excluded tags while keeping untagged an
     expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
 })
 
+test('audio album playlists group multi-artist albums and artist playlists gather all artist tracks', async () => {
+    const musicDir = join(temporary, 'music-playlists')
+    mkdirSync(join(musicDir, 'Artist A', 'Movie Soundtrack'), { recursive: true })
+    mkdirSync(join(musicDir, 'Artist B', 'Movie Soundtrack'), { recursive: true })
+    mkdirSync(join(musicDir, 'Artist A', 'Solo Album'), { recursive: true })
+    mkdirSync(join(musicDir, 'Queen', 'Greatest Hits'), { recursive: true })
+    mkdirSync(join(musicDir, 'Elton John', 'Greatest Hits'), { recursive: true })
+
+    writeFileSync(join(musicDir, 'Artist A', 'Movie Soundtrack', '01 - Intro.mp3'), 'mp3-a')
+    writeFileSync(join(musicDir, 'Artist B', 'Movie Soundtrack', '02 - Theme.mp3'), 'mp3-b')
+    writeFileSync(join(musicDir, 'Artist A', 'Solo Album', '01 - Solo.mp3'), 'mp3-solo')
+    writeFileSync(join(musicDir, 'Queen', 'Greatest Hits', '01 - Bohemian.mp3'), 'mp3-q')
+    writeFileSync(join(musicDir, 'Elton John', 'Greatest Hits', '01 - Rocket.mp3'), 'mp3-e')
+
+    const folder = await (await request('/api/directories', 'POST', { path: musicDir })).json() as { id: string }
+    expect((await request(`/api/scan/${folder.id}`, 'POST')).status).toBe(200)
+
+    const files = await (await request(`/api/files?directoryId=${folder.id}`)).json() as { id: string; filename: string; audioArtist: string | null; audioAlbum: string | null }[]
+    const byName = new Map(files.map((f) => [f.filename, f]))
+
+    // Scanner falls back to artist/album/title folder structure when audio tags aren't present
+    expect(byName.get('01 - Intro.mp3')?.audioArtist).toBe('Artist A')
+    expect(byName.get('01 - Intro.mp3')?.audioAlbum).toBe('Movie Soundtrack')
+
+    // Give Queen & Elton John explicit albumArtist tags to verify same-named albums stay separate
+    sqlite.query('UPDATE media_files SET audio_album_artist = ? WHERE id = ?').run('Queen', byName.get('01 - Bohemian.mp3')!.id)
+    sqlite.query('UPDATE media_files SET audio_album_artist = ? WHERE id = ?').run('Elton John', byName.get('01 - Rocket.mp3')!.id)
+
+    // Multi-artist album playlist includes both Artist A and Artist B tracks on Movie Soundtrack
+    const soundtrack = await (await request(`/api/audio/${byName.get('01 - Intro.mp3')!.id}/album`)).json() as { filename: string }[]
+    expect(soundtrack.map((t) => t.filename)).toEqual(['01 - Intro.mp3', '02 - Theme.mp3'])
+
+    // Artist playlist for Artist A spans both Movie Soundtrack and Solo Album
+    const artistA = await (await request(`/api/audio/${byName.get('01 - Intro.mp3')!.id}/artist`)).json() as { filename: string }[]
+    expect(artistA.map((t) => t.filename)).toEqual(['01 - Intro.mp3', '01 - Solo.mp3'])
+
+    // Explicit ?artist= override lets clicking another artist on a compilation build their playlist
+    const artistB = await (await request(`/api/audio/${byName.get('01 - Intro.mp3')!.id}/artist?artist=${encodeURIComponent('Artist B')}`)).json() as { filename: string }[]
+    expect(artistB.map((t) => t.filename)).toEqual(['02 - Theme.mp3'])
+
+    // Distinct single-artist albums sharing the title "Greatest Hits" do not mix
+    const queenAlbum = await (await request(`/api/audio/${byName.get('01 - Bohemian.mp3')!.id}/album`)).json() as { filename: string }[]
+    expect(queenAlbum.map((t) => t.filename)).toEqual(['01 - Bohemian.mp3'])
+
+    expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
+})
+

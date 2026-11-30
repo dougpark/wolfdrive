@@ -59,6 +59,14 @@ export interface MediaFile {
     category?: CategorySummary | null
     /** User-assigned free-form tags. */
     tags?: Tag[]
+    audioTitle?: string | null
+    audioArtist?: string | null
+    audioAlbumArtist?: string | null
+    audioAlbum?: string | null
+    audioTrackNumber?: number | null
+    audioDiscNumber?: number | null
+    audioYear?: number | null
+    audioDurationSec?: number | null
     sizeBytes: number
     mtimeMs: number
 }

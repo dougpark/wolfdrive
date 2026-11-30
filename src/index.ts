@@ -35,6 +35,13 @@ import { createStatusApi } from './services/statusApi'
 import { createScanScheduler } from './services/scanScheduler'
 import { acceptIgnorePreview, createIgnorePreview, discardIgnorePreview, getIgnorePreviewPage, IgnoreReviewError } from './services/ignoreReview'
 import { buildSearchCondition } from './services/searchQuery'
+import {
+    extractAudioMetadataForIndex,
+    isGenericAlbumArtist,
+    parsePathAudioFallback,
+    sortAlbumTracks,
+    sortArtistTracks,
+} from './services/audioMetadata'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1814,36 +1821,155 @@ app.get('/api/audio/:id/art', async (c) => {
     return c.json({ error: 'No album art available' }, 404)
 })
 
-// GET /api/audio/:id/album - Sibling tracks in the same album folder, in playback order
+async function ensureAudioMetadataIndexed<T extends typeof mediaFiles.$inferSelect>(file: T): Promise<T> {
+    if (file.audioTitle !== null) return file
+    const extracted = await extractAudioMetadataForIndex(file.path, file.relativePath, file.filename)
+    await db.update(mediaFiles).set(extracted).where(eq(mediaFiles.id, file.id))
+    return { ...file, ...extracted }
+}
+
+// GET /api/audio/:id/album - Tracks belonging to the same album (by indexed album tag with folder fallback), in playback order
 app.get('/api/audio/:id/album', async (c) => {
     const userId = c.get('userId')
     const id = c.req.param('id')
-    const [file] = await db
+    const [rawFile] = await db
         .select()
         .from(mediaFiles)
         .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
         .limit(1)
 
-    if (!file) {
+    if (!rawFile) {
         return c.json({ error: 'File not found' }, 404)
     }
 
+    const file = await ensureAudioMetadataIndexed(rawFile)
     const albumDir = dirname(file.relativePath)
-    const candidates = await db
+    const targetAlbum = file.audioAlbum?.trim() || ''
+
+    const matchedById = new Map<string, typeof mediaFiles.$inferSelect>()
+
+    // 1. Match by indexed album name (supports multi-artist albums split across artist folders).
+    if (targetAlbum) {
+        const albumRows = await db
+            .select()
+            .from(mediaFiles)
+            .where(and(
+                eq(mediaFiles.userId, userId),
+                eq(mediaFiles.mediaCategory, 'audio'),
+                eq(sql`lower(${mediaFiles.audioAlbum})`, targetAlbum.toLowerCase()),
+            ))
+
+        // When the album has a specific non-generic albumArtist (e.g. "Queen" vs "Elton John"
+        // both having "Greatest Hits"), scope to that albumArtist or the same folder.
+        const specificAlbumArtist = !isGenericAlbumArtist(file.audioAlbumArtist)
+            ? file.audioAlbumArtist!.trim().toLowerCase()
+            : null
+
+        for (const row of albumRows) {
+            if (specificAlbumArtist) {
+                const rowAlbumArtist = row.audioAlbumArtist?.trim().toLowerCase() || ''
+                const sameFolder = row.directoryId === file.directoryId && dirname(row.relativePath) === albumDir
+                if (!sameFolder && rowAlbumArtist && rowAlbumArtist !== specificAlbumArtist) continue
+            }
+            matchedById.set(row.id, row)
+        }
+    }
+
+    // 2. Always union immediate folder siblings so not-yet-rescanned tracks in the same album folder appear too.
+    if (albumDir && albumDir !== '.') {
+        const folderCandidates = await db
+            .select()
+            .from(mediaFiles)
+            .where(and(
+                eq(mediaFiles.userId, userId),
+                eq(mediaFiles.directoryId, file.directoryId),
+                eq(mediaFiles.mediaCategory, 'audio'),
+                like(mediaFiles.relativePath, `${albumDir}/%`),
+            ))
+
+        for (const row of folderCandidates) {
+            if (dirname(row.relativePath) === albumDir && !matchedById.has(row.id)) {
+                matchedById.set(row.id, row)
+            }
+        }
+    }
+
+    if (!matchedById.has(file.id)) {
+        matchedById.set(file.id, file)
+    }
+
+    const tracks = sortAlbumTracks([...matchedById.values()])
+    const tagsByFile = await attachTags(tracks.map((track) => track.id))
+    return c.json(tracks.map((track) => ({ ...track, tags: tagsByFile.get(track.id) ?? [] })))
+})
+
+// GET /api/audio/:id/artist - All tracks by the track's artist (or ?artist= override) across albums & compilations
+app.get('/api/audio/:id/artist', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const [rawFile] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+        .limit(1)
+
+    if (!rawFile) {
+        return c.json({ error: 'File not found' }, 404)
+    }
+
+    const file = await ensureAudioMetadataIndexed(rawFile)
+    const { fallbackArtist } = parsePathAudioFallback(file.relativePath, file.filename)
+    const requestedArtist = c.req.query('artist')?.trim()
+    const targetArtist = requestedArtist || file.audioArtist?.trim() || file.audioAlbumArtist?.trim() || fallbackArtist || ''
+
+    if (!targetArtist) {
+        const tagsByFile = await attachTags([file.id])
+        return c.json([{ ...file, tags: tagsByFile.get(file.id) ?? [] }])
+    }
+
+    const lowerArtist = targetArtist.toLowerCase()
+    const matchedById = new Map<string, typeof mediaFiles.$inferSelect>()
+
+    // 1. Match indexed audio rows by artist or albumArtist tag.
+    const indexedRows = await db
         .select()
         .from(mediaFiles)
         .where(and(
             eq(mediaFiles.userId, userId),
-            eq(mediaFiles.directoryId, file.directoryId),
             eq(mediaFiles.mediaCategory, 'audio'),
-            like(mediaFiles.relativePath, `${albumDir}/%`),
+            or(
+                eq(sql`lower(${mediaFiles.audioArtist})`, lowerArtist),
+                eq(sql`lower(${mediaFiles.audioAlbumArtist})`, lowerArtist),
+            ),
         ))
 
-    // like() only anchors the prefix — filter out anything nested deeper than the album folder itself.
-    const tracks = candidates
-        .filter((track) => dirname(track.relativePath) === albumDir)
-        .sort((a, b) => naturalCompare(a.filename, b.filename))
+    for (const row of indexedRows) {
+        matchedById.set(row.id, row)
+    }
 
+    // 2. Fallback for not-yet-rescanned audio files (audioArtist IS NULL) using artist/album/title folder structure.
+    const unindexedRows = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(
+            eq(mediaFiles.userId, userId),
+            eq(mediaFiles.mediaCategory, 'audio'),
+            isNull(mediaFiles.audioArtist),
+            like(mediaFiles.relativePath, `%${targetArtist}%`),
+        ))
+
+    for (const row of unindexedRows) {
+        const { fallbackArtist: rowArtist } = parsePathAudioFallback(row.relativePath, row.filename)
+        if (rowArtist && rowArtist.toLowerCase() === lowerArtist && !matchedById.has(row.id)) {
+            matchedById.set(row.id, row)
+        }
+    }
+
+    if (!requestedArtist && !matchedById.has(file.id)) {
+        matchedById.set(file.id, file)
+    }
+
+    const tracks = sortArtistTracks([...matchedById.values()])
     const tagsByFile = await attachTags(tracks.map((track) => track.id))
     return c.json(tracks.map((track) => ({ ...track, tags: tagsByFile.get(track.id) ?? [] })))
 })

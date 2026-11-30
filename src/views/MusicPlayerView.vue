@@ -36,6 +36,9 @@ const router = useRouter()
 const originalTitle = document.title
 
 const isLoading = ref(true)
+const isSwitchingPlaylist = ref(false)
+const playlistMode = ref<'album' | 'artist'>('album')
+const playlistLabel = ref('')
 const errorMessage = ref('')
 const trackMeta = ref<AudioMetadata | null>(null)
 const artFailed = ref(false)
@@ -55,6 +58,7 @@ const {
     loadError,
     currentTrack,
     load,
+    replacePlaylist,
     playIndex,
     toggle,
     next,
@@ -62,6 +66,15 @@ const {
     seek,
     setVolume,
 } = useMusicPlayer()
+
+const hasMultipleArtists = computed(() => {
+    const distinct = new Set(
+        playlist.value
+            .map((t) => t.audioArtist?.trim().toLowerCase())
+            .filter((artist): artist is string => Boolean(artist)),
+    )
+    return distinct.size > 1
+})
 
 const albumArtUrl = computed(() => {
     const track = currentTrack()
@@ -126,9 +139,8 @@ async function fetchMetadataPanelMeta(fileId: string) {
     }
 }
 
-watch(currentIndex, (index) => {
-    const track = playlist.value[index]
-    if (track) fetchTrackMeta(track.id)
+watch(() => currentTrack()?.id, (trackId) => {
+    if (trackId) fetchTrackMeta(trackId)
 })
 
 watch(metadataPanelTrack, (track) => {
@@ -151,13 +163,66 @@ async function loadAlbum() {
         const tracks = await albumRes.json() as MediaFile[]
         const startIndex = Math.max(tracks.findIndex((t) => t.id === file.id), 0)
 
+        playlistMode.value = 'album'
         load(tracks.length ? tracks : [file], startIndex)
         await fetchTrackMeta((tracks[startIndex] ?? file).id)
+        playlistLabel.value = trackMeta.value?.album || (tracks[startIndex] ?? file).audioAlbum || 'Album'
     } catch (error) {
         console.error('Failed to load album for playback:', error)
         errorMessage.value = 'Unable to load this album for playback.'
     } finally {
         isLoading.value = false
+    }
+}
+
+async function switchToAlbum(seedTrack?: MediaFile) {
+    const target = seedTrack ?? currentTrack()
+    if (!target || isSwitchingPlaylist.value) return
+    isSwitchingPlaylist.value = true
+    try {
+        const res = await fetch(`/api/audio/${encodeURIComponent(target.id)}/album`)
+        if (!res.ok) throw new Error(`Album request failed: ${res.status}`)
+        const tracks = await res.json() as MediaFile[]
+        if (!tracks.length) return
+
+        const activeId = currentTrack()?.id
+        const keepIndex = activeId ? tracks.findIndex((t) => t.id === activeId) : -1
+        const nextIndex = keepIndex >= 0 ? keepIndex : Math.max(tracks.findIndex((t) => t.id === target.id), 0)
+
+        playlistMode.value = 'album'
+        playlistLabel.value = target.audioAlbum || trackMeta.value?.album || 'Album'
+        metadataPanelIndex.value = null
+        replacePlaylist(tracks, nextIndex)
+    } catch (error) {
+        console.error('Failed to switch to album playlist:', error)
+    } finally {
+        isSwitchingPlaylist.value = false
+    }
+}
+
+async function switchToArtist(artistName?: string, seedTrack?: MediaFile) {
+    const target = seedTrack ?? currentTrack()
+    if (!target || isSwitchingPlaylist.value) return
+    isSwitchingPlaylist.value = true
+    try {
+        const query = artistName ? `?artist=${encodeURIComponent(artistName)}` : ''
+        const res = await fetch(`/api/audio/${encodeURIComponent(target.id)}/artist${query}`)
+        if (!res.ok) throw new Error(`Artist request failed: ${res.status}`)
+        const tracks = await res.json() as MediaFile[]
+        if (!tracks.length) return
+
+        const activeId = currentTrack()?.id
+        const keepIndex = activeId ? tracks.findIndex((t) => t.id === activeId) : -1
+        const nextIndex = keepIndex >= 0 ? keepIndex : Math.max(tracks.findIndex((t) => t.id === target.id), 0)
+
+        playlistMode.value = 'artist'
+        playlistLabel.value = artistName || target.audioArtist || trackMeta.value?.artist || 'Artist'
+        metadataPanelIndex.value = null
+        replacePlaylist(tracks, nextIndex)
+    } catch (error) {
+        console.error('Failed to switch to artist playlist:', error)
+    } finally {
+        isSwitchingPlaylist.value = false
     }
 }
 
@@ -174,7 +239,7 @@ function onVolumeInput(event: Event) {
 }
 
 function trackLabel(file: MediaFile) {
-    return file.filename.replace(/\.[^.]+$/, '')
+    return file.audioTitle || file.filename.replace(/\.[^.]+$/, '')
 }
 
 async function handleRate(file: MediaFile, rating: number) {
@@ -275,15 +340,23 @@ onBeforeUnmount(() => {
 
                     <div class="flex min-w-0 flex-1 flex-col justify-between">
                         <div class="min-w-0">
-                            <p class="truncate text-sm font-medium text-gemini-subtext">
+                            <button type="button"
+                                class="block max-w-full cursor-pointer truncate text-left text-sm font-medium transition-colors hover:text-gemini-blue hover:underline"
+                                :class="playlistMode === 'album' ? 'text-gemini-blue' : 'text-gemini-subtext'"
+                                title="Play full album"
+                                @click="switchToAlbum()">
                                 {{ trackMeta?.album || '—' }}
-                            </p>
+                            </button>
                             <h1 class="mt-1 truncate text-2xl font-semibold tracking-tight">
                                 {{ trackMeta?.title || currentTrack()?.filename }}
                             </h1>
-                            <p class="mt-1 truncate text-base text-gemini-subtext">
+                            <button type="button"
+                                class="mt-1 block max-w-full cursor-pointer truncate text-left text-base transition-colors hover:text-gemini-blue hover:underline"
+                                :class="playlistMode === 'artist' ? 'font-medium text-gemini-blue' : 'text-gemini-subtext'"
+                                title="Play all songs by this artist"
+                                @click="switchToArtist(trackMeta?.artist && trackMeta.artist !== 'Unknown Artist' ? trackMeta.artist : undefined)">
                                 {{ trackMeta?.artist || '—' }}
-                            </p>
+                            </button>
                         </div>
 
                         <div class="mt-6">
@@ -324,19 +397,63 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="rounded-3xl border border-gemini-border bg-gemini-card shadow-sm">
-                <div class="border-b border-gemini-border px-6 py-4 text-sm font-semibold tracking-tight">
-                    Playlist
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border px-6 py-4">
+                    <div class="min-w-0">
+                        <span class="text-sm font-semibold tracking-tight text-gemini-text">
+                            {{ playlistMode === 'album' ? 'Album' : 'Artist' }}
+                        </span>
+                        <span v-if="playlistLabel" class="ml-2 text-sm text-gemini-subtext">
+                            &middot; {{ playlistLabel }}
+                        </span>
+                        <span class="ml-2 font-mono text-xs text-gemini-subtext">
+                            ({{ playlist.length }})
+                        </span>
+                    </div>
+                    <div class="flex items-center gap-1 rounded-xl bg-gemini-surface p-1 text-xs font-medium">
+                        <button type="button"
+                            class="cursor-pointer rounded-lg px-3 py-1 transition-colors disabled:opacity-50"
+                            :class="playlistMode === 'album' ? 'bg-gemini-card text-gemini-blue shadow-xs' : 'text-gemini-subtext hover:text-gemini-text'"
+                            :disabled="isSwitchingPlaylist"
+                            @click="switchToAlbum()">
+                            Album
+                        </button>
+                        <button type="button"
+                            class="cursor-pointer rounded-lg px-3 py-1 transition-colors disabled:opacity-50"
+                            :class="playlistMode === 'artist' ? 'bg-gemini-card text-gemini-blue shadow-xs' : 'text-gemini-subtext hover:text-gemini-text'"
+                            :disabled="isSwitchingPlaylist"
+                            @click="switchToArtist(trackMeta?.artist && trackMeta.artist !== 'Unknown Artist' ? trackMeta.artist : undefined)">
+                            Artist
+                        </button>
+                    </div>
                 </div>
-                <div class="divide-y divide-gemini-border">
+                <div class="divide-y divide-gemini-border" :class="{ 'opacity-60': isSwitchingPlaylist }">
                     <div v-for="(track, index) in playlist" :key="track.id"
                         class="flex items-center gap-2 px-4 py-2 transition-colors hover:bg-gemini-surface/60"
                         :class="index === currentIndex ? 'bg-gemini-blue/10' : ''">
                         <button type="button"
                             class="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-1 text-left"
                             @click="playIndex(index)">
-                            <span class="min-w-0 truncate text-sm"
-                                :class="index === currentIndex ? 'font-semibold text-gemini-blue' : 'text-gemini-text'">
-                                {{ index + 1 }}. {{ trackLabel(track) }}
+                            <span class="min-w-0">
+                                <span class="block truncate text-sm"
+                                    :class="index === currentIndex ? 'font-semibold text-gemini-blue' : 'text-gemini-text'">
+                                    {{ index + 1 }}. {{ trackLabel(track) }}
+                                </span>
+                                <span v-if="playlistMode === 'album' && hasMultipleArtists && track.audioArtist"
+                                    class="block truncate text-xs text-gemini-subtext">
+                                    <span class="hover:text-gemini-blue hover:underline"
+                                        title="Play all songs by this artist"
+                                        @click.stop="switchToArtist(track.audioArtist!, track)">
+                                        {{ track.audioArtist }}
+                                    </span>
+                                </span>
+                                <span v-else-if="playlistMode === 'artist' && track.audioAlbum"
+                                    class="block truncate text-xs text-gemini-subtext">
+                                    <span class="hover:text-gemini-blue hover:underline"
+                                        title="Play this album"
+                                        @click.stop="switchToAlbum(track)">
+                                        {{ track.audioAlbum }}
+                                    </span>
+                                </span>
                             </span>
                             <span v-if="index === currentIndex && isPlaying" class="shrink-0 text-xs text-gemini-blue">
                                 Playing

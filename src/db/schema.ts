@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm'
 import type { MonitoringMode, RunOutcome, ServiceHealth, StatusEventInput, StatusMetrics, StatusProgress } from '../types/status'
 
@@ -154,6 +154,14 @@ export const mediaFiles = sqliteTable('media_files', {
     aiTags: text('ai_tags', { mode: 'json' }).$type<string[]>(),
     aiModel: text('ai_model'),
     aiIndexedMtimeMs: integer('ai_indexed_mtime_ms'),
+    audioTitle: text('audio_title'),
+    audioArtist: text('audio_artist'),
+    audioAlbumArtist: text('audio_album_artist'),
+    audioAlbum: text('audio_album'),
+    audioTrackNumber: integer('audio_track_number'),
+    audioDiscNumber: integer('audio_disc_number'),
+    audioYear: integer('audio_year'),
+    audioDurationSec: real('audio_duration_sec'),
     sizeBytes: integer('size_bytes').notNull(),
     mtimeMs: integer('mtime_ms').notNull(),
     indexedAt: text('indexed_at').default(sql`CURRENT_TIMESTAMP`),
@@ -171,6 +179,9 @@ export const mediaFiles = sqliteTable('media_files', {
     index('media_files_user_category_filename_idx').on(table.userId, table.mediaCategory, table.filename),
     index('media_files_user_category_extension_idx').on(table.userId, table.mediaCategory, table.extension),
     index('media_files_user_category_size_idx').on(table.userId, table.mediaCategory, table.sizeBytes),
+    index('media_files_user_audio_album_idx').on(table.userId, table.audioAlbum),
+    index('media_files_user_audio_artist_idx').on(table.userId, table.audioArtist),
+    index('media_files_user_audio_album_artist_idx').on(table.userId, table.audioAlbumArtist),
 ])
 
 // 3b. User-defined tags (free-form, unbounded — unlike the fixed customCategories set)
