@@ -57,50 +57,94 @@ afterAll(async () => {
     if (temporary) rmSync(temporary, { recursive: true, force: true })
 })
 
-test('folder tags, AI metadata search and rescanning work together', async () => {
+test('dynamic categories, directory defaults, file-type rules, batch assign, merge, and AI metadata search work together', async () => {
     const storage = await (await request('/api/settings/storage')).json() as { hostPath: string; containerPath: string; schedule: { intervalSeconds: number | null } }
     expect(storage.hostPath).toBe('/host/storage')
     expect(storage.containerPath).toBe('/media')
     expect(storage.schedule.intervalSeconds).toBeNull()
 
-    const tag = await (await request('/api/tags', 'POST', { name: 'Taxes' })).json() as { id: string }
-    tagId = tag.id
-    const same = await (await request('/api/tags', 'POST', { name: '  taxes ' })).json() as { id: string }
-    expect(same.id).toBe(tagId)
-    expect((await request('/api/directories', 'POST', { path: mediaPath, tagIds: ['missing'] })).status).toBe(400)
-    const add = await request('/api/directories', 'POST', { path: mediaPath, tagIds: [tagId] })
+    // Create categories & rules
+    const docsRes = await request('/api/categories', 'POST', { name: 'Documents', icon: 'file-text' })
+    expect(docsRes.status).toBe(201)
+    const docsCat = await docsRes.json() as { id: string; slug: string }
+
+    const booksRes = await request('/api/categories', 'POST', { name: 'Books', icon: 'book' })
+    expect(booksRes.status).toBe(201)
+    const booksCat = await booksRes.json() as { id: string; slug: string }
+
+    const archiveRes = await request('/api/categories', 'POST', { name: 'Archive', icon: 'archive' })
+    expect(archiveRes.status).toBe(201)
+    const archiveCat = await archiveRes.json() as { id: string; slug: string }
+
+    // File-type rule: .txt -> Documents
+    const ruleRes = await request('/api/category-rules', 'POST', {
+        categoryId: docsCat.id,
+        matchType: 'extension',
+        pattern: '.TXT',
+        priority: 10,
+    })
+    expect(ruleRes.status).toBe(201)
+
+    // Directory validation & creation with defaultCategoryId (folder default beats file-type rule)
+    expect((await request('/api/directories', 'POST', { path: mediaPath, defaultCategoryId: 'missing' })).status).toBe(400)
+    const add = await request('/api/directories', 'POST', { path: mediaPath, defaultCategoryId: booksCat.id })
     expect(add.status).toBe(201)
     directoryId = (await add.json() as { id: string }).id
-    expect((await request(`/api/scan/${directoryId}`, 'POST')).status).toBe(200)
-    const list = await (await request('/api/directories')).json() as { id: string; tags: { id: string }[] }[]
-    expect(list[0]?.tags.map((item) => item.id)).toEqual([tagId])
-    const files = await (await request(`/api/files?folderTags=${tagId}`)).json() as { id: string }[]
-    expect(files).toHaveLength(1)
-    expect(await (await request('/api/files?search=report')).json()).toHaveLength(1)
-    expect(await (await request('/api/files?folderTags=missing')).json()).toEqual([])
-    expect(await (await request(`/api/files?folderTags=${tagId},missing&folderTagMode=all`)).json()).toEqual([])
-    expect(await (await request(`/api/files?folderTags=${tagId},missing&folderTagMode=any`)).json()).toHaveLength(1)
-    expect(await (await request(`/api/files?tags=${tagId}`)).json()).toEqual([])
 
+    writeFileSync(join(mediaPath, 'notes.pdf'), 'pdf-bytes')
+    expect((await request(`/api/scan/${directoryId}`, 'POST')).status).toBe(200)
+
+    const list = await (await request('/api/directories')).json() as { id: string; defaultCategoryId: string | null }[]
+    expect(list[0]?.defaultCategoryId).toBe(booksCat.id)
+
+    // Both files got folder default 'Books' (not rule 'Documents')
+    const booksFiles = await (await request(`/api/files?categorySlug=${booksCat.slug}`)).json() as { id: string; filename: string; categoryId: string; categorySource: string }[]
+    expect(booksFiles).toHaveLength(2)
+    expect(booksFiles.every((f) => f.categoryId === booksCat.id && f.categorySource === 'folder')).toBe(true)
+
+    const reportFile = booksFiles.find((f) => f.filename === 'report.txt')!
+    expect(await (await request('/api/files?search=report')).json()).toHaveLength(1)
+
+    // Manual override survives subsequent rescan even when file content changes
+    expect((await request(`/api/files/${reportFile.id}/category`, 'PUT', { categoryId: docsCat.id })).status).toBe(200)
     sqlite.query("UPDATE media_files SET ai_summary = ?, ai_tags = ?, ai_model = ?, ai_indexed_mtime_ms = mtime_ms WHERE id = ?")
-        .run('Annual finances', JSON.stringify(['deductions']), 'test-model', files[0]!.id)
+        .run('Annual finances', JSON.stringify(['deductions']), 'test-model', reportFile.id)
     expect(await (await request('/api/files?search=finances')).json()).toHaveLength(1)
     expect(await (await request('/api/files?search=deductions')).json()).toHaveLength(1)
-    expect(await (await request(`/api/files?search=deductions&folderTags=missing`)).json()).toEqual([])
 
     writeFileSync(join(mediaPath, 'report.txt'), 'updated file content')
     expect((await request(`/api/scan/${directoryId}`, 'POST')).status).toBe(200)
     expect(await (await request('/api/files?search=deductions')).json()).toEqual([])
-    expect((await request(`/api/directories/${directoryId}/tags`, 'PUT', { tagIds: ['missing'] })).status).toBe(400)
-    expect((await request(`/api/directories/${directoryId}/tags`, 'PUT', { tagIds: [] })).status).toBe(200)
-    expect(await (await request(`/api/files?folderTags=${tagId}`)).json()).toEqual([])
-    expect((await request(`/api/directories/${directoryId}/tags`, 'PUT', { tagIds: [tagId] })).status).toBe(200)
-    expect((await request(`/api/tags/${tagId}`, 'DELETE')).status).toBe(200)
-    expect(sqlite.query('SELECT count(*) AS count FROM directory_tags WHERE tag_id = ?').get(tagId)).toEqual({ count: 0 })
-    const otherTag = await (await request('/api/tags', 'POST', { name: 'Documents' })).json() as { id: string }
-    expect((await request(`/api/directories/${directoryId}/tags`, 'PUT', { tagIds: [otherTag.id] })).status).toBe(200)
+    const afterRescan = await (await request(`/api/files/${reportFile.id}`)).json() as { categoryId: string; categorySource: string }
+    expect(afterRescan.categoryId).toBe(docsCat.id)
+    expect(afterRescan.categorySource).toBe('manual')
+
+    // Batch assign by filter query (moves all files in directory to Archive)
+    const batchRes = await request('/api/files/category/batch', 'POST', {
+        filter: { directoryId },
+        categoryId: archiveCat.id,
+    })
+    expect(batchRes.status).toBe(200)
+    expect((await batchRes.json() as { fileCount: number }).fileCount).toBe(2)
+    expect(await (await request(`/api/files?categoryId=${archiveCat.id}`)).json()).toHaveLength(2)
+
+    // Merge Archive into Documents
+    expect((await request(`/api/categories/${archiveCat.id}/merge`, 'POST', { targetCategoryId: docsCat.id })).status).toBe(200)
+    expect(await (await request(`/api/files?categoryId=${docsCat.id}`)).json()).toHaveLength(2)
+
+    // Clear directory default category & batch reset to auto -> .txt uses rule (Documents), .pdf becomes uncategorized
+    expect((await request(`/api/directories/${directoryId}/category`, 'PATCH', { defaultCategoryId: null })).status).toBe(200)
+    expect((await request('/api/files/category/batch', 'POST', { filter: { directoryId }, mode: 'auto' })).status).toBe(200)
+    expect(await (await request(`/api/files?categoryId=${docsCat.id}`)).json()).toHaveLength(1)
+    expect(await (await request('/api/files?categoryId=uncategorized')).json()).toHaveLength(1)
+
+    // Deleting a category sets its files to uncategorized
+    expect((await request(`/api/categories/${docsCat.id}`, 'DELETE')).status).toBe(200)
+    expect(await (await request('/api/files?categoryId=uncategorized')).json()).toHaveLength(2)
+
+    // Clean up directory & remaining category
     expect((await request(`/api/directories/${directoryId}`, 'DELETE')).status).toBe(200)
-    expect(sqlite.query('SELECT count(*) AS count FROM directory_tags WHERE directory_id = ?').get(directoryId)).toEqual({ count: 0 })
+    expect((await request(`/api/categories/${booksCat.id}`, 'DELETE')).status).toBe(200)
 })
 
 test('schedule validates input, persists, and can be disabled', async () => {
@@ -132,9 +176,11 @@ test('ignore review previews, cancels, detects stale changes, and applies withou
     const changedId = rows.find((row) => row.path === changed)!.id
     const tag = await (await request('/api/tags', 'POST', { name: 'Research' })).json() as { id: string }
     expect((await request(`/api/files/${excludedId}/tags`, 'PUT', { tagIds: [tag.id] })).status).toBe(200)
+    const reviewCat = await (await request('/api/categories', 'POST', { name: 'Research' })).json() as { id: string }
+    expect((await request(`/api/files/${excludedId}/category`, 'PUT', { categoryId: reviewCat.id })).status).toBe(200)
     sqlite.query("INSERT INTO reading_state (id, user_id, file_id, percent_read) VALUES ('review-reading', 'usr_default', ?, 40)").run(excludedId)
-    sqlite.query('UPDATE media_files SET ai_summary = ?, ai_tags = ?, custom_categories = ? WHERE id = ?')
-        .run('Important research summary', '["archive"]', '["research"]', excludedId)
+    sqlite.query('UPDATE media_files SET ai_summary = ?, ai_tags = ? WHERE id = ?')
+        .run('Important research summary', '["archive"]', excludedId)
     sqlite.query('UPDATE media_files SET ai_summary = ? WHERE id = ?').run('Old summary', changedId)
     writeFileSync(changed, 'changed to different content')
     unlinkSync(missing)
@@ -156,7 +202,7 @@ test('ignore review previews, cancels, detects stale changes, and applies withou
     }
     const excludedChange = page.items.find((item) => item.path === excluded)!
     expect(excludedChange.impact).toEqual({
-        tags: ['Research'], categories: ['research'], aiSummary: 'Important research summary',
+        tags: ['Research'], categories: ['Research'], aiSummary: 'Important research summary',
         aiTags: ['archive'], hasReadingProgress: true,
     })
     expect(await (await request('/api/settings/ignore')).json()).toEqual(oldRules)
@@ -206,21 +252,19 @@ test('review handles overlapping folders and rejects incomplete scans', async ()
     expect((await request(`/api/scan/${parent.id}`, 'POST')).status).toBe(200)
     const fileRow = sqlite.query('SELECT id FROM media_files WHERE path = ?').get(file) as { id: string }
     const childDirectory = await (await request('/api/directories', 'POST', { path: childFolder })).json() as { id: string }
-    const parentTag = await (await request('/api/tags', 'POST', { name: 'Parent folder' })).json() as { id: string }
-    const childTag = await (await request('/api/tags', 'POST', { name: 'Child folder' })).json() as { id: string }
-    await request(`/api/directories/${parent.id}/tags`, 'PUT', { tagIds: [parentTag.id] })
-    await request(`/api/directories/${childDirectory.id}/tags`, 'PUT', { tagIds: [childTag.id] })
+    const parentCat = await (await request('/api/categories', 'POST', { name: 'Parent folder' })).json() as { id: string }
+    const childCat = await (await request('/api/categories', 'POST', { name: 'Child folder' })).json() as { id: string }
+    await request(`/api/directories/${parent.id}/category`, 'PATCH', { defaultCategoryId: parentCat.id })
+    await request(`/api/directories/${childDirectory.id}/category`, 'PATCH', { defaultCategoryId: childCat.id })
     const result = await request('/api/settings/ignore/preview', 'POST', { patterns: ['overlap/child/'] })
     expect(result.status).toBe(200)
     const preview = await result.json() as { id: string }
     const changes = await (await request(`/api/settings/ignore/preview/${preview.id}?kind=changed`)).json() as {
-        items: { path: string; after: { directoryId: string }; beforeFolderTags: string[]; afterFolderTags: string[] }[]
+        items: { path: string; after: { directoryId: string } }[]
     }
     const reassignment = changes.items.find((item) => item.path === file)!
     expect(reassignment.after.directoryId).toBe(childDirectory.id)
-    expect(reassignment.beforeFolderTags).toEqual(['Parent folder'])
-    expect(reassignment.afterFolderTags).toEqual(['Child folder'])
-    await request(`/api/directories/${childDirectory.id}/tags`, 'PUT', { tagIds: [] })
+    await request(`/api/directories/${childDirectory.id}/category`, 'PATCH', { defaultCategoryId: null })
     expect((await request(`/api/settings/ignore/preview/${preview.id}/accept`, 'POST')).status).toBe(409)
     const revised = await (await request('/api/settings/ignore/preview', 'POST', { patterns: ['overlap/child/'] })).json() as { id: string }
     expect((await request(`/api/settings/ignore/preview/${revised.id}/accept`, 'POST')).status).toBe(200)

@@ -3,34 +3,37 @@ import { serveStatic } from 'hono/bun'
 import { dirname } from 'node:path'
 import { parseFile } from 'music-metadata'
 import { db } from './db'
-import { mediaDirectories } from './db/schema'
-import { eq, and, like, or, sql, inArray, asc } from 'drizzle-orm'
+import { eq, and, like, or, sql, inArray, asc, desc, isNull, type SQL } from 'drizzle-orm'
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { getIgnorePatterns, scanDirectory, scanAllUserDirectories } from './services/scanner'
-import { mediaFiles } from './db/schema'
-import { desc } from "drizzle-orm";
-import { appSettings } from './db/schema'
-import { readingState } from './db/schema'
-import { createStatusApi } from './services/statusApi'
-import { createScanScheduler } from './services/scanScheduler'
-import { acceptIgnorePreview, createIgnorePreview, discardIgnorePreview, getIgnorePreviewPage, IgnoreReviewError } from './services/ignoreReview'
 import {
-    tags,
+    applyAutoCategoriesForUser,
+    getOrderedCategoryRules,
+    normalizeCategorySlug,
+    normalizeRulePattern,
+    resolveAutoCategory,
+} from './services/categoryResolver'
+import {
+    appSettings,
+    categories,
+    categoryRules,
     fileTags,
-    directoryTags,
+    mediaDirectories,
+    mediaFiles,
     projects,
+    readingState,
     researchAddresses,
     researchDeeds,
     researchDeedLookups,
     researchEvents,
     researchPropertyOwners,
     researchSources,
+    tags,
+    type CategoryRuleMatchType,
 } from './db/schema'
-import {
-    CUSTOM_ONLY_LIBRARY_IDS,
-    LIBRARY_CATEGORY_MIME_MAP,
-    SELECTABLE_LIBRARY_IDS,
-} from './config/libraryCategoryData'
+import { createStatusApi } from './services/statusApi'
+import { createScanScheduler } from './services/scanScheduler'
+import { acceptIgnorePreview, createIgnorePreview, discardIgnorePreview, getIgnorePreviewPage, IgnoreReviewError } from './services/ignoreReview'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -186,34 +189,41 @@ app.post('/api/ai/chat', async (c) => {
 // Add future backend API endpoints here
 // app.get('/api/files', ...)
 
-// GET /api/directories - Fetch user directories with aggregated stats
+// GET /api/directories - Fetch user directories with aggregated stats & default category
 app.get('/api/directories', async (c) => {
     const userId = c.get('userId')
 
-    // 1. Fetch directories
-    const dirs = await db
-        .select()
-        .from(mediaDirectories)
-        .where(eq(mediaDirectories.userId, userId))
+    const [dirs, stats, uncategorizedRows, userCategories] = await Promise.all([
+        db
+            .select()
+            .from(mediaDirectories)
+            .where(eq(mediaDirectories.userId, userId))
+            .orderBy(asc(mediaDirectories.label), asc(mediaDirectories.path)),
+        db
+            .select({
+                directoryId: mediaFiles.directoryId,
+                category: mediaFiles.mediaCategory,
+                count: sql<number>`count(*)`,
+            })
+            .from(mediaFiles)
+            .where(eq(mediaFiles.userId, userId))
+            .groupBy(mediaFiles.directoryId, mediaFiles.mediaCategory),
+        db
+            .select({
+                directoryId: mediaFiles.directoryId,
+                count: sql<number>`count(*)`,
+            })
+            .from(mediaFiles)
+            .where(and(eq(mediaFiles.userId, userId), isNull(mediaFiles.categoryId)))
+            .groupBy(mediaFiles.directoryId),
+        db
+            .select({ id: categories.id, name: categories.name, slug: categories.slug, icon: categories.icon })
+            .from(categories)
+            .where(eq(categories.userId, userId)),
+    ])
 
-    // 2. Fetch category file counts grouped by directoryId and mediaCategory
-    const stats = await db
-        .select({
-            directoryId: mediaFiles.directoryId,
-            category: mediaFiles.mediaCategory,
-            count: sql<number>`count(*)`,
-        })
-        .from(mediaFiles)
-        .where(eq(mediaFiles.userId, userId))
-        .groupBy(mediaFiles.directoryId, mediaFiles.mediaCategory)
-
-    // 3. Map aggregated stats into directory objects
-    const folderTags = await db.select({
-        directoryId: directoryTags.directoryId, id: tags.id, name: tags.name, color: tags.color,
-    }).from(directoryTags)
-        .innerJoin(mediaDirectories, eq(directoryTags.directoryId, mediaDirectories.id))
-        .innerJoin(tags, eq(directoryTags.tagId, tags.id))
-        .where(and(eq(mediaDirectories.userId, userId), eq(tags.userId, userId)))
+    const categoryById = new Map(userCategories.map((cat) => [cat.id, cat]))
+    const uncategorizedByDir = new Map(uncategorizedRows.map((row) => [row.directoryId, Number(row.count)]))
 
     const result = dirs.map((dir) => {
         const dirStats = stats.filter((s) => s.directoryId === dir.id)
@@ -227,66 +237,93 @@ app.get('/api/directories', async (c) => {
         return {
             ...dir,
             totalFiles,
+            uncategorizedCount: uncategorizedByDir.get(dir.id) ?? 0,
             breakdown,
-            tags: folderTags.filter((tag) => tag.directoryId === dir.id)
-                .map(({ id, name, color }) => ({ id, name, color })),
+            defaultCategory: dir.defaultCategoryId ? (categoryById.get(dir.defaultCategoryId) ?? null) : null,
         }
     })
 
     return c.json(result)
 })
 
-app.put('/api/directories/:id/tags', async (c) => {
+// PATCH /api/directories/:id/category - Set or clear a directory's default category
+app.patch('/api/directories/:id/category', async (c) => {
     const userId = c.get('userId')
     const directoryId = c.req.param('id')
-    const body = await c.req.json<{ tagIds?: unknown }>()
-    if (!Array.isArray(body.tagIds) || body.tagIds.some((id) => typeof id !== 'string' || !id)) {
-        return c.json({ error: 'tagIds must be an array of tag ids' }, 400)
-    }
-    const requestedIds: string[] = [...new Set<string>(body.tagIds)]
-    const [directory] = await db.select({ id: mediaDirectories.id }).from(mediaDirectories)
-        .where(and(eq(mediaDirectories.id, directoryId), eq(mediaDirectories.userId, userId))).limit(1)
+    const body = await c.req.json<{ defaultCategoryId?: unknown; applyToUncategorized?: unknown }>()
+
+    const [directory] = await db
+        .select({ id: mediaDirectories.id })
+        .from(mediaDirectories)
+        .where(and(eq(mediaDirectories.id, directoryId), eq(mediaDirectories.userId, userId)))
+        .limit(1)
     if (!directory) return c.json({ error: 'Directory not found' }, 404)
-    const owned = requestedIds.length
-        ? await db.select({ id: tags.id }).from(tags).where(and(eq(tags.userId, userId), inArray(tags.id, requestedIds)))
-        : []
-    if (owned.length !== requestedIds.length) return c.json({ error: 'Unknown tag id' }, 400)
-    db.transaction((tx) => {
-        tx.delete(directoryTags).where(eq(directoryTags.directoryId, directoryId)).run()
-        for (const tagId of requestedIds) tx.insert(directoryTags).values({ directoryId, tagId }).run()
-    })
-    return c.json({ success: true })
+
+    let defaultCategoryId: string | null = null
+    if (body.defaultCategoryId !== null && body.defaultCategoryId !== undefined && body.defaultCategoryId !== '') {
+        if (typeof body.defaultCategoryId !== 'string') {
+            return c.json({ error: 'defaultCategoryId must be a string or null' }, 400)
+        }
+        const [ownedCat] = await db
+            .select({ id: categories.id })
+            .from(categories)
+            .where(and(eq(categories.id, body.defaultCategoryId), eq(categories.userId, userId)))
+            .limit(1)
+        if (!ownedCat) return c.json({ error: 'Unknown category id' }, 400)
+        defaultCategoryId = ownedCat.id
+    }
+
+    await db
+        .update(mediaDirectories)
+        .set({ defaultCategoryId })
+        .where(and(eq(mediaDirectories.id, directoryId), eq(mediaDirectories.userId, userId)))
+
+    let appliedCount = 0
+    if (body.applyToUncategorized === true && defaultCategoryId) {
+        const res = await applyAutoCategoriesForUser(userId, { scope: 'uncategorized', directoryId })
+        appliedCount = res.updatedCount
+    }
+
+    return c.json({ success: true, defaultCategoryId, appliedCount })
 })
 
 // POST /api/directories - Register a new directory
 app.post('/api/directories', async (c) => {
     const userId = c.get('userId')
-    const { path, label, tagIds = [] } = await c.req.json<{ path: string; label?: string; tagIds?: string[] }>()
+    const { path, label, defaultCategoryId = null } = await c.req.json<{
+        path: string
+        label?: string
+        defaultCategoryId?: string | null
+    }>()
 
     if (!path || !path.trim()) {
         return c.json({ error: 'Directory path is required' }, 400)
     }
-    if (!Array.isArray(tagIds) || tagIds.some((id) => typeof id !== 'string' || !id)) {
-        return c.json({ error: 'tagIds must be an array of tag ids' }, 400)
+
+    let resolvedCategoryId: string | null = null
+    if (defaultCategoryId !== null && defaultCategoryId !== undefined && defaultCategoryId !== '') {
+        if (typeof defaultCategoryId !== 'string') {
+            return c.json({ error: 'defaultCategoryId must be a string or null' }, 400)
+        }
+        const [ownedCat] = await db
+            .select({ id: categories.id })
+            .from(categories)
+            .where(and(eq(categories.id, defaultCategoryId), eq(categories.userId, userId)))
+            .limit(1)
+        if (!ownedCat) return c.json({ error: 'Unknown category id' }, 400)
+        resolvedCategoryId = ownedCat.id
     }
-    const uniqueIds = [...new Set(tagIds)]
-    const owned = uniqueIds.length
-        ? await db.select({ id: tags.id }).from(tags).where(and(eq(tags.userId, userId), inArray(tags.id, uniqueIds)))
-        : []
-    if (owned.length !== uniqueIds.length) return c.json({ error: 'Unknown tag id' }, 400)
 
     const newDir = {
         id: `dir_${crypto.randomUUID().slice(0, 8)}`,
         userId,
         path: path.trim(),
         label: label?.trim() || null,
+        defaultCategoryId: resolvedCategoryId,
         enabled: true,
     }
 
-    db.transaction((tx) => {
-        tx.insert(mediaDirectories).values(newDir).run()
-        for (const tagId of uniqueIds) tx.insert(directoryTags).values({ directoryId: newDir.id, tagId }).run()
-    })
+    await db.insert(mediaDirectories).values(newDir)
     return c.json(newDir, 201)
 })
 
@@ -299,7 +336,7 @@ app.delete('/api/directories/:id', async (c) => {
         .where(and(eq(mediaDirectories.id, id), eq(mediaDirectories.userId, userId))).limit(1)
     if (!directory) return c.json({ error: 'Directory not found' }, 404)
     db.transaction((tx) => {
-        tx.delete(directoryTags).where(eq(directoryTags.directoryId, id)).run()
+        tx.delete(mediaFiles).where(eq(mediaFiles.directoryId, id)).run()
         tx.delete(mediaDirectories).where(and(eq(mediaDirectories.id, id), eq(mediaDirectories.userId, userId))).run()
     })
 
@@ -393,57 +430,63 @@ async function attachTags(fileIds: string[]): Promise<Map<string, { id: string; 
     return byFile
 }
 
-// GET /api/files - Fetch indexed media files
-app.get('/api/files', async (c) => {
-    const userId = c.get('userId')
-    // Comma-separated list, e.g. 'document,pdf'
-    const category = c.req.query('category')
-    // Library id, e.g. 'books' — matches mime-derived defaults OR user-assigned tags
-    const library = c.req.query('library')?.trim()
-    const search = c.req.query('search')
-    const limitParam = c.req.query('limit')
-    const limit = limitParam ? parseInt(limitParam) : 1000
-    // Comma-separated tag ids to filter by, e.g. 'tag_abc,tag_def'
-    const requestedTagIds = (c.req.query('tags') ?? '')
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean)
-    // 'all' (AND, default) requires every tag; 'any' (OR) requires at least one
-    const tagMode = c.req.query('tagMode') === 'any' ? 'any' : 'all'
-    const requestedFolderTags = (c.req.query('folderTags') ?? '').split(',').map((value) => value.trim()).filter(Boolean)
+interface FileFilterInput {
+    categoryId?: string | null
+    categorySlug?: string | null
+    directoryId?: string | null
+    mediaCategory?: string | null
+    search?: string | null
+    tagIds?: string[]
+    tagMode?: 'all' | 'any'
+}
 
-    let conditions = [eq(mediaFiles.userId, userId)]
+async function buildFileFilterConditions(
+    userId: string,
+    filter: FileFilterInput,
+): Promise<{ conditions: SQL[]; error?: { message: string; status: 400 | 404 } }> {
+    const conditions: SQL[] = [eq(mediaFiles.userId, userId)]
 
-    if (library && library !== 'files') {
-        const mimeCategories = LIBRARY_CATEGORY_MIME_MAP[library as keyof typeof LIBRARY_CATEGORY_MIME_MAP]
-        if (!mimeCategories) {
-            return c.json({ error: `Unknown library category: ${library}` }, 400)
-        }
-
-        // User tags live in the custom_categories JSON array; json_each expands them.
-        const customMatch = sql`EXISTS (SELECT 1 FROM json_each(${mediaFiles.customCategories}) WHERE json_each.value = ${library})`
-
-        if (CUSTOM_ONLY_LIBRARY_IDS.has(library) || mimeCategories.length === 0) {
-            conditions.push(customMatch)
-        } else if (mimeCategories.length === 1) {
-            conditions.push(or(eq(mediaFiles.mediaCategory, mimeCategories[0]!), customMatch)!)
+    let resolvedCategoryId = filter.categoryId?.trim() || ''
+    const requestedSlug = filter.categorySlug?.trim() || ''
+    if (!resolvedCategoryId && requestedSlug) {
+        if (requestedSlug === 'uncategorized') {
+            resolvedCategoryId = 'uncategorized'
         } else {
-            conditions.push(or(inArray(mediaFiles.mediaCategory, mimeCategories), customMatch)!)
+            const [cat] = await db
+                .select({ id: categories.id })
+                .from(categories)
+                .where(and(eq(categories.userId, userId), eq(categories.slug, requestedSlug)))
+                .limit(1)
+            if (!cat) {
+                return { conditions, error: { message: `Unknown category: ${requestedSlug}`, status: 404 } }
+            }
+            resolvedCategoryId = cat.id
         }
     }
 
-    const requestedCategories = (category ?? '')
+    if (resolvedCategoryId === 'uncategorized') {
+        conditions.push(isNull(mediaFiles.categoryId))
+    } else if (resolvedCategoryId) {
+        conditions.push(eq(mediaFiles.categoryId, resolvedCategoryId))
+    }
+
+    const directoryId = filter.directoryId?.trim()
+    if (directoryId) {
+        conditions.push(eq(mediaFiles.directoryId, directoryId))
+    }
+
+    const requestedMediaCategories = (filter.mediaCategory ?? '')
         .split(',')
         .map((value) => value.trim())
         .filter((value) => value.length > 0 && value !== 'all')
 
-    if (requestedCategories.length === 1) {
-        conditions.push(eq(mediaFiles.mediaCategory, requestedCategories[0]!))
-    } else if (requestedCategories.length > 1) {
-        conditions.push(inArray(mediaFiles.mediaCategory, requestedCategories))
+    if (requestedMediaCategories.length === 1) {
+        conditions.push(eq(mediaFiles.mediaCategory, requestedMediaCategories[0]!))
+    } else if (requestedMediaCategories.length > 1) {
+        conditions.push(inArray(mediaFiles.mediaCategory, requestedMediaCategories))
     }
 
-    const trimmedSearch = search?.trim()
+    const trimmedSearch = filter.search?.trim()
     if (trimmedSearch) {
         const searchPattern = `%${trimmedSearch}%`
         const searchCondition = or(
@@ -453,26 +496,17 @@ app.get('/api/files', async (c) => {
             like(mediaFiles.aiSummary, searchPattern),
             sql`EXISTS (SELECT 1 FROM json_each(${mediaFiles.aiTags}) WHERE json_each.value LIKE ${searchPattern})`,
         )
-
         if (searchCondition) conditions.push(searchCondition)
     }
 
-    if (requestedFolderTags.length && c.req.query('folderTagMode') === 'any') {
-        conditions.push(sql`EXISTS (SELECT 1 FROM ${directoryTags} WHERE ${directoryTags.directoryId} = ${mediaFiles.directoryId} AND ${directoryTags.tagId} IN ${requestedFolderTags})`)
-    } else {
-        for (const tagId of requestedFolderTags) {
-            conditions.push(sql`EXISTS (SELECT 1 FROM ${directoryTags} WHERE ${directoryTags.directoryId} = ${mediaFiles.directoryId} AND ${directoryTags.tagId} = ${tagId})`)
-        }
-    }
-
+    const requestedTagIds = (filter.tagIds ?? []).map((v) => v.trim()).filter(Boolean)
+    const tagMode = filter.tagMode === 'any' ? 'any' : 'all'
     if (requestedTagIds.length > 0) {
         if (tagMode === 'any') {
-            // Single EXISTS against the indexed tag_id column covers any-of-N tags.
             conditions.push(
                 sql`EXISTS (SELECT 1 FROM ${fileTags} WHERE ${fileTags.fileId} = ${mediaFiles.id} AND ${fileTags.tagId} IN ${requestedTagIds})`,
             )
         } else {
-            // One EXISTS per tag so every tag must independently match (AND semantics).
             for (const tagId of requestedTagIds) {
                 conditions.push(
                     sql`EXISTS (SELECT 1 FROM ${fileTags} WHERE ${fileTags.fileId} = ${mediaFiles.id} AND ${fileTags.tagId} = ${tagId})`,
@@ -481,28 +515,436 @@ app.get('/api/files', async (c) => {
         }
     }
 
+    return { conditions }
+}
+
+// --- Dynamic Categories & File-Type Rules ---
+
+// GET /api/categories - List user's dynamic categories with file counts and rules
+app.get('/api/categories', async (c) => {
+    const userId = c.get('userId')
+
+    const [catRows, countRows, ruleRows] = await Promise.all([
+        db
+            .select()
+            .from(categories)
+            .where(eq(categories.userId, userId))
+            .orderBy(asc(categories.sortOrder), asc(categories.name)),
+        db
+            .select({
+                categoryId: mediaFiles.categoryId,
+                count: sql<number>`count(*)`,
+            })
+            .from(mediaFiles)
+            .where(eq(mediaFiles.userId, userId))
+            .groupBy(mediaFiles.categoryId),
+        db
+            .select()
+            .from(categoryRules)
+            .where(eq(categoryRules.userId, userId))
+            .orderBy(asc(categoryRules.priority), asc(categoryRules.id)),
+    ])
+
+    const countByCat = new Map<string, number>()
+    for (const row of countRows) {
+        if (row.categoryId) countByCat.set(row.categoryId, Number(row.count))
+    }
+
+    const rulesByCat = new Map<string, typeof ruleRows>()
+    for (const rule of ruleRows) {
+        const list = rulesByCat.get(rule.categoryId) ?? []
+        list.push(rule)
+        rulesByCat.set(rule.categoryId, list)
+    }
+
+    return c.json(
+        catRows.map((cat) => ({
+            ...cat,
+            fileCount: countByCat.get(cat.id) ?? 0,
+            rules: rulesByCat.get(cat.id) ?? [],
+        })),
+    )
+})
+
+// POST /api/categories - Create a new category
+app.post('/api/categories', async (c) => {
+    const userId = c.get('userId')
+    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown }>()
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    if (!name) return c.json({ error: 'Category name is required' }, 400)
+
+    const slug = normalizeCategorySlug(name)
+    if (!slug || slug === 'uncategorized') {
+        return c.json({ error: 'Category name produces an invalid or reserved slug' }, 400)
+    }
+
+    const [existing] = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(and(eq(categories.userId, userId), eq(categories.slug, slug)))
+        .limit(1)
+    if (existing) {
+        return c.json({ error: 'A category with that name already exists' }, 409)
+    }
+
+    const [maxSort] = await db
+        .select({ maxOrder: sql<number>`coalesce(max(${categories.sortOrder}), -1)` })
+        .from(categories)
+        .where(eq(categories.userId, userId))
+
+    const icon = typeof body.icon === 'string' && body.icon.trim() ? body.icon.trim() : 'folder'
+    const color = typeof body.color === 'string' && body.color.trim() ? body.color.trim() : null
+    const sortOrder = typeof body.sortOrder === 'number' && Number.isFinite(body.sortOrder)
+        ? Math.trunc(body.sortOrder)
+        : Number(maxSort?.maxOrder ?? -1) + 1
+
+    const record = {
+        id: `cat_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        userId,
+        name,
+        slug,
+        icon,
+        color,
+        sortOrder,
+    }
+
+    await db.insert(categories).values(record)
+    return c.json({ ...record, fileCount: 0, rules: [] }, 201)
+})
+
+// PATCH /api/categories/:id - Edit category name, icon, color, or sortOrder
+app.patch('/api/categories/:id', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown }>()
+
+    const [existing] = await db
+        .select()
+        .from(categories)
+        .where(and(eq(categories.id, id), eq(categories.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Category not found' }, 404)
+
+    const patch: Partial<typeof categories.$inferInsert> = {}
+
+    if (body.name !== undefined) {
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        if (!name) return c.json({ error: 'Category name cannot be empty' }, 400)
+        const slug = normalizeCategorySlug(name)
+        if (!slug || slug === 'uncategorized') {
+            return c.json({ error: 'Category name produces an invalid or reserved slug' }, 400)
+        }
+        const [conflict] = await db
+            .select({ id: categories.id })
+            .from(categories)
+            .where(and(eq(categories.userId, userId), eq(categories.slug, slug)))
+            .limit(1)
+        if (conflict && conflict.id !== id) {
+            return c.json({ error: 'A category with that name already exists' }, 409)
+        }
+        patch.name = name
+        patch.slug = slug
+    }
+
+    if (body.icon !== undefined) {
+        patch.icon = typeof body.icon === 'string' && body.icon.trim() ? body.icon.trim() : 'folder'
+    }
+    if (body.color !== undefined) {
+        patch.color = typeof body.color === 'string' && body.color.trim() ? body.color.trim() : null
+    }
+    if (body.sortOrder !== undefined) {
+        if (typeof body.sortOrder !== 'number' || !Number.isFinite(body.sortOrder)) {
+            return c.json({ error: 'sortOrder must be a number' }, 400)
+        }
+        patch.sortOrder = Math.trunc(body.sortOrder)
+    }
+
+    const [updated] = await db
+        .update(categories)
+        .set(patch)
+        .where(and(eq(categories.id, id), eq(categories.userId, userId)))
+        .returning()
+
+    return c.json(updated)
+})
+
+// DELETE /api/categories/:id - Delete a category (clears file assignments, folder defaults, and rules)
+app.delete('/api/categories/:id', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+
+    const [existing] = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(and(eq(categories.id, id), eq(categories.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Category not found' }, 404)
+
+    db.transaction((tx) => {
+        tx.update(mediaFiles)
+            .set({ categoryId: null, categorySource: null })
+            .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.categoryId, id)))
+            .run()
+        tx.update(mediaDirectories)
+            .set({ defaultCategoryId: null })
+            .where(and(eq(mediaDirectories.userId, userId), eq(mediaDirectories.defaultCategoryId, id)))
+            .run()
+        tx.delete(categoryRules)
+            .where(and(eq(categoryRules.userId, userId), eq(categoryRules.categoryId, id)))
+            .run()
+        tx.delete(categories)
+            .where(and(eq(categories.id, id), eq(categories.userId, userId)))
+            .run()
+    })
+
+    return c.json({ success: true })
+})
+
+// POST /api/categories/:id/merge - Merge source category into targetCategoryId
+app.post('/api/categories/:id/merge', async (c) => {
+    const userId = c.get('userId')
+    const sourceId = c.req.param('id')
+    const body = await c.req.json<{ targetCategoryId?: unknown }>()
+    const targetId = typeof body.targetCategoryId === 'string' ? body.targetCategoryId.trim() : ''
+
+    if (!targetId || targetId === sourceId) {
+        return c.json({ error: 'A different targetCategoryId is required' }, 400)
+    }
+
+    const owned = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(and(eq(categories.userId, userId), inArray(categories.id, [sourceId, targetId])))
+    if (owned.length !== 2) {
+        return c.json({ error: 'Source or target category not found' }, 404)
+    }
+
+    db.transaction((tx) => {
+        tx.update(mediaFiles)
+            .set({ categoryId: targetId })
+            .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.categoryId, sourceId)))
+            .run()
+        tx.update(mediaDirectories)
+            .set({ defaultCategoryId: targetId })
+            .where(and(eq(mediaDirectories.userId, userId), eq(mediaDirectories.defaultCategoryId, sourceId)))
+            .run()
+        tx.update(categoryRules)
+            .set({ categoryId: targetId })
+            .where(and(eq(categoryRules.userId, userId), eq(categoryRules.categoryId, sourceId)))
+            .run()
+        tx.delete(categories)
+            .where(and(eq(categories.id, sourceId), eq(categories.userId, userId)))
+            .run()
+    })
+
+    return c.json({ success: true, targetCategoryId: targetId })
+})
+
+// POST /api/category-rules - Create a file-type rule
+app.post('/api/category-rules', async (c) => {
+    const userId = c.get('userId')
+    const body = await c.req.json<{
+        categoryId?: unknown
+        matchType?: unknown
+        pattern?: unknown
+        priority?: unknown
+    }>()
+
+    const categoryId = typeof body.categoryId === 'string' ? body.categoryId.trim() : ''
+    const matchType: CategoryRuleMatchType | null =
+        body.matchType === 'extension' || body.matchType === 'mime_prefix' ? body.matchType : null
+    const rawPattern = typeof body.pattern === 'string' ? body.pattern : ''
+
+    if (!categoryId || !matchType) {
+        return c.json({ error: 'categoryId and matchType (extension | mime_prefix) are required' }, 400)
+    }
+
+    const pattern = normalizeRulePattern(matchType, rawPattern)
+    if (!pattern) return c.json({ error: 'A valid pattern is required' }, 400)
+
+    const [ownedCat] = await db
+        .select({ id: categories.id })
+        .from(categories)
+        .where(and(eq(categories.id, categoryId), eq(categories.userId, userId)))
+        .limit(1)
+    if (!ownedCat) return c.json({ error: 'Unknown category id' }, 400)
+
+    const [conflict] = await db
+        .select({ id: categoryRules.id })
+        .from(categoryRules)
+        .where(and(
+            eq(categoryRules.userId, userId),
+            eq(categoryRules.matchType, matchType),
+            eq(categoryRules.pattern, pattern),
+        ))
+        .limit(1)
+    if (conflict) {
+        return c.json({ error: `A rule for ${matchType === 'extension' ? `.${pattern}` : pattern} already exists` }, 409)
+    }
+
+    const priority = typeof body.priority === 'number' && Number.isFinite(body.priority)
+        ? Math.trunc(body.priority)
+        : (matchType === 'extension' ? 10 : 30)
+
+    const rule = {
+        id: `rule_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+        userId,
+        categoryId,
+        matchType,
+        pattern,
+        priority,
+    }
+    await db.insert(categoryRules).values(rule)
+    return c.json(rule, 201)
+})
+
+// PATCH /api/category-rules/:id - Update a file-type rule
+app.patch('/api/category-rules/:id', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const body = await c.req.json<{
+        categoryId?: unknown
+        matchType?: unknown
+        pattern?: unknown
+        priority?: unknown
+    }>()
+
+    const [existing] = await db
+        .select()
+        .from(categoryRules)
+        .where(and(eq(categoryRules.id, id), eq(categoryRules.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Rule not found' }, 404)
+
+    const nextMatchType: CategoryRuleMatchType =
+        body.matchType === 'extension' || body.matchType === 'mime_prefix'
+            ? body.matchType
+            : existing.matchType
+    const nextPattern = body.pattern !== undefined
+        ? normalizeRulePattern(nextMatchType, typeof body.pattern === 'string' ? body.pattern : '')
+        : existing.pattern
+    if (!nextPattern) return c.json({ error: 'A valid pattern is required' }, 400)
+
+    let nextCategoryId = existing.categoryId
+    if (body.categoryId !== undefined) {
+        if (typeof body.categoryId !== 'string' || !body.categoryId.trim()) {
+            return c.json({ error: 'Invalid categoryId' }, 400)
+        }
+        const [ownedCat] = await db
+            .select({ id: categories.id })
+            .from(categories)
+            .where(and(eq(categories.id, body.categoryId.trim()), eq(categories.userId, userId)))
+            .limit(1)
+        if (!ownedCat) return c.json({ error: 'Unknown category id' }, 400)
+        nextCategoryId = ownedCat.id
+    }
+
+    const [conflict] = await db
+        .select({ id: categoryRules.id })
+        .from(categoryRules)
+        .where(and(
+            eq(categoryRules.userId, userId),
+            eq(categoryRules.matchType, nextMatchType),
+            eq(categoryRules.pattern, nextPattern),
+        ))
+        .limit(1)
+    if (conflict && conflict.id !== id) {
+        return c.json({ error: 'A rule with that type and pattern already exists' }, 409)
+    }
+
+    const nextPriority = typeof body.priority === 'number' && Number.isFinite(body.priority)
+        ? Math.trunc(body.priority)
+        : existing.priority
+
+    const [updated] = await db
+        .update(categoryRules)
+        .set({
+            categoryId: nextCategoryId,
+            matchType: nextMatchType,
+            pattern: nextPattern,
+            priority: nextPriority,
+        })
+        .where(and(eq(categoryRules.id, id), eq(categoryRules.userId, userId)))
+        .returning()
+
+    return c.json(updated)
+})
+
+// DELETE /api/category-rules/:id - Delete a file-type rule
+app.delete('/api/category-rules/:id', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+
+    const [deleted] = await db
+        .delete(categoryRules)
+        .where(and(eq(categoryRules.id, id), eq(categoryRules.userId, userId)))
+        .returning({ id: categoryRules.id })
+    if (!deleted) return c.json({ error: 'Rule not found' }, 404)
+    return c.json({ success: true })
+})
+
+// POST /api/category-rules/apply - Apply folder defaults + rules to uncategorized or non-manual files
+app.post('/api/category-rules/apply', async (c) => {
+    const userId = c.get('userId')
+    const body = await c.req.json<{ scope?: unknown; directoryId?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    const scope = body.scope === 'non_manual' ? 'non_manual' : 'uncategorized'
+    const directoryId = typeof body.directoryId === 'string' && body.directoryId.trim() ? body.directoryId.trim() : undefined
+
+    const result = await applyAutoCategoriesForUser(userId, { scope, directoryId })
+    return c.json({ success: true, ...result })
+})
+
+// GET /api/files - Fetch indexed media files
+app.get('/api/files', async (c) => {
+    const userId = c.get('userId')
+    const limitParam = c.req.query('limit')
+    const limit = limitParam ? parseInt(limitParam) : 1000
+
+    const { conditions, error } = await buildFileFilterConditions(userId, {
+        categoryId: c.req.query('categoryId'),
+        categorySlug: c.req.query('categorySlug'),
+        directoryId: c.req.query('directoryId'),
+        mediaCategory: c.req.query('category') ?? c.req.query('mediaCategory'),
+        search: c.req.query('search'),
+        tagIds: (c.req.query('tags') ?? '').split(','),
+        tagMode: c.req.query('tagMode') === 'any' ? 'any' : 'all',
+    })
+
+    if (error) {
+        return c.json({ error: error.message }, error.status)
+    }
+
     const sortColumn = FILE_SORT_COLUMNS[c.req.query('sort') ?? ''] ?? mediaFiles.mtimeMs
     const sortDirection = c.req.query('dir') === 'asc' ? 'asc' : 'desc'
 
-    // Matching row count ignoring the `limit` cap, so the UI can show an accurate
-    // total even when the result list itself is capped (e.g. large libraries).
     const [totalRow] = await db
         .select({ count: sql<number>`count(*)` })
         .from(mediaFiles)
         .where(and(...conditions))
 
-    const files = await db
-        .select()
-        .from(mediaFiles)
-        .where(and(...conditions))
-        .orderBy(sortDirection === 'asc' ? asc(sortColumn) : desc(sortColumn))
-        .limit(limit)
+    const [files, userCategories] = await Promise.all([
+        db
+            .select()
+            .from(mediaFiles)
+            .where(and(...conditions))
+            .orderBy(sortDirection === 'asc' ? asc(sortColumn) : desc(sortColumn))
+            .limit(limit),
+        db
+            .select({ id: categories.id, name: categories.name, slug: categories.slug, icon: categories.icon })
+            .from(categories)
+            .where(eq(categories.userId, userId)),
+    ])
 
+    const categoryById = new Map(userCategories.map((cat) => [cat.id, cat]))
     const tagsByFile = await attachTags(files.map((f) => f.id))
-    const filesWithTags = files.map((f) => ({ ...f, tags: tagsByFile.get(f.id) ?? [] }))
+    const filesWithMeta = files.map((f) => ({
+        ...f,
+        category: f.categoryId ? (categoryById.get(f.categoryId) ?? null) : null,
+        tags: tagsByFile.get(f.id) ?? [],
+    }))
 
-    c.header('X-Total-Count', String(totalRow?.count ?? filesWithTags.length))
-    return c.json(filesWithTags)
+    c.header('X-Total-Count', String(totalRow?.count ?? filesWithMeta.length))
+    return c.json(filesWithMeta)
 })
 
 // GET /api/files/:id - Fetch metadata for a single indexed file
@@ -520,119 +962,167 @@ app.get('/api/files/:id', async (c) => {
         return c.json({ error: 'File not found' }, 404)
     }
 
-    return c.json(file)
-})
-
-// PUT /api/files/:id/categories - Replace the user-assigned library categories for a file
-app.put('/api/files/:id/categories', async (c) => {
-    const userId = c.get('userId')
-    const id = c.req.param('id')
-    const body = await c.req.json<{ categories?: unknown }>()
-
-    if (!Array.isArray(body.categories)) {
-        return c.json({ error: 'categories must be an array of library ids' }, 400)
+    let category = null
+    if (file.categoryId) {
+        const [cat] = await db
+            .select({ id: categories.id, name: categories.name, slug: categories.slug, icon: categories.icon })
+            .from(categories)
+            .where(and(eq(categories.id, file.categoryId), eq(categories.userId, userId)))
+            .limit(1)
+        category = cat ?? null
     }
 
-    // Drop anything that is not a known selectable library id
-    const allowed = new Set<string>(SELECTABLE_LIBRARY_IDS)
-    const categories = [
-        ...new Set(
-            body.categories.filter((value): value is string => typeof value === 'string' && allowed.has(value)),
-        ),
-    ]
+    return c.json({ ...file, category })
+})
+
+// PUT /api/files/:id/category - Set, clear, or reset to auto a single file's category
+app.put('/api/files/:id/category', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const body = await c.req.json<{ categoryId?: unknown; mode?: unknown }>()
+
+    const [file] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+        .limit(1)
+    if (!file) return c.json({ error: 'File not found' }, 404)
+
+    if (body.mode === 'auto') {
+        const [[dir], rules] = await Promise.all([
+            db
+                .select({ defaultCategoryId: mediaDirectories.defaultCategoryId })
+                .from(mediaDirectories)
+                .where(eq(mediaDirectories.id, file.directoryId))
+                .limit(1),
+            getOrderedCategoryRules(userId),
+        ])
+        const resolved = resolveAutoCategory({
+            defaultCategoryId: dir?.defaultCategoryId ?? null,
+            rules,
+            extension: file.extension,
+            mimeType: file.mimeType,
+        })
+        const [updated] = await db
+            .update(mediaFiles)
+            .set({ categoryId: resolved.categoryId, categorySource: resolved.categorySource })
+            .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+            .returning()
+        return c.json(updated)
+    }
+
+    let nextCategoryId: string | null = null
+    if (body.categoryId !== null && body.categoryId !== undefined && body.categoryId !== '') {
+        if (typeof body.categoryId !== 'string') {
+            return c.json({ error: 'categoryId must be a string or null' }, 400)
+        }
+        const [ownedCat] = await db
+            .select({ id: categories.id })
+            .from(categories)
+            .where(and(eq(categories.id, body.categoryId), eq(categories.userId, userId)))
+            .limit(1)
+        if (!ownedCat) return c.json({ error: 'Unknown category id' }, 400)
+        nextCategoryId = ownedCat.id
+    }
 
     const [updated] = await db
         .update(mediaFiles)
-        .set({ customCategories: categories.length ? categories : null })
+        .set({
+            categoryId: nextCategoryId,
+            categorySource: nextCategoryId ? 'manual' : null,
+        })
         .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
         .returning()
-
-    if (!updated) {
-        return c.json({ error: 'File not found' }, 404)
-    }
 
     return c.json(updated)
 })
 
-// GET /api/files/categories/usage?ids=a,b,c - Per-category usage counts across a batch of files
-app.get('/api/files/categories/usage', async (c) => {
+// POST /api/files/category/batch - Assign, clear, or auto-reset category for selected fileIds or a full filter query
+app.post('/api/files/category/batch', async (c) => {
     const userId = c.get('userId')
-    const fileIds = (c.req.query('ids') ?? '')
-        .split(',')
-        .map((v) => v.trim())
-        .filter(Boolean)
+    const body = await c.req.json<{
+        fileIds?: unknown
+        filter?: FileFilterInput
+        categoryId?: unknown
+        mode?: unknown
+    }>()
 
-    if (fileIds.length === 0) {
-        return c.json({})
+    const hasFileIds = Array.isArray(body.fileIds) && body.fileIds.length > 0
+    const hasFilter = body.filter && typeof body.filter === 'object'
+    if (!hasFileIds && !hasFilter) {
+        return c.json({ error: 'Either fileIds or filter is required' }, 400)
     }
 
-    const rows = await db
-        .select({ customCategories: mediaFiles.customCategories })
-        .from(mediaFiles)
-        .where(and(eq(mediaFiles.userId, userId), inArray(mediaFiles.id, fileIds)))
+    let whereClause: SQL
+    if (hasFileIds) {
+        const ids = (body.fileIds as unknown[]).filter((v): v is string => typeof v === 'string' && v.length > 0)
+        if (ids.length === 0) return c.json({ error: 'fileIds must contain valid ids' }, 400)
+        whereClause = and(eq(mediaFiles.userId, userId), inArray(mediaFiles.id, ids))!
+    } else {
+        const { conditions, error } = await buildFileFilterConditions(userId, body.filter!)
+        if (error) return c.json({ error: error.message }, error.status)
+        whereClause = and(...conditions)!
+    }
 
-    const counts: Record<string, number> = {}
-    for (const row of rows) {
-        for (const categoryId of row.customCategories ?? []) {
-            counts[categoryId] = (counts[categoryId] ?? 0) + 1
+    if (body.mode === 'auto') {
+        const [dirs, rules, rows] = await Promise.all([
+            db
+                .select({ id: mediaDirectories.id, defaultCategoryId: mediaDirectories.defaultCategoryId })
+                .from(mediaDirectories)
+                .where(eq(mediaDirectories.userId, userId)),
+            getOrderedCategoryRules(userId),
+            db
+                .select({
+                    id: mediaFiles.id,
+                    directoryId: mediaFiles.directoryId,
+                    extension: mediaFiles.extension,
+                    mimeType: mediaFiles.mimeType,
+                })
+                .from(mediaFiles)
+                .where(whereClause),
+        ])
+        const defaultByDir = new Map(dirs.map((d) => [d.id, d.defaultCategoryId ?? null]))
+        db.transaction((tx) => {
+            for (const row of rows) {
+                const resolved = resolveAutoCategory({
+                    defaultCategoryId: defaultByDir.get(row.directoryId) ?? null,
+                    rules,
+                    extension: row.extension,
+                    mimeType: row.mimeType,
+                })
+                tx.update(mediaFiles)
+                    .set({ categoryId: resolved.categoryId, categorySource: resolved.categorySource })
+                    .where(eq(mediaFiles.id, row.id))
+                    .run()
+            }
+        })
+        return c.json({ success: true, fileCount: rows.length })
+    }
+
+    let nextCategoryId: string | null = null
+    if (body.categoryId !== null && body.categoryId !== undefined && body.categoryId !== '') {
+        if (typeof body.categoryId !== 'string') {
+            return c.json({ error: 'categoryId must be a string or null' }, 400)
         }
+        const [ownedCat] = await db
+            .select({ id: categories.id })
+            .from(categories)
+            .where(and(eq(categories.id, body.categoryId), eq(categories.userId, userId)))
+            .limit(1)
+        if (!ownedCat) return c.json({ error: 'Unknown category id' }, 400)
+        nextCategoryId = ownedCat.id
     }
 
-    return c.json(counts)
-})
+    const updated = await db
+        .update(mediaFiles)
+        .set({
+            categoryId: nextCategoryId,
+            categorySource: nextCategoryId ? 'manual' : null,
+        })
+        .where(whereClause)
+        .returning({ id: mediaFiles.id })
 
-// POST /api/files/categories/add - Add one library category to every file in a batch
-app.post('/api/files/categories/add', async (c) => {
-    const userId = c.get('userId')
-    const body = await c.req.json<{ fileIds?: unknown; categoryId?: unknown }>()
-
-    const categoryId = typeof body.categoryId === 'string' ? body.categoryId : ''
-    const fileIds = Array.isArray(body.fileIds) ? body.fileIds.filter((v): v is string => typeof v === 'string') : []
-    if (!categoryId || fileIds.length === 0 || !new Set<string>(SELECTABLE_LIBRARY_IDS).has(categoryId)) {
-        return c.json({ error: 'categoryId and fileIds are required' }, 400)
-    }
-
-    const rows = await db
-        .select({ id: mediaFiles.id, customCategories: mediaFiles.customCategories })
-        .from(mediaFiles)
-        .where(and(eq(mediaFiles.userId, userId), inArray(mediaFiles.id, fileIds)))
-
-    db.transaction((tx) => {
-        for (const row of rows) {
-            if (row.customCategories?.includes(categoryId)) continue
-            const next = [...(row.customCategories ?? []), categoryId]
-            tx.update(mediaFiles).set({ customCategories: next }).where(eq(mediaFiles.id, row.id)).run()
-        }
-    })
-
-    return c.json({ success: true, fileCount: rows.length })
-})
-
-// POST /api/files/categories/remove - Remove one library category from every file in a batch
-app.post('/api/files/categories/remove', async (c) => {
-    const userId = c.get('userId')
-    const body = await c.req.json<{ fileIds?: unknown; categoryId?: unknown }>()
-
-    const categoryId = typeof body.categoryId === 'string' ? body.categoryId : ''
-    const fileIds = Array.isArray(body.fileIds) ? body.fileIds.filter((v): v is string => typeof v === 'string') : []
-    if (!categoryId || fileIds.length === 0) {
-        return c.json({ error: 'categoryId and fileIds are required' }, 400)
-    }
-
-    const rows = await db
-        .select({ id: mediaFiles.id, customCategories: mediaFiles.customCategories })
-        .from(mediaFiles)
-        .where(and(eq(mediaFiles.userId, userId), inArray(mediaFiles.id, fileIds)))
-
-    db.transaction((tx) => {
-        for (const row of rows) {
-            if (!row.customCategories?.includes(categoryId)) continue
-            const next = row.customCategories.filter((c) => c !== categoryId)
-            tx.update(mediaFiles).set({ customCategories: next.length ? next : null }).where(eq(mediaFiles.id, row.id)).run()
-        }
-    })
-
-    return c.json({ success: true, fileCount: rows.length })
+    return c.json({ success: true, fileCount: updated.length })
 })
 
 // GET /api/tags - List all tags for the user with usage counts (drives the tag manager + autocomplete)
@@ -713,7 +1203,6 @@ app.delete('/api/tags/:id', async (c) => {
         return c.json({ error: 'Tag not found' }, 404)
     }
     db.transaction((tx) => {
-        tx.delete(directoryTags).where(eq(directoryTags.tagId, id)).run()
         tx.delete(tags).where(and(eq(tags.id, id), eq(tags.userId, userId))).run()
     })
     return c.json({ success: true })
@@ -1405,11 +1894,17 @@ app.get('/api/stats', async (c) => {
         .where(and(...conditions))
         .groupBy(mediaFiles.mediaCategory)
 
-    // Returns: { image: 14200, video: 1200, audio: 4800, pdf: 312, ... }
+    // Returns: { image: 14200, video: 1200, audio: 4800, pdf: 312, ..., uncategorized: 42 }
     const counts = stats.reduce((acc, row) => {
         acc[row.category] = Number(row.count)
         return acc
     }, {} as Record<string, number>)
+
+    const [uncatRow] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(mediaFiles)
+        .where(and(...conditions, isNull(mediaFiles.categoryId)))
+    counts.uncategorized = Number(uncatRow?.count ?? 0)
 
     return c.json(counts)
 })

@@ -4,6 +4,33 @@ export interface Tag {
     color: string | null
 }
 
+export type CategoryRuleMatchType = 'extension' | 'mime_prefix'
+export type CategorySource = 'manual' | 'folder' | 'rule'
+
+export interface CategoryRule {
+    id: string
+    userId: string
+    categoryId: string
+    matchType: CategoryRuleMatchType
+    pattern: string
+    priority: number
+    createdAt?: string | null
+}
+
+export interface CategorySummary {
+    id: string
+    name: string
+    slug: string
+    icon: string
+}
+
+export interface Category extends CategorySummary {
+    color: string | null
+    sortOrder: number
+    fileCount: number
+    rules: CategoryRule[]
+}
+
 export type ProjectStatus = 'active' | 'paused' | 'completed' | 'archived'
 
 export interface Project {
@@ -21,13 +48,15 @@ export interface Project {
 
 export interface MediaFile {
     id: string
+    directoryId?: string
     filename: string
     relativePath: string
     extension: string
     mimeType: string
     mediaCategory: 'image' | 'video' | 'audio' | 'pdf' | 'epub' | 'document' | 'other'
-    /** User-assigned library category ids, additive to the mime-derived mediaCategory. */
-    customCategories: string[] | null
+    categoryId: string | null
+    categorySource: CategorySource | null
+    category?: CategorySummary | null
     /** User-assigned free-form tags. */
     tags?: Tag[]
     sizeBytes: number

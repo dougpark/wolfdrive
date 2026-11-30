@@ -1,14 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import FilesView from '../views/FilesView.vue'
-import PhotosView from '../views/PhotosView.vue'
-import VideosView from '../views/VideosView.vue'
-import BooksView from '../views/BooksView.vue'
-import DocumentsView from '../views/DocumentsView.vue'
-import MusicView from '../views/MusicView.vue'
-import MoviesView from '../views/MoviesView.vue'
-import TvShowsView from '../views/TvShowsView.vue'
-import GamesView from '../views/GamesView.vue'
-import SoftwareView from '../views/SoftwareView.vue'
+import CategoryView from '../views/CategoryView.vue'
+import CategoriesView from '../views/CategoriesView.vue'
 import SwatchesView from '../views/SwatchesView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import AboutView from '../views/AboutView.vue'
@@ -26,16 +19,9 @@ export const router = createRouter({
     routes: [
         { path: '/', redirect: '/files' },
         { path: '/files', component: FilesView },
-        { path: '/photos', component: PhotosView },
-        { path: '/videos', component: VideosView },
-        { path: '/books', component: BooksView },
-        { path: '/documents', component: DocumentsView },
-        { path: '/music', component: MusicView },
+        { path: '/categories', component: CategoriesView },
+        { path: '/categories/:slug', component: CategoryView },
         { path: '/music/play/:id', component: MusicPlayerView },
-        { path: '/movies', component: MoviesView },
-        { path: '/tv-shows', component: TvShowsView },
-        { path: '/games', component: GamesView },
-        { path: '/software', component: SoftwareView },
         { path: '/swatches', component: SwatchesView },
         { path: '/settings', component: SettingsView },
         { path: '/about', component: AboutView },

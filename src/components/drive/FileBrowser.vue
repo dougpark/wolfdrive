@@ -9,21 +9,28 @@ import CategoryPickerModal from '@/components/common/CategoryPickerModal.vue'
 import TagPickerModal from '@/components/common/TagPickerModal.vue'
 import TagFilterDropdown from '@/components/common/TagFilterDropdown.vue'
 import BatchTagPanel from '@/components/common/BatchTagPanel.vue'
-import BatchCategoryPanel from '@/components/common/BatchCategoryPanel.vue'
+import BatchCategoryPanel, { type BatchFilterPayload } from '@/components/common/BatchCategoryPanel.vue'
 import FilePreviewOverlay from '@/components/viewers/FilePreviewOverlay.vue'
 import StarRating from '@/components/common/StarRating.vue'
 import { getRating, isRatingTag, setRating } from '@/composables/useFileRating'
+import { useCategories } from '@/composables/useCategories'
 import type { MediaFile } from '@/types/media'
 import {
-    LIBRARY_CATEGORIES,
     MEDIA_FILTERS,
     getCategoryIcon,
-    type LibraryCategoryId,
+    resolveCategoryIcon,
 } from '@/config/libraryCategories'
-import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes } from 'lucide-vue-next'
+import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes, Folder } from 'lucide-vue-next'
 
-const props = withDefaults(defineProps<{ library?: LibraryCategoryId; scopeTagIds?: string[] }>(), {
-    library: 'files',
+const props = withDefaults(defineProps<{
+    categoryId?: string
+    categorySlug?: string
+    categoryLabel?: string
+    scopeTagIds?: string[]
+}>(), {
+    categoryId: undefined,
+    categorySlug: undefined,
+    categoryLabel: undefined,
     scopeTagIds: () => [],
 })
 
@@ -45,11 +52,22 @@ const SORT_COLUMNS: { key: SortKey; label: string; class: string }[] = [
     { key: 'size', label: 'Size', class: 'w-20 text-right' },
 ]
 
-const library = computed(() => LIBRARY_CATEGORIES[props.library])
-/** The Files view is unfiltered, so it gets the media-type filter chips. */
-const showFilters = computed(() => props.library === 'files')
-const showHeader = computed(() => !showFilters.value)
+const { fetchCategories } = useCategories()
 
+const isCategoryView = computed(() => Boolean(props.categoryId || props.categorySlug))
+/** The unfiltered Files view gets the media-type & uncategorized filter chips. */
+const showFilters = computed(() => !isCategoryView.value)
+const showHeader = computed(() => isCategoryView.value)
+const viewLabel = computed(() => props.categoryLabel || 'Files')
+
+interface DirectoryOption {
+    id: string
+    path: string
+    label: string | null
+}
+
+const directories = ref<DirectoryOption[]>([])
+const selectedDirectoryId = ref('')
 const files = ref<MediaFile[]>([])
 const categoryCounts = ref<Record<string, number>>({})
 /** Total rows matching the current query, ignoring the 1000-row cap on `files`. */
@@ -60,8 +78,6 @@ const searchQuery = ref('')
 const selectedFilter = ref<string>('all')
 const selectedTagIds = ref<Set<string>>(new Set())
 const tagMatchMode = ref<'all' | 'any'>('all')
-const selectedFolderTagIds = ref<Set<string>>(new Set())
-const folderTagMatchMode = ref<'all' | 'any'>('all')
 const viewMode = ref<'grid' | 'list'>('list')
 const sortKey = ref<SortKey>('modified')
 const sortDirection = ref<'asc' | 'desc'>('desc')
@@ -82,27 +98,23 @@ const {
     goPrevious,
 } = useFilePreview()
 
-/** True when the current view is scoped to a library or a media-type chip. */
-const hasScope = computed(() => !showFilters.value || selectedFilter.value !== 'all')
+/** True when the current view is scoped to a category, directory, or filter chip. */
+const hasScope = computed(() => isCategoryView.value || selectedFilter.value !== 'all' || Boolean(selectedDirectoryId.value))
 
 const totalFileCount = computed(() =>
-    Object.values(categoryCounts.value).reduce((a, b) => a + b, 0),
+    Object.entries(categoryCounts.value)
+        .filter(([key]) => key !== 'uncategorized')
+        .reduce((sum, [, count]) => sum + count, 0),
 )
 
-/**
- * Header count for the current scope. Library views use the backend's total match
- * count (not the capped result length) since /api/stats is mime-only and can't
- * account for user-assigned tag membership.
- */
 const scopedCount = computed(() => {
-    if (!showFilters.value) return totalMatchCount.value
-    return selectedFilter.value === 'all'
-        ? totalFileCount.value
-        : (categoryCounts.value[selectedFilter.value] || 0)
+    if (isCategoryView.value || selectedDirectoryId.value) return totalMatchCount.value
+    if (selectedFilter.value === 'all') return totalFileCount.value
+    return categoryCounts.value[selectedFilter.value] ?? totalMatchCount.value
 })
 
 const scopeLabel = computed(() =>
-    showFilters.value ? selectedFilter.value : library.value.label.toLowerCase(),
+    isCategoryView.value ? viewLabel.value.toLowerCase() : selectedFilter.value,
 )
 
 /** File currently being re-categorized, or null when the modal is closed. */
@@ -111,30 +123,86 @@ const editingFile = ref<MediaFile | null>(null)
 const editingTagsFile = ref<MediaFile | null>(null)
 /** Ids of files checked for batch actions. */
 const selectedFileIds = ref<Set<string>>(new Set())
+const lastSelectedIndex = ref<number | null>(null)
+/** True when user opted to apply batch actions to ALL matching rows beyond the 1000-row cap. */
+const selectAllMatching = ref(false)
 const isBatchTagPanelOpen = ref(false)
 const isBatchCategoryPanelOpen = ref(false)
 const isAllSelected = computed(() =>
     files.value.length > 0 && selectedFileIds.value.size === files.value.length,
 )
+const isPartiallySelected = computed(() =>
+    selectedFileIds.value.size > 0 && selectedFileIds.value.size < files.value.length,
+)
+const effectiveSelectedCount = computed(() =>
+    selectAllMatching.value ? totalMatchCount.value : selectedFileIds.value.size,
+)
 
-function toggleFileSelection(id: string) {
+const currentBatchFilter = computed<BatchFilterPayload>(() => {
+    const scopedTags = [...new Set([...props.scopeTagIds, ...selectedTagIds.value])]
+    return {
+        categoryId: props.categoryId ?? (showFilters.value && selectedFilter.value === 'uncategorized' ? 'uncategorized' : null),
+        categorySlug: !props.categoryId && props.categorySlug ? props.categorySlug : null,
+        directoryId: selectedDirectoryId.value || null,
+        mediaCategory: showFilters.value && selectedFilter.value !== 'all' && selectedFilter.value !== 'uncategorized'
+            ? selectedFilter.value
+            : null,
+        search: searchQuery.value.trim() || null,
+        tagIds: scopedTags.length ? scopedTags : undefined,
+        tagMode: tagMatchMode.value,
+    }
+})
+
+const selectionCategorySummary = computed(() => {
+    if (selectAllMatching.value) return ''
+    const counts = new Map<string, number>()
+    for (const file of files.value) {
+        if (!selectedFileIds.value.has(file.id)) continue
+        const label = file.category?.name ?? 'Uncategorized'
+        counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 4)
+        .map(([label, count]) => `${count} ${label}`)
+        .join(', ')
+})
+
+function handleFileCheckboxClick(id: string, index: number, event: MouseEvent) {
+    selectAllMatching.value = false
     const next = new Set(selectedFileIds.value)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
+    if (event.shiftKey && lastSelectedIndex.value !== null && lastSelectedIndex.value !== index) {
+        const start = Math.min(lastSelectedIndex.value, index)
+        const end = Math.max(lastSelectedIndex.value, index)
+        const shouldSelect = !next.has(id)
+        for (let i = start; i <= end; i++) {
+            const item = files.value[i]
+            if (!item) continue
+            if (shouldSelect) next.add(item.id)
+            else next.delete(item.id)
+        }
+    } else {
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+    }
+    lastSelectedIndex.value = index
     selectedFileIds.value = next
 }
 
 function selectAll() {
+    selectAllMatching.value = false
     selectedFileIds.value = new Set(files.value.map((f) => f.id))
 }
 
 function deselectAll() {
+    selectAllMatching.value = false
+    lastSelectedIndex.value = null
     selectedFileIds.value = new Set()
 }
 
 async function handleCategoriesSaved() {
     editingFile.value = null
-    await fetchFiles()
+    await Promise.all([fetchFiles(), fetchStats(), fetchCategories(true)])
 }
 
 async function handleTagsSaved() {
@@ -147,7 +215,17 @@ async function handleBatchTagsChanged() {
 }
 
 async function handleBatchCategoriesChanged() {
-    await fetchFiles()
+    deselectAll()
+    await Promise.all([fetchFiles(), fetchStats(), fetchCategories(true)])
+}
+
+async function fetchDirectories() {
+    try {
+        const res = await fetch('/api/directories')
+        if (res.ok) directories.value = await res.json()
+    } catch (err) {
+        console.error('Failed to load directories:', err)
+    }
 }
 
 async function fetchStats() {
@@ -169,12 +247,17 @@ async function fetchFiles() {
     isLoading.value = true
     try {
         const params = new URLSearchParams()
-        // Library views filter by library id (mime defaults + user-assigned tags);
-        // the unfiltered Files view narrows by media-type chip instead.
-        if (!showFilters.value) {
-            params.append('library', props.library)
+        if (props.categoryId) {
+            params.append('categoryId', props.categoryId)
+        } else if (props.categorySlug) {
+            params.append('categorySlug', props.categorySlug)
+        } else if (selectedFilter.value === 'uncategorized') {
+            params.append('categoryId', 'uncategorized')
         } else if (selectedFilter.value !== 'all') {
             params.append('category', selectedFilter.value)
+        }
+        if (selectedDirectoryId.value) {
+            params.append('directoryId', selectedDirectoryId.value)
         }
         if (searchQuery.value.trim()) params.append('search', searchQuery.value.trim())
         const scopedTagIds = new Set([...props.scopeTagIds, ...selectedTagIds.value])
@@ -182,19 +265,17 @@ async function fetchFiles() {
             params.append('tags', [...scopedTagIds].join(','))
             params.append('tagMode', tagMatchMode.value)
         }
-        if (selectedFolderTagIds.value.size) {
-            params.append('folderTags', [...selectedFolderTagIds.value].join(','))
-            params.append('folderTagMode', folderTagMatchMode.value)
-        }
         params.append('sort', sortKey.value)
         params.append('dir', sortDirection.value)
         params.append('limit', '1000')
 
         const res = await fetch(`/api/files?${params.toString()}`)
-        files.value = await res.json()
+        files.value = res.ok ? await res.json() : []
         totalMatchCount.value = Number(res.headers.get('X-Total-Count') ?? files.value.length)
         emit('files-loaded', files.value)
         // Drop selections for files no longer in the result set (filter/search changed).
+        selectAllMatching.value = false
+        lastSelectedIndex.value = null
         const visibleIds = new Set(files.value.map((f) => f.id))
         selectedFileIds.value = new Set([...selectedFileIds.value].filter((id) => visibleIds.has(id)))
     } catch (err) {
@@ -266,9 +347,12 @@ function clearSearch() {
 }
 
 watch(
-    () => props.library,
+    () => [props.categoryId, props.categorySlug],
     () => {
         selectedFilter.value = 'all'
+        deselectAll()
+        savedScrollTop = 0
+        if (scrollParentRef.value) scrollParentRef.value.scrollTop = 0
         fetchFiles()
     },
 )
@@ -279,11 +363,8 @@ watch(() => props.scopeTagIds, () => {
 }, { deep: true })
 
 watch(selectedFilter, fetchFiles)
+watch(selectedDirectoryId, fetchFiles)
 watch(selectedTagIds, fetchFiles, { deep: true })
-watch(selectedFolderTagIds, fetchFiles, { deep: true })
-watch(folderTagMatchMode, () => {
-    if (selectedFolderTagIds.value.size) fetchFiles()
-})
 watch(tagMatchMode, () => {
     if (selectedTagIds.value.size) fetchFiles()
 })
@@ -339,12 +420,20 @@ onDeactivated(() => {
     if (scrollParentRef.value) savedScrollTop = scrollParentRef.value.scrollTop
 })
 
+function handleGlobalKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && selectedFileIds.value.size > 0 && !isBatchCategoryPanelOpen.value && !isBatchTagPanelOpen.value && !editingFile.value && !editingTagsFile.value && !previewFile.value) {
+        deselectAll()
+    }
+}
+
 onMounted(() => {
     window.addEventListener('wolfdrive:file-tags-updated', handleFileTagsUpdated)
+    document.addEventListener('keydown', handleGlobalKeydown)
 })
 
 onBeforeUnmount(() => {
     window.removeEventListener('wolfdrive:file-tags-updated', handleFileTagsUpdated)
+    document.removeEventListener('keydown', handleGlobalKeydown)
 })
 
 // --- List-view row virtualization: up to 1000 rows would otherwise all mount at once ---
@@ -401,18 +490,25 @@ watch(showSkeleton, async (isSkeleton) => {
     }
 })
 
+watch(listBodyEl, (el) => {
+    if (el) nextTick(updateScrollMargin)
+})
+
 onMounted(() => {
     // Deep-link support: /files?tags=tag_id from the tag manager's "view files" action.
     const routeTags = useRoute().query.tags
     if (typeof routeTags === 'string') {
         selectedTagIds.value = new Set(routeTags.split(',').filter(Boolean))
     }
+    scrollParentRef.value = findScrollParent(rootEl.value)
     fetchStats()
+    fetchDirectories()
     fetchFiles()
 
     resizeObserver = new ResizeObserver(updateScrollMargin)
     if (aboveListEl.value) resizeObserver.observe(aboveListEl.value)
     if (belowStickyEl.value) resizeObserver.observe(belowStickyEl.value)
+    nextTick(updateScrollMargin)
 })
 
 onBeforeUnmount(() => {
@@ -432,14 +528,14 @@ onBeforeUnmount(() => {
                         <div class="flex flex-1 items-center gap-4 min-w-0">
                             <h1 v-if="showHeader"
                                 class="shrink-0 text-xl font-semibold tracking-tight text-gemini-text">
-                                {{ library.label }}
+                                {{ viewLabel }}
                             </h1>
 
                             <div class="relative flex-1 max-w-lg">
                                 <Search
                                     class="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gemini-subtext" />
                                 <input v-model="searchQuery" type="text"
-                                    :placeholder="`Search ${library.label.toLowerCase()}...`"
+                                    :placeholder="`Search ${viewLabel.toLowerCase()}...`"
                                     class="w-full bg-gemini-card border border-gemini-border rounded-xl pl-10 pr-10 py-2.5 text-sm text-gemini-text placeholder:text-gemini-subtext focus:outline-none focus:border-gemini-blue transition-colors"
                                     @keydown.esc="clearSearch" />
                                 <button v-if="searchQuery" type="button" aria-label="Clear search" title="Clear search"
@@ -450,11 +546,18 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <div class="flex items-center gap-2 self-end sm:self-auto">
+                        <div class="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+                            <select v-if="directories.length > 0" v-model="selectedDirectoryId"
+                                aria-label="Filter by folder"
+                                class="max-w-48 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none">
+                                <option value="">All folders</option>
+                                <option v-for="dir in directories" :key="dir.id" :value="dir.id">
+                                    {{ dir.label || dir.path }}
+                                </option>
+                            </select>
+
                             <TagFilterDropdown v-model:selected-ids="selectedTagIds"
                                 v-model:match-mode="tagMatchMode" />
-                            <TagFilterDropdown v-model:selected-ids="selectedFolderTagIds"
-                                v-model:match-mode="folderTagMatchMode" label="Folder tags" :show-counts="false" folder-only />
 
                             <div
                                 class="flex items-center gap-1 bg-gemini-card border border-gemini-border rounded-xl p-1">
@@ -493,18 +596,32 @@ onBeforeUnmount(() => {
 
                     <!-- Batch Action Bar -->
                     <div v-if="selectedFileIds.size > 0"
-                        class="mb-5 flex items-center justify-between gap-4 rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5">
-                        <span class="text-sm font-medium text-gemini-blue">
-                            {{ selectedFileIds.size }} selected
-                        </span>
+                        class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5">
+                        <div class="flex flex-wrap items-center gap-2 text-sm">
+                            <span class="font-medium text-gemini-blue">
+                                {{ effectiveSelectedCount.toLocaleString() }} selected
+                            </span>
+                            <button v-if="isAllSelected && totalMatchCount > files.length && !selectAllMatching"
+                                type="button"
+                                class="cursor-pointer text-xs font-medium text-gemini-blue underline hover:opacity-80"
+                                @click="selectAllMatching = true">
+                                Select all {{ totalMatchCount.toLocaleString() }} matching files
+                            </button>
+                            <span v-else-if="selectAllMatching" class="text-xs text-gemini-blue">
+                                (All {{ totalMatchCount.toLocaleString() }} matching files selected)
+                            </span>
+                            <span class="hidden text-xs text-gemini-subtext sm:inline">
+                                &bull; Tip: Shift+Click to select a range
+                            </span>
+                        </div>
                         <div class="flex items-center gap-2">
                             <button type="button"
                                 class="flex cursor-pointer items-center gap-2 rounded-lg bg-gemini-card px-3 py-1.5 text-sm font-medium text-gemini-blue border border-gemini-blue/30 transition-colors hover:bg-gemini-surface"
                                 @click="isBatchCategoryPanelOpen = true">
                                 <Boxes class="h-4 w-4" />
-                                Manage categories
+                                Assign category
                             </button>
-                            <button type="button"
+                            <button v-if="!selectAllMatching" type="button"
                                 class="flex cursor-pointer items-center gap-2 rounded-lg bg-gemini-card px-3 py-1.5 text-sm font-medium text-gemini-blue border border-gemini-blue/30 transition-colors hover:bg-gemini-surface"
                                 @click="isBatchTagPanelOpen = true">
                                 <TagsIcon class="h-4 w-4" />
@@ -512,7 +629,7 @@ onBeforeUnmount(() => {
                             </button>
                             <button type="button"
                                 class="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium text-gemini-subtext transition-colors hover:text-gemini-text"
-                                title="Clear selection" aria-label="Clear selection" @click="deselectAll">
+                                title="Clear selection (Esc)" aria-label="Clear selection" @click="deselectAll">
                                 <X class="h-4 w-4" />
                             </button>
                         </div>
@@ -576,12 +693,13 @@ onBeforeUnmount(() => {
             <div v-else-if="viewMode === 'grid'"
                 class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4 transition-opacity duration-150"
                 :class="{ 'opacity-50': isLoading }">
-                <div v-for="file in files" :key="file.id"
+                <div v-for="(file, idx) in files" :key="file.id"
                     class="group relative bg-gemini-card border border-gemini-border hover:border-gemini-blue rounded-xl p-4 transition-all duration-200 hover:shadow-md cursor-pointer flex flex-col justify-between"
+                    :class="selectedFileIds.has(file.id) ? 'border-gemini-blue bg-gemini-blue/5' : ''"
                     @dblclick="handlePreview(file, files)">
                     <input type="checkbox" :checked="selectedFileIds.has(file.id)"
                         class="absolute left-3 top-3 z-10 h-4 w-4 cursor-pointer accent-gemini-blue"
-                        :aria-label="`Select ${file.filename}`" @click.stop="toggleFileSelection(file.id)" />
+                        :aria-label="`Select ${file.filename}`" @click.stop="handleFileCheckboxClick(file.id, idx, $event)" />
                     <div
                         class="h-24 w-full bg-gemini-surface rounded-lg flex items-center justify-center mb-3 group-hover:scale-[1.02] transition-transform">
                         <component :is="getCategoryIcon(file.mediaCategory)"
@@ -609,7 +727,7 @@ onBeforeUnmount(() => {
                 <div
                     class="flex items-center justify-between border-b border-gemini-border bg-gemini-surface/60 px-5 py-2 text-xs font-medium text-gemini-subtext">
                     <div class="flex min-w-0 flex-1 items-center gap-3.5 pr-4">
-                        <input type="checkbox" :checked="isAllSelected"
+                        <input type="checkbox" :checked="isAllSelected" :indeterminate="isPartiallySelected"
                             class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue" aria-label="Select all"
                             @click="isAllSelected ? deselectAll() : selectAll()" />
                         <button type="button"
@@ -650,7 +768,7 @@ onBeforeUnmount(() => {
                             <input type="checkbox" :checked="selectedFileIds.has(row.file.id)"
                                 class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue"
                                 :aria-label="`Select ${row.file.filename}`"
-                                @click.stop="toggleFileSelection(row.file.id)" />
+                                @click.stop="handleFileCheckboxClick(row.file.id, row.item.index, $event)" />
                             <component :is="getCategoryIcon(row.file.mediaCategory)"
                                 class="h-5 w-5 text-gemini-blue shrink-0" />
                             <div class="min-w-0 flex-1">
@@ -661,6 +779,15 @@ onBeforeUnmount(() => {
                                     {{ row.file.relativePath }}
                                 </span>
                             </div>
+                            <span v-if="!isCategoryView"
+                                class="hidden shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium lg:inline-flex"
+                                :class="row.file.category
+                                    ? 'border-gemini-border bg-gemini-surface text-gemini-text'
+                                    : 'border-dashed border-gemini-border text-gemini-subtext'">
+                                <component :is="row.file.category ? resolveCategoryIcon(row.file.category.icon) : Folder"
+                                    class="h-3 w-3 text-gemini-blue" />
+                                {{ row.file.category?.name ?? 'Uncategorized' }}
+                            </span>
                             <div v-if="visibleTags(row.file).length" class="hidden shrink-0 items-center gap-1 md:flex">
                                 <span v-for="tag in visibleTags(row.file).slice(0, 3)" :key="tag.id"
                                     class="rounded-full bg-gemini-blue/10 px-2 py-0.5 text-[11px] font-medium text-gemini-blue">
@@ -709,7 +836,11 @@ onBeforeUnmount(() => {
         <BatchTagPanel v-if="isBatchTagPanelOpen" :file-ids="[...selectedFileIds]" @close="isBatchTagPanelOpen = false"
             @changed="handleBatchTagsChanged" />
 
-        <BatchCategoryPanel v-if="isBatchCategoryPanelOpen" :file-ids="[...selectedFileIds]"
+        <BatchCategoryPanel v-if="isBatchCategoryPanelOpen"
+            :file-ids="[...selectedFileIds]"
+            :filter="selectAllMatching ? currentBatchFilter : null"
+            :target-count="effectiveSelectedCount"
+            :distribution-summary="selectionCategorySummary"
             @close="isBatchCategoryPanelOpen = false" @changed="handleBatchCategoriesChanged" />
     </div>
 </template>

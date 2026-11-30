@@ -3,7 +3,8 @@ import { readdir, stat } from 'node:fs/promises'
 import { extname, join, relative } from 'node:path'
 import { asc, eq, inArray } from 'drizzle-orm'
 import { db } from '../db'
-import { appSettings, directoryTags, fileTags, mediaDirectories, mediaFiles, readingState, tags } from '../db/schema'
+import { appSettings, categories, fileTags, mediaDirectories, mediaFiles, readingState, tags } from '../db/schema'
+import { getOrderedCategoryRules, resolveAutoCategory } from './categoryResolver'
 import { getMediaCategory, shouldIgnore } from './scanner'
 
 type FileRow = typeof mediaFiles.$inferSelect
@@ -37,7 +38,7 @@ interface Snapshot {
     files: FileRow[]
     allFiles: FileRow[]
     fileTagRows: { fileId: string; tagId: string; name: string | null }[]
-    directoryTagRows: { directoryId: string; tagId: string; name: string | null }[]
+    categoryRows: { id: string; name: string }[]
     readingRows: (typeof readingState.$inferSelect)[]
     rules: typeof appSettings.$inferSelect | undefined
     fingerprint: string
@@ -74,15 +75,13 @@ function snapshot(userId: string): Snapshot {
         .from(fileTags).innerJoin(mediaFiles, eq(fileTags.fileId, mediaFiles.id))
         .leftJoin(tags, eq(fileTags.tagId, tags.id))
         .where(eq(mediaFiles.userId, userId)).orderBy(asc(fileTags.fileId), asc(fileTags.tagId)).all()
-    const directoryTagRows = db.select({ directoryId: directoryTags.directoryId, tagId: directoryTags.tagId, name: tags.name })
-        .from(directoryTags).innerJoin(mediaDirectories, eq(directoryTags.directoryId, mediaDirectories.id))
-        .leftJoin(tags, eq(directoryTags.tagId, tags.id))
-        .where(eq(mediaDirectories.userId, userId)).orderBy(asc(directoryTags.directoryId), asc(directoryTags.tagId)).all()
+    const categoryRows = db.select({ id: categories.id, name: categories.name })
+        .from(categories).where(eq(categories.userId, userId)).orderBy(asc(categories.id)).all()
     const readingRows = db.select({ state: readingState }).from(readingState)
         .innerJoin(mediaFiles, eq(readingState.fileId, mediaFiles.id))
         .where(eq(mediaFiles.userId, userId)).orderBy(asc(readingState.id)).all().map((row) => row.state)
     const rules = db.select().from(appSettings).where(eq(appSettings.key, 'ignore_patterns')).get()
-    return { directories, files, allFiles, fileTagRows, directoryTagRows, readingRows, rules, fingerprint: hash({ directories, allFiles, fileTagRows, directoryTagRows, readingRows, rules }) }
+    return { directories, files, allFiles, fileTagRows, categoryRows, readingRows, rules, fingerprint: hash({ directories, allFiles, fileTagRows, categoryRows, readingRows, rules }) }
 }
 
 function validatePatterns(value: unknown): string[] {
@@ -155,20 +154,16 @@ function diff(current: Snapshot, staged: Awaited<ReturnType<typeof stage>>): Rec
     }
     const readingIds = new Set(current.readingRows.map((row) => row.fileId))
     const folders = new Map(current.directories.map((directory) => [directory.id, directory.path]))
-    const folderTags = new Map<string, string[]>()
-    for (const row of current.directoryTagRows) {
-        const names = folderTags.get(row.directoryId) ?? []
-        names.push(row.name ?? `(deleted tag ${row.tagId})`)
-        folderTags.set(row.directoryId, names)
-    }
+    const categoryNames = new Map(current.categoryRows.map((row) => [row.id, row.name]))
     const folderDetails = (before: StagedFile | null, after: StagedFile | null) => ({
         beforeFolder: before ? folders.get(before.directoryId) ?? null : null,
         afterFolder: after ? folders.get(after.directoryId) ?? null : null,
-        beforeFolderTags: before ? folderTags.get(before.directoryId) ?? [] : [],
-        afterFolderTags: after ? folderTags.get(after.directoryId) ?? [] : [],
+        beforeFolderTags: [] as string[],
+        afterFolderTags: [] as string[],
     })
     const impact = (file: FileRow): Impact => ({
-        tags: tagNames.get(file.id) ?? [], categories: file.customCategories ?? [],
+        tags: tagNames.get(file.id) ?? [],
+        categories: file.categoryId ? [categoryNames.get(file.categoryId) ?? file.categoryId] : [],
         aiSummary: file.aiSummary, aiTags: file.aiTags ?? [], hasReadingProgress: readingIds.has(file.id),
     })
     for (const [path, candidates] of staged.eligible) {
@@ -250,6 +245,8 @@ export async function acceptIgnorePreview(userId: string, id: string) {
     const staged = await stage(current, preview.patterns)
     if (staged.filesystemHash !== preview.filesystemHash) throw new IgnoreReviewError('The filesystem changed. Create a new preview.', 409)
     const now = new Date().toISOString()
+    const categoryRulesList = await getOrderedCategoryRules(userId)
+    const dirDefaultById = new Map(current.directories.map((directory) => [directory.id, directory.defaultCategoryId ?? null]))
     db.transaction((tx) => {
         if (snapshot(userId).fingerprint !== preview.snapshotHash) throw new IgnoreReviewError('The index or rules changed. Create a new preview.', 409)
         if (preview.expiresAt <= Date.now() || previews.get(id) !== preview) throw new IgnoreReviewError('Preview expired or was discarded.', 409)
@@ -269,8 +266,19 @@ export async function acceptIgnorePreview(userId: string, id: string) {
             }).where(eq(mediaFiles.id, change.fileId!)).run()
         }
         for (const change of preview.changes.added) {
+            const after = change.after!
+            const autoCat = resolveAutoCategory({
+                defaultCategoryId: dirDefaultById.get(after.directoryId) ?? null,
+                rules: categoryRulesList,
+                extension: after.extension,
+                mimeType: after.mimeType,
+            })
             tx.insert(mediaFiles).values({
-                ...change.after!, id: `file_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`, indexedAt: now,
+                ...after,
+                id: `file_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                categoryId: autoCat.categoryId,
+                categorySource: autoCat.categorySource,
+                indexedAt: now,
             }).run()
         }
         for (const directory of current.directories) {

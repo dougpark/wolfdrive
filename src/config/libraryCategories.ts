@@ -1,121 +1,79 @@
 import {
+    Archive,
     Book,
     BookOpen,
+    Camera,
+    Clapperboard,
+    Code2,
     Cpu,
     File,
     FileText,
     Film,
+    Folder,
     Gamepad2,
     HardDrive,
+    Headphones,
     Image as ImageIcon,
+    Layers,
     Music,
+    Package,
+    Tv,
+    Video,
 } from 'lucide-vue-next'
 import type { FunctionalComponent } from 'vue'
-import { LIBRARY_CATEGORY_MIME_MAP, type MediaCategory } from './libraryCategoryData'
 
-export type { MediaCategory }
+export type MediaCategory = 'image' | 'video' | 'audio' | 'pdf' | 'epub' | 'document' | 'other'
 
-export interface LibraryCategory {
-    id: string
+export interface CategoryIconOption {
+    key: string
     label: string
-    description: string
     icon: FunctionalComponent
-    /** Mime-derived default membership. Empty means "no mime filter" (see libraryCategoryData). */
-    categories: MediaCategory[]
-    /** True when membership comes only from manual user tags (no mime default). */
-    customOnly?: boolean
 }
 
-export const LIBRARY_CATEGORIES = {
-    files: {
-        id: 'files',
-        label: 'Files',
-        description: 'Every indexed file across your scanned directories.',
-        icon: HardDrive,
-        categories: LIBRARY_CATEGORY_MIME_MAP.files,
-    },
-    photos: {
-        id: 'photos',
-        label: 'Photos',
-        description: 'Your image library.',
-        icon: ImageIcon,
-        categories: LIBRARY_CATEGORY_MIME_MAP.photos,
-    },
-    videos: {
-        id: 'videos',
-        label: 'Videos',
-        description: 'Your video library.',
-        icon: Film,
-        categories: LIBRARY_CATEGORY_MIME_MAP.videos,
-    },
-    books: {
-        id: 'books',
-        label: 'Books',
-        description: 'eBooks available for reading.',
-        icon: Book,
-        categories: LIBRARY_CATEGORY_MIME_MAP.books,
-    },
-    documents: {
-        id: 'documents',
-        label: 'Documents',
-        description: 'PDFs, Markdown, text and office documents.',
-        icon: FileText,
-        categories: LIBRARY_CATEGORY_MIME_MAP.documents,
-    },
-    music: {
-        id: 'music',
-        label: 'Music',
-        description: 'Your audio library.',
-        icon: Music,
-        categories: LIBRARY_CATEGORY_MIME_MAP.music,
-    },
-    movies: {
-        id: 'movies',
-        label: 'Movies',
-        description: 'Feature-length video titles.',
-        icon: Film,
-        categories: LIBRARY_CATEGORY_MIME_MAP.movies,
-    },
-    'tv-shows': {
-        id: 'tv-shows',
-        label: 'TV Shows',
-        description: 'Series and episodes.',
-        icon: Film,
-        categories: LIBRARY_CATEGORY_MIME_MAP['tv-shows'],
-    },
-    games: {
-        id: 'games',
-        label: 'Games',
-        description: 'Game images and ROMs.',
-        icon: Gamepad2,
-        categories: LIBRARY_CATEGORY_MIME_MAP.games,
-        customOnly: true,
-    },
-    software: {
-        id: 'software',
-        label: 'Software',
-        description: 'Applications, packages and installers.',
-        icon: Cpu,
-        categories: LIBRARY_CATEGORY_MIME_MAP.software,
-        customOnly: true,
-    },
-} as const satisfies Record<string, LibraryCategory>
+export const CATEGORY_ICON_OPTIONS: CategoryIconOption[] = [
+    { key: 'folder', label: 'Folder', icon: Folder },
+    { key: 'image', label: 'Photos', icon: ImageIcon },
+    { key: 'camera', label: 'Camera', icon: Camera },
+    { key: 'film', label: 'Film', icon: Film },
+    { key: 'video', label: 'Video', icon: Video },
+    { key: 'clapperboard', label: 'Movies', icon: Clapperboard },
+    { key: 'tv', label: 'TV Shows', icon: Tv },
+    { key: 'book', label: 'Books', icon: Book },
+    { key: 'book-open', label: 'Reading', icon: BookOpen },
+    { key: 'file-text', label: 'Documents', icon: FileText },
+    { key: 'music', label: 'Music', icon: Music },
+    { key: 'headphones', label: 'Audio', icon: Headphones },
+    { key: 'gamepad-2', label: 'Games', icon: Gamepad2 },
+    { key: 'cpu', label: 'Software', icon: Cpu },
+    { key: 'code-2', label: 'Code', icon: Code2 },
+    { key: 'archive', label: 'Archive', icon: Archive },
+    { key: 'package', label: 'Packages', icon: Package },
+    { key: 'layers', label: 'Collection', icon: Layers },
+]
 
-export type LibraryCategoryId = keyof typeof LIBRARY_CATEGORIES
+const ICON_MAP = new Map<string, FunctionalComponent>(
+    CATEGORY_ICON_OPTIONS.map((option) => [option.key, option.icon]),
+)
+
+export function resolveCategoryIcon(iconKey: string | null | undefined): FunctionalComponent {
+    if (!iconKey) return Folder
+    return ICON_MAP.get(iconKey) ?? Folder
+}
 
 /** Media-type filter chips shown on the unfiltered Files view. */
-export const MEDIA_FILTERS: { id: MediaCategory | 'all'; label: string; icon: FunctionalComponent }[] = [
+export const MEDIA_FILTERS: { id: MediaCategory | 'all' | 'uncategorized'; label: string; icon: FunctionalComponent }[] = [
     { id: 'all', label: 'All Files', icon: HardDrive },
-    { id: 'image', label: 'Photos', icon: ImageIcon },
+    { id: 'uncategorized', label: 'Uncategorized', icon: Folder },
+    { id: 'image', label: 'Images', icon: ImageIcon },
     { id: 'video', label: 'Videos', icon: Film },
-    { id: 'audio', label: 'Music', icon: Music },
+    { id: 'audio', label: 'Audio', icon: Music },
     { id: 'pdf', label: 'PDFs', icon: BookOpen },
     { id: 'epub', label: 'eBooks', icon: Book },
     { id: 'document', label: 'Documents', icon: FileText },
 ]
 
-export function getCategoryIcon(category: string | null | undefined): FunctionalComponent {
-    switch (category) {
+export function getCategoryIcon(mediaCategory: string | null | undefined): FunctionalComponent {
+    switch (mediaCategory) {
         case 'image': return ImageIcon
         case 'video': return Film
         case 'audio': return Music

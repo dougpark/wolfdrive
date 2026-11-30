@@ -1,151 +1,122 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Check, Minus, Tags, X } from 'lucide-vue-next'
-import { LIBRARY_CATEGORIES } from '@/config/libraryCategories'
-import { SELECTABLE_LIBRARY_IDS, type SelectableLibraryId } from '@/config/libraryCategoryData'
+import { computed, onMounted, ref } from 'vue'
+import { Folder, RotateCcw } from 'lucide-vue-next'
+import ModalShell from '@/components/ModalShell.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
+import { useCategories } from '@/composables/useCategories'
+import { resolveCategoryIcon } from '@/config/libraryCategories'
+
+export interface BatchFilterPayload {
+    categoryId?: string | null
+    categorySlug?: string | null
+    directoryId?: string | null
+    mediaCategory?: string | null
+    search?: string | null
+    tagIds?: string[]
+    tagMode?: 'all' | 'any'
+}
 
 const props = defineProps<{
     fileIds: string[]
+    /** When set, applies to ALL files matching this filter instead of just `fileIds`. */
+    filter?: BatchFilterPayload | null
+    /** Total file count affected (equals fileIds.length or totalMatchCount when `filter` is used). */
+    targetCount: number
+    /** Summary of current categories among visible selected files (e.g. "12 Uncategorized, 4 Videos"). */
+    distributionSummary?: string
 }>()
 
 const emit = defineEmits<{
-    (e: 'close'): void
-    /** Fired after any category is added/removed so the caller can refresh the file list. */
-    (e: 'changed'): void
+    close: []
+    changed: []
 }>()
 
-const selectableCategories = SELECTABLE_LIBRARY_IDS.map((id) => LIBRARY_CATEGORIES[id])
-
-/** categoryId -> number of selected files that currently have it. */
-const usage = ref<Map<string, number>>(new Map())
-const pendingIds = ref<Set<string>>(new Set())
-const isLoading = ref(true)
+const { allCategories, fetchCategories } = useCategories()
+const isApplying = ref(false)
 const errorMessage = ref('')
 
-type CategoryStatus = 'all' | 'some' | 'none'
+const headingText = computed(() =>
+    props.filter
+        ? `Assign category to all ${props.targetCount.toLocaleString()} matching files`
+        : `Assign category to ${props.targetCount.toLocaleString()} selected ${props.targetCount === 1 ? 'file' : 'files'}`,
+)
 
-function statusFor(categoryId: string): CategoryStatus {
-    const count = usage.value.get(categoryId) ?? 0
-    if (count === 0) return 'none'
-    return count === props.fileIds.length ? 'all' : 'some'
-}
-
-async function fetchUsage() {
-    isLoading.value = true
-    try {
-        const res = await fetch(`/api/files/categories/usage?ids=${props.fileIds.map(encodeURIComponent).join(',')}`)
-        if (res.ok) {
-            const counts = await res.json() as Record<string, number>
-            usage.value = new Map(Object.entries(counts))
-        }
-    } catch (err) {
-        console.error('Failed to load batch category usage:', err)
-    } finally {
-        isLoading.value = false
-    }
-}
-
-/** Adds the category to every selected file that doesn't already have it, or removes it from all. */
-async function toggleCategory(categoryId: SelectableLibraryId) {
-    if (pendingIds.value.has(categoryId)) return
-    const status = statusFor(categoryId)
-    const action = status === 'none' ? 'add' : 'remove'
-
-    pendingIds.value = new Set(pendingIds.value).add(categoryId)
+async function applyCategory(payload: { categoryId?: string | null; mode?: 'auto' }) {
+    if (isApplying.value) return
+    isApplying.value = true
     errorMessage.value = ''
     try {
-        const res = await fetch(`/api/files/categories/${action}`, {
+        const body = props.filter
+            ? { filter: props.filter, ...payload }
+            : { fileIds: props.fileIds, ...payload }
+        const res = await fetch('/api/files/category/batch', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fileIds: props.fileIds, categoryId }),
+            body: JSON.stringify(body),
         })
         if (!res.ok) {
-            const body = await res.json().catch(() => null)
-            throw new Error(body?.error ?? `Failed to ${action} category`)
+            const data = await res.json().catch(() => null)
+            throw new Error(data?.error ?? 'Failed to update categories')
         }
-        const next = new Map(usage.value)
-        next.set(categoryId, action === 'add' ? props.fileIds.length : 0)
-        usage.value = next
         emit('changed')
+        emit('close')
     } catch (err) {
-        errorMessage.value = err instanceof Error ? err.message : `Failed to ${action} category`
+        errorMessage.value = err instanceof Error ? err.message : 'Failed to update categories'
     } finally {
-        const next = new Set(pendingIds.value)
-        next.delete(categoryId)
-        pendingIds.value = next
+        isApplying.value = false
     }
-}
-
-function handleKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') emit('close')
 }
 
 onMounted(() => {
-    fetchUsage()
-    document.addEventListener('keydown', handleKeydown)
+    void fetchCategories()
 })
-onBeforeUnmount(() => document.removeEventListener('keydown', handleKeydown))
 </script>
 
 <template>
-    <div class="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" role="dialog"
-        aria-modal="true" :aria-label="`Manage categories for ${props.fileIds.length} files`"
-        @click.self="emit('close')">
-        <div
-            class="w-full max-w-md rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-[0_2px_8px_rgba(0,0,0,0.06)]">
-            <!-- Header -->
-            <div class="mb-5 flex items-start justify-between gap-4">
-                <div class="flex min-w-0 items-center gap-3">
-                    <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gemini-surface">
-                        <Tags class="h-5 w-5 text-gemini-blue" />
-                    </span>
-                    <div class="min-w-0">
-                        <h2 class="text-base font-semibold tracking-tight text-gemini-text">Manage categories</h2>
-                        <p class="text-xs text-gemini-subtext">
-                            {{ props.fileIds.length }} file{{ props.fileIds.length === 1 ? '' : 's' }} selected
-                        </p>
-                    </div>
+    <ModalShell :title="headingText" @close="emit('close')">
+        <template #header>
+            <div class="min-w-0">
+                <h2 class="text-base font-semibold tracking-tight text-gemini-text">Batch assign category</h2>
+                <p class="text-xs text-gemini-subtext">{{ headingText }}</p>
+            </div>
+        </template>
+
+        <template #body>
+            <div class="space-y-4">
+                <p v-if="props.distributionSummary" class="text-xs text-gemini-subtext">
+                    Currently: <span class="font-medium text-gemini-text">{{ props.distributionSummary }}</span>
+                </p>
+
+                <p class="text-xs leading-relaxed text-gemini-subtext">
+                    Click a category to assign it to every file in this batch. Manual assignments survive future rescans.
+                </p>
+
+                <div class="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
+                    <button v-for="cat in allCategories" :key="cat.id" type="button" :disabled="isApplying"
+                        class="flex cursor-pointer items-center gap-3 rounded-xl border border-gemini-border bg-gemini-card px-4 py-3 text-left text-sm font-medium text-gemini-text transition-all hover:border-gemini-blue hover:bg-gemini-surface disabled:cursor-wait disabled:opacity-60"
+                        @click="applyCategory({ categoryId: cat.id })">
+                        <component :is="resolveCategoryIcon(cat.icon)" class="h-4 w-4 shrink-0 text-gemini-blue" />
+                        <span class="flex-1 truncate">{{ cat.name }}</span>
+                        <span class="font-mono text-xs text-gemini-subtext">{{ cat.fileCount.toLocaleString() }}</span>
+                    </button>
                 </div>
-                <button type="button"
-                    class="cursor-pointer rounded-lg p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text"
-                    aria-label="Close" title="Close" @click="emit('close')">
-                    <X class="h-4 w-4" />
-                </button>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gemini-border pt-4">
+                    <div class="flex flex-wrap gap-2">
+                        <BaseButton :disabled="isApplying" @click="applyCategory({ categoryId: null })">
+                            <Folder class="h-3.5 w-3.5" />
+                            <span>Clear (Uncategorized)</span>
+                        </BaseButton>
+                        <BaseButton :disabled="isApplying" @click="applyCategory({ mode: 'auto' })">
+                            <RotateCcw class="h-3.5 w-3.5" />
+                            <span>Reset to Auto</span>
+                        </BaseButton>
+                    </div>
+                    <BaseButton @click="emit('close')">Cancel</BaseButton>
+                </div>
+
+                <p v-if="errorMessage" role="alert" class="text-xs font-medium text-red-500">{{ errorMessage }}</p>
             </div>
-
-            <p class="mb-3 text-xs leading-relaxed text-gemini-subtext">
-                A checked category is applied to every selected file. A dash means only some of the selected files
-                have it — click to remove it from all of them.
-            </p>
-
-            <!-- Category list -->
-            <div class="max-h-64 overflow-y-auto rounded-xl border border-gemini-border">
-                <p v-if="isLoading" class="px-3 py-4 text-center text-xs text-gemini-subtext">Loading categories…</p>
-                <button v-for="cat in selectableCategories" v-else :key="cat.id" type="button"
-                    :disabled="pendingIds.has(cat.id)"
-                    class="flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left text-sm transition-colors hover:bg-gemini-surface disabled:cursor-wait disabled:opacity-60"
-                    @click="toggleCategory(cat.id as SelectableLibraryId)">
-                    <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="statusFor(cat.id) === 'none'
-                        ? 'border-gemini-border'
-                        : 'border-gemini-blue bg-gemini-blue text-white'">
-                        <Check v-if="statusFor(cat.id) === 'all'" class="h-3 w-3" />
-                        <Minus v-else-if="statusFor(cat.id) === 'some'" class="h-3 w-3" />
-                    </span>
-                    <component :is="cat.icon" class="h-4 w-4 shrink-0 text-gemini-subtext" />
-                    <span class="truncate text-gemini-text">{{ cat.label }}</span>
-                </button>
-            </div>
-
-            <p v-if="errorMessage" class="mt-3 text-xs font-medium text-red-500">{{ errorMessage }}</p>
-
-            <!-- Footer -->
-            <div class="mt-6 flex justify-end">
-                <button type="button"
-                    class="cursor-pointer rounded-full bg-gemini-blue px-6 py-3 text-sm font-medium text-white transition-all hover:opacity-90"
-                    @click="emit('close')">
-                    Done
-                </button>
-            </div>
-        </div>
-    </div>
+        </template>
+    </ModalShell>
 </template>

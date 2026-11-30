@@ -3,15 +3,11 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from '@/composables/useTheme'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
+import { useCategories } from '@/composables/useCategories'
+import { resolveCategoryIcon } from '@/config/libraryCategories'
 import {
     Folder,
-    Image,
-    Film,
-    BookOpen,
-    FileText,
-    Music,
-    Gamepad2,
-    Cpu,
+    FolderCog,
     Info,
     Settings,
     SlidersHorizontal,
@@ -27,6 +23,7 @@ import {
 const route = useRoute()
 const { isDark } = useTheme()
 const { isOpen: isAiPanelOpen, toggle: toggleAiPanel } = useAiChatPanel()
+const { allCategories, fetchCategories } = useCategories()
 
 const logoSrc = computed(() =>
     isDark.value
@@ -50,24 +47,12 @@ const handleClickOutside = (event: MouseEvent) => {
 
 onMounted(() => {
     document.addEventListener('click', handleClickOutside)
+    void fetchCategories()
 })
 
 onUnmounted(() => {
     document.removeEventListener('click', handleClickOutside)
 })
-
-const categories = [
-    { name: 'Files', path: '/files', icon: Folder },
-    { name: 'Photos', path: '/photos', icon: Image },
-    { name: 'Videos', path: '/videos', icon: Film },
-    { name: 'Books', path: '/books', icon: BookOpen },
-    { name: 'Documents', path: '/documents', icon: FileText },
-    { name: 'Music', path: '/music', icon: Music },
-    { name: 'Movies', path: '/movies', icon: Film },
-    { name: 'TV Shows', path: '/tv-shows', icon: Film },
-    { name: 'Games', path: '/games', icon: Gamepad2 },
-    { name: 'Software', path: '/software', icon: Cpu },
-]
 </script>
 
 <template>
@@ -169,18 +154,42 @@ const categories = [
                 <span class="hidden md:inline">Research</span>
             </RouterLink>
 
-            <RouterLink v-for="cat in categories" :key="cat.path" :to="cat.path"
-                :aria-label="cat.name" :title="cat.name"
+            <RouterLink to="/files" aria-label="Files" title="Files"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
-                    route.path.startsWith(cat.path)
+                    route.path.startsWith('/files')
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
                 ]">
-                <component :is="cat.icon" class="h-4 w-4 shrink-0" />
-                <span class="hidden md:inline">{{ cat.name }}</span>
+                <Folder class="h-4 w-4 shrink-0" />
+                <span class="hidden md:inline">Files</span>
+            </RouterLink>
+
+            <RouterLink v-for="cat in allCategories" :key="cat.id" :to="`/categories/${cat.slug}`"
+                :aria-label="cat.name" :title="cat.name"
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                    route.path === `/categories/${cat.slug}`
+                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                ]">
+                <component :is="resolveCategoryIcon(cat.icon)" class="h-4 w-4 shrink-0" />
+                <span class="hidden flex-1 truncate md:inline">{{ cat.name }}</span>
+                <span v-if="cat.fileCount > 0"
+                    class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
+                    {{ cat.fileCount >= 1000 ? `${(cat.fileCount / 1000).toFixed(1)}k` : cat.fileCount }}
+                </span>
             </RouterLink>
 
             <hr class="my-1 border-gemini-border" />
+
+            <RouterLink to="/categories" aria-label="Manage Categories" title="Manage Categories"
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                    route.path === '/categories'
+                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                ]">
+                <FolderCog class="h-4 w-4 shrink-0" />
+                <span class="hidden md:inline">Manage Categories</span>
+            </RouterLink>
 
             <RouterLink to="/tags" aria-label="Manage Tags" title="Manage Tags"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[

@@ -90,17 +90,51 @@ export const users = sqliteTable('users', {
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 })
 
-// 2. Registered scan directories
+// 2. User-defined dynamic categories
+export const categories = sqliteTable('categories', {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    slug: text('slug').notNull(),
+    icon: text('icon').notNull().default('folder'),
+    color: text('color'),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('categories_user_slug_idx').on(table.userId, table.slug),
+    index('categories_user_sort_idx').on(table.userId, table.sortOrder, table.name),
+])
+
+export type CategoryRuleMatchType = 'extension' | 'mime_prefix'
+export type CategorySource = 'manual' | 'folder' | 'rule'
+
+export const categoryRules = sqliteTable('category_rules', {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    categoryId: text('category_id').notNull().references(() => categories.id, { onDelete: 'cascade' }),
+    matchType: text('match_type').$type<CategoryRuleMatchType>().notNull(),
+    pattern: text('pattern').notNull(), // normalized lowercase, e.g. 'epub', 'pdf', 'image/'
+    priority: integer('priority').notNull().default(0),
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('category_rules_user_match_pattern_idx').on(table.userId, table.matchType, table.pattern),
+    index('category_rules_category_idx').on(table.categoryId),
+    index('category_rules_user_priority_idx').on(table.userId, table.priority),
+])
+
+// 2b. Registered scan directories
 export const mediaDirectories = sqliteTable('media_directories', {
     id: text('id').primaryKey(),
     userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
     path: text('path').notNull(),
     label: text('label'), // Optional display name (e.g., "Family Photos")
+    defaultCategoryId: text('default_category_id').references(() => categories.id, { onDelete: 'set null' }),
     enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     lastScannedAt: text('last_scanned_at'),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
     index('media_directories_user_id_idx').on(table.userId),
+    index('media_directories_default_category_idx').on(table.defaultCategoryId),
 ])
 
 // 3. Media Files Table
@@ -113,9 +147,9 @@ export const mediaFiles = sqliteTable('media_files', {
     filename: text('filename').notNull(),
     extension: text('extension').notNull(),
     mimeType: text('mime_type'),
-    mediaCategory: text('media_category').notNull(), // 'image' | 'video' | 'audio' | 'document' | 'other'
-    /** User-assigned library category ids (JSON array), additive to the mime-derived mediaCategory. */
-    customCategories: text('custom_categories', { mode: 'json' }).$type<string[]>(),
+    mediaCategory: text('media_category').notNull(), // 'image' | 'video' | 'audio' | 'pdf' | 'epub' | 'document' | 'other'
+    categoryId: text('category_id').references(() => categories.id, { onDelete: 'set null' }),
+    categorySource: text('category_source').$type<CategorySource>(),
     aiSummary: text('ai_summary'),
     aiTags: text('ai_tags', { mode: 'json' }).$type<string[]>(),
     aiModel: text('ai_model'),
@@ -127,6 +161,9 @@ export const mediaFiles = sqliteTable('media_files', {
     index('media_files_user_mtime_idx').on(table.userId, table.mtimeMs),
     index('media_files_user_category_mtime_idx').on(table.userId, table.mediaCategory, table.mtimeMs),
     index('media_files_user_directory_category_idx').on(table.userId, table.directoryId, table.mediaCategory),
+    index('media_files_user_cat_mtime_idx').on(table.userId, table.categoryId, table.mtimeMs),
+    index('media_files_user_cat_filename_idx').on(table.userId, table.categoryId, table.filename),
+    index('media_files_user_cat_size_idx').on(table.userId, table.categoryId, table.sizeBytes),
     // Sort support for the file browser columns (Name / Type / Size), filtered and unfiltered.
     index('media_files_user_filename_idx').on(table.userId, table.filename),
     index('media_files_user_extension_idx').on(table.userId, table.extension),
@@ -173,14 +210,6 @@ export const fileTags = sqliteTable('file_tags', {
 }, (table) => [
     uniqueIndex('file_tags_file_tag_idx').on(table.fileId, table.tagId),
     index('file_tags_tag_id_idx').on(table.tagId),
-])
-
-export const directoryTags = sqliteTable('directory_tags', {
-    directoryId: text('directory_id').notNull().references(() => mediaDirectories.id, { onDelete: 'cascade' }),
-    tagId: text('tag_id').notNull().references(() => tags.id, { onDelete: 'cascade' }),
-}, (table) => [
-    uniqueIndex('directory_tags_directory_tag_idx').on(table.directoryId, table.tagId),
-    index('directory_tags_tag_id_idx').on(table.tagId),
 ])
 
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.

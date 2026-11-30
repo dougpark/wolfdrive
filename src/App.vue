@@ -11,15 +11,7 @@ const route = useRoute()
 // away (e.g. to the music player) and back, instead of remounting from scratch.
 const KEEP_ALIVE_VIEWS = [
   'FilesView',
-  'PhotosView',
-  'VideosView',
-  'BooksView',
-  'DocumentsView',
-  'MusicView',
-  'MoviesView',
-  'TvShowsView',
-  'GamesView',
-  'SoftwareView',
+  'CategoryView',
   'ResearchView',
 ]
 

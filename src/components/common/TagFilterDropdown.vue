@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Check, ChevronDown, Tag as TagIcon, X } from 'lucide-vue-next'
 import { useTags } from '@/composables/useTags'
 
-const props = withDefaults(defineProps<{ label?: string; showCounts?: boolean; folderOnly?: boolean }>(), { label: 'Tags', showCounts: true, folderOnly: false })
+const props = withDefaults(defineProps<{ label?: string; showCounts?: boolean }>(), { label: 'Tags', showCounts: true })
 const selectedIds = defineModel<Set<string>>('selectedIds', { required: true })
 const matchMode = defineModel<'all' | 'any'>('matchMode', { required: true })
 
@@ -12,12 +12,10 @@ const { allTags, fetchTags, loadError: tagsLoadError } = useTags()
 const isOpen = ref(false)
 const query = ref('')
 const rootEl = ref<HTMLElement | null>(null)
-const folderTagIds = ref<Set<string>>(new Set())
-const loadError = ref('')
 
 const filteredTags = computed(() => {
     const q = query.value.trim().toLowerCase()
-    return allTags.value.filter((t) => (!props.folderOnly || folderTagIds.value.has(t.id)) && (!q || t.name.toLowerCase().includes(q)))
+    return allTags.value.filter((t) => !q || t.name.toLowerCase().includes(q))
 })
 
 function toggle(id: string) {
@@ -31,21 +29,10 @@ function clearAll() {
     selectedIds.value = new Set()
 }
 
-async function toggleOpen() {
+function toggleOpen() {
     isOpen.value = !isOpen.value
     if (!isOpen.value) return
     void fetchTags()
-    if (props.folderOnly) {
-        loadError.value = ''
-        try {
-            const response = await fetch('/api/directories')
-            if (!response.ok) throw new Error('Unable to load folder tags')
-            const directories = await response.json() as { tags: { id: string }[] }[]
-            folderTagIds.value = new Set(directories.flatMap((directory) => directory.tags.map((tag) => tag.id)))
-        } catch (error) {
-            loadError.value = error instanceof Error ? error.message : 'Unable to load folder tags'
-        }
-    }
 }
 
 function handleDocumentClick(event: MouseEvent) {
@@ -96,7 +83,6 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="max-h-64 overflow-y-auto p-1">
-                <p v-if="loadError" role="alert" class="px-3 py-4 text-center text-xs text-gemini-text">{{ loadError }}</p>
                 <p v-if="tagsLoadError" role="alert" class="px-3 py-4 text-center text-xs text-gemini-text">{{ tagsLoadError }}</p>
                 <p v-if="!filteredTags.length" class="px-3 py-4 text-center text-xs text-gemini-subtext">
                     No tags found

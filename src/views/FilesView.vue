@@ -3,5 +3,5 @@ import FileBrowser from '@/components/drive/FileBrowser.vue'
 </script>
 
 <template>
-    <FileBrowser library="files" />
+    <FileBrowser />
 </template>

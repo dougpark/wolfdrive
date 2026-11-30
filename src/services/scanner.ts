@@ -2,8 +2,9 @@ import { readdir } from 'node:fs/promises'
 import { join, extname, relative, basename } from 'node:path'
 import { db } from '../db'
 import { mediaDirectories, mediaFiles } from '../db/schema'
-import { eq, and, inArray } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { appSettings } from '../db/schema'
+import { getOrderedCategoryRules, resolveAutoCategory } from './categoryResolver'
 
 export const DEFAULT_IGNORES = ['.git/', 'node_modules/', '.DS_Store', '*.tmp']
 
@@ -57,6 +58,8 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
     const [dir] = await db.select().from(mediaDirectories).where(eq(mediaDirectories.id, directoryId))
     if (!dir || !dir.enabled) return { indexed: 0, skipped: 0, pruned: 0 }
 
+    const rules = await getOrderedCategoryRules(dir.userId)
+
     let indexedCount = 0
     let skippedCount = 0
     // Paths seen on disk this scan; anything indexed under this directory but absent here is stale.
@@ -94,6 +97,12 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
             const mimeType = file.type || 'application/octet-stream'
             const ext = extname(entry.name).toLowerCase().replace('.', '')
             const category = getMediaCategory(mimeType, ext)
+            const autoCategory = resolveAutoCategory({
+                defaultCategoryId: dir.defaultCategoryId,
+                rules,
+                extension: ext,
+                mimeType,
+            })
 
             // Check if file already indexed with exact mtime & size
             const [existing] = await db
@@ -102,9 +111,24 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                 .where(eq(mediaFiles.path, absolutePath))
 
             if (existing && existing.mtimeMs === mtime && existing.sizeBytes === size) {
+                // Backfill uncategorized files on rescan if a folder default or rule now matches;
+                // never overwrite manually categorized (or already categorized) files.
+                if (!existing.categoryId && autoCategory.categoryId) {
+                    await db
+                        .update(mediaFiles)
+                        .set({
+                            categoryId: autoCategory.categoryId,
+                            categorySource: autoCategory.categorySource,
+                        })
+                        .where(eq(mediaFiles.id, existing.id))
+                }
                 skippedCount++
                 continue
             }
+
+            const keepExistingCategory = existing && (existing.categorySource === 'manual' || !!existing.categoryId)
+            const nextCategoryId = keepExistingCategory ? existing.categoryId : autoCategory.categoryId
+            const nextCategorySource = keepExistingCategory ? existing.categorySource : autoCategory.categorySource
 
             const record = {
                 id: `file_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
@@ -116,6 +140,8 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                 extension: ext,
                 mimeType,
                 mediaCategory: category,
+                categoryId: nextCategoryId,
+                categorySource: nextCategorySource,
                 sizeBytes: size,
                 mtimeMs: mtime,
                 indexedAt: new Date().toISOString(),
@@ -131,6 +157,8 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                         mtimeMs: mtime,
                         mimeType,
                         mediaCategory: category,
+                        categoryId: nextCategoryId,
+                        categorySource: nextCategorySource,
                         indexedAt: new Date().toISOString(),
                         aiSummary: null,
                         aiTags: null,

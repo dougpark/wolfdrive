@@ -27,6 +27,7 @@
 - assign these categories at Folder Scan to each of the files found in that folder
 - allow users to manually change the category of any file, that survives subsequent folder scans
 - provide an interface for users to create and manage custom categories
+- should a file be only assigned 1 category at a time, or can it belong to multiple categories? i like the idea of a single category per file for simplicity and clarity but it may limit flexibility for files that logically belong to more than one category.
 
 ## 3 ways to assign categories
 - Assign categories to files based on their folder location at scan time

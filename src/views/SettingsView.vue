@@ -15,11 +15,12 @@ import { FolderPlus, Trash2, Folder, RefreshCw } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
-import FolderTagEditor from '@/components/common/FolderTagEditor.vue'
 import IgnoreReviewModal from '@/components/common/IgnoreReviewModal.vue'
-import type { Tag } from '@/types/media'
+import { useCategories } from '@/composables/useCategories'
+import type { CategorySummary } from '@/types/media'
 
 const { selectedTheme, applyTheme, initTheme } = useTheme()
+const { allCategories, fetchCategories } = useCategories()
 
 // Category Definitions
 type CategoryId = 'theme' | 'storage' | 'system' | 'account'
@@ -79,11 +80,13 @@ interface MediaDirectory {
   id: string
   path: string
   label: string | null
+  defaultCategoryId: string | null
+  defaultCategory: CategorySummary | null
   enabled: boolean
   lastScannedAt: string | null
   totalFiles?: number
+  uncategorizedCount?: number
   breakdown?: Record<string, number>
-  tags: Tag[]
 }
 
 interface ScanSchedule {
@@ -97,10 +100,10 @@ const storagePaths = ref<{ hostPath: string | null; containerPath: string | null
 const schedule = ref<ScanSchedule | null>(null)
 const intervalHours = ref('1')
 const storageError = ref('')
+const storageNotice = ref('')
 const savingSchedule = ref(false)
-const editingDirectory = ref<string | null>(null)
-const editedTags = ref<Tag[]>([])
-const newTags = ref<Tag[]>([])
+const newDefaultCategoryId = ref('')
+const savingDirCategory = ref<Record<string, boolean>>({})
 
 async function fetchStorageSettings(updateInterval = true) {
   try {
@@ -139,23 +142,29 @@ async function saveSchedule(enabled: boolean) {
   }
 }
 
-function editTags(dir: MediaDirectory) {
-  editingDirectory.value = dir.id
-  editedTags.value = [...dir.tags]
-}
-
-async function saveFolderTags(id: string) {
+async function updateDirectoryCategory(dirId: string, defaultCategoryId: string, applyToUncategorized = false) {
   storageError.value = ''
+  storageNotice.value = ''
+  savingDirCategory.value[dirId] = true
   try {
-    const res = await fetch(`/api/directories/${encodeURIComponent(id)}/tags`, {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tagIds: editedTags.value.map((tag) => tag.id) }),
+    const res = await fetch(`/api/directories/${encodeURIComponent(dirId)}/category`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        defaultCategoryId: defaultCategoryId || null,
+        applyToUncategorized,
+      }),
     })
-    if (!res.ok) throw new Error('Unable to save folder tags')
-    editingDirectory.value = null
-    await fetchDirectories()
+    if (!res.ok) throw new Error('Unable to save default category')
+    const data = await res.json() as { appliedCount?: number }
+    if (applyToUncategorized) {
+      storageNotice.value = `Applied default category to ${data.appliedCount ?? 0} uncategorized file(s).`
+    }
+    await Promise.all([fetchDirectories(), fetchCategories(true)])
   } catch (error) {
-    storageError.value = error instanceof Error ? error.message : 'Unable to save folder tags'
+    storageError.value = error instanceof Error ? error.message : 'Unable to save default category'
+  } finally {
+    savingDirCategory.value[dirId] = false
   }
 }
 
@@ -197,13 +206,17 @@ async function addDirectory() {
     const res = await fetch('/api/directories', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: newPath.value, label: newLabel.value, tagIds: newTags.value.map((tag) => tag.id) })
+      body: JSON.stringify({
+        path: newPath.value,
+        label: newLabel.value,
+        defaultCategoryId: newDefaultCategoryId.value || null,
+      })
     })
 
     if (res.ok) {
       newPath.value = ''
       newLabel.value = ''
-      newTags.value = []
+      newDefaultCategoryId.value = ''
       await fetchDirectories()
     } else throw new Error('Unable to add monitored folder')
   } catch (error) {
@@ -234,7 +247,7 @@ async function triggerScanAll() {
     if (!res.ok) throw new Error(`Scan failed (${res.status})`)
     const data = await res.json()
     console.log(`Scan completed: ${data.totalIndexed} indexed, ${data.totalSkipped} skipped, ${data.totalPruned} stale entries removed.`)
-    await fetchDirectories()
+    await Promise.all([fetchDirectories(), fetchCategories(true)])
   } catch (err) {
     console.error('Scan failed', err)
     storageError.value = err instanceof Error ? err.message : 'Scan failed'
@@ -251,7 +264,7 @@ async function triggerSingleScan(id: string) {
   try {
     const res = await fetch(`/api/scan/${id}`, { method: 'POST' })
     if (!res.ok) throw new Error(`Scan failed (${res.status})`)
-    await fetchDirectories()
+    await Promise.all([fetchDirectories(), fetchCategories(true)])
   } catch (err) {
     console.error('Directory scan failed', err)
     storageError.value = err instanceof Error ? err.message : 'Directory scan failed'
@@ -269,6 +282,7 @@ let storageTimer: ReturnType<typeof setInterval>
 onMounted(() => {
   fetchDirectories()
   fetchStorageSettings()
+  void fetchCategories()
   storageTimer = setInterval(() => {
     if (activeCategory.value === 'storage' && !savingSchedule.value) void fetchStorageSettings(false)
   }, 15000)
@@ -420,7 +434,8 @@ onBeforeUnmount(() => clearInterval(storageTimer))
 
               <hr class="border-gemini-border" />
 
-              <p v-if="storageError" role="alert" class="text-sm text-gemini-text">{{ storageError }}</p>
+              <p v-if="storageError" role="alert" class="text-sm text-red-500">{{ storageError }}</p>
+              <p v-if="storageNotice" class="text-sm text-gemini-blue">{{ storageNotice }}</p>
               <div class="bg-gemini-surface p-4 rounded-xl space-y-1 text-sm">
                 <p>Host storage path (informational): <span class="font-mono">{{ storagePaths.hostPath || 'Not configured' }}</span></p>
                 <p>Container storage path: <span class="font-mono">{{ storagePaths.containerPath || 'Not configured' }}</span></p>
@@ -453,16 +468,20 @@ onBeforeUnmount(() => clearInterval(storageTimer))
 
                 <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
                   <input v-model="newPath" type="text" placeholder="/mnt/storage/media or /home/user/Pictures"
-                    class="sm:col-span-7 bg-gemini-card border border-gemini-border rounded-xl px-3.5 py-2 text-sm text-gemini-text focus:outline-none focus:border-gemini-blue"
+                    class="sm:col-span-5 bg-gemini-card border border-gemini-border rounded-xl px-3.5 py-2 text-sm text-gemini-text focus:outline-none focus:border-gemini-blue"
                     required />
                   <input v-model="newLabel" type="text" placeholder="Label (optional)"
                     class="sm:col-span-3 bg-gemini-card border border-gemini-border rounded-xl px-3.5 py-2 text-sm text-gemini-text focus:outline-none focus:border-gemini-blue" />
+                  <select v-model="newDefaultCategoryId" aria-label="Default category"
+                    class="sm:col-span-2 bg-gemini-card border border-gemini-border rounded-xl px-3 py-2 text-sm text-gemini-text focus:outline-none focus:border-gemini-blue">
+                    <option value="">No default</option>
+                    <option v-for="cat in allCategories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
+                  </select>
                   <button type="submit" :disabled="isLoading"
                     class="sm:col-span-2 bg-gemini-blue text-white rounded-xl px-4 py-2 text-sm font-medium hover:opacity-90 transition-opacity flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50">
                     Add Path
                   </button>
                 </div>
-                <FolderTagEditor v-model="newTags" />
               </form>
 
               <!-- Add inside Storage category panel in SettingsView.vue -->
@@ -541,16 +560,25 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                     </div>
                   </div>
 
-                  <div class="space-y-2 border-t border-gemini-border pt-3">
-                    <p class="text-sm text-gemini-subtext">Folder tags: {{ dir.tags.map((tag) => tag.name).join(', ') || 'None' }}</p>
-                    <template v-if="editingDirectory === dir.id">
-                      <FolderTagEditor v-model="editedTags" />
-                      <div class="flex gap-2">
-                        <BaseButton variant="primary" @click="saveFolderTags(dir.id)">Save tags</BaseButton>
-                        <BaseButton @click="editingDirectory = null">Cancel</BaseButton>
-                      </div>
-                    </template>
-                    <BaseButton v-else @click="editTags(dir)">Edit folder tags</BaseButton>
+                  <div class="flex flex-wrap items-center justify-between gap-3 border-t border-gemini-border pt-3">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <label :for="`dir-cat-${dir.id}`" class="text-sm text-gemini-subtext">Default category:</label>
+                      <select :id="`dir-cat-${dir.id}`" :value="dir.defaultCategoryId ?? ''"
+                        :disabled="savingDirCategory[dir.id]"
+                        class="rounded-xl border border-gemini-border bg-gemini-surface px-3 py-1.5 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
+                        @change="updateDirectoryCategory(dir.id, ($event.target as HTMLSelectElement).value, false)">
+                        <option value="">None (use file-type rules)</option>
+                        <option v-for="cat in allCategories" :key="cat.id" :value="cat.id">{{ cat.name }}</option>
+                      </select>
+                      <span v-if="dir.uncategorizedCount" class="font-mono text-xs text-gemini-subtext">
+                        {{ dir.uncategorizedCount.toLocaleString() }} uncategorized
+                      </span>
+                    </div>
+                    <BaseButton v-if="dir.defaultCategoryId && dir.uncategorizedCount"
+                      :disabled="savingDirCategory[dir.id]"
+                      @click="updateDirectoryCategory(dir.id, dir.defaultCategoryId, true)">
+                      Apply to uncategorized
+                    </BaseButton>
                   </div>
 
                   <!-- Bottom Row: Category Badges Breakdown -->
