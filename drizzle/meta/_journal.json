@@ -162,6 +162,13 @@
       "when": 1796011303620,
       "tag": "0022_productive_sentry",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1796058889580,
+      "tag": "0023_brave_killmonger",
+      "breakpoints": true
     }
   ]
 }

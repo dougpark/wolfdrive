@@ -3,7 +3,7 @@ import { Howl } from 'howler'
 import type { MediaFile } from '@/types/media'
 
 /** Drives album playback: builds a Howler instance per track and auto-advances the playlist. */
-export function useMusicPlayer() {
+export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => void } = {}) {
     const playlist = ref<MediaFile[]>([])
     const currentIndex = ref(-1)
     const isPlaying = ref(false)
@@ -14,9 +14,19 @@ export function useMusicPlayer() {
 
     const howl = shallowRef<Howl | null>(null)
     let rafId: number | null = null
+    let scrobbledForCurrentPlay = false
 
     const currentTrack = () =>
         currentIndex.value >= 0 ? playlist.value[currentIndex.value] ?? null : null
+
+    function maybeScrobble(track: MediaFile | null, currentPos: number, totalDur: number) {
+        if (scrobbledForCurrentPlay || !track || !options.onScrobble) return
+        const threshold = totalDur > 0 ? Math.min(totalDur * 0.5, 30) : 30
+        if (currentPos >= threshold) {
+            scrobbledForCurrentPlay = true
+            options.onScrobble(track)
+        }
+    }
 
     function stopProgressLoop() {
         if (rafId !== null) {
@@ -29,7 +39,11 @@ export function useMusicPlayer() {
         stopProgressLoop()
         const tick = () => {
             const active = howl.value
-            if (active) position.value = active.seek() as number
+            if (active) {
+                const pos = active.seek() as number
+                position.value = pos
+                maybeScrobble(currentTrack(), pos, duration.value)
+            }
             rafId = requestAnimationFrame(tick)
         }
         rafId = requestAnimationFrame(tick)
@@ -44,6 +58,7 @@ export function useMusicPlayer() {
     function playIndex(index: number, attemptsRemaining = playlist.value.length) {
         if (index < 0 || index >= playlist.value.length) return
         teardownHowl()
+        scrobbledForCurrentPlay = false
         currentIndex.value = index
         position.value = 0
         duration.value = 0
@@ -76,6 +91,10 @@ export function useMusicPlayer() {
             onplay: () => { isPlaying.value = true; startProgressLoop() },
             onpause: () => { isPlaying.value = false; stopProgressLoop() },
             onend: () => {
+                if (!scrobbledForCurrentPlay && track && options.onScrobble) {
+                    scrobbledForCurrentPlay = true
+                    options.onScrobble(track)
+                }
                 isPlaying.value = false
                 stopProgressLoop()
                 if (currentIndex.value < playlist.value.length - 1) playIndex(currentIndex.value + 1)

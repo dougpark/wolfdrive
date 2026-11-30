@@ -81,6 +81,8 @@ export interface MediaFile {
     audioDiscNumber?: number | null
     audioYear?: number | null
     audioDurationSec?: number | null
+    playCount?: number
+    lastPlayedAt?: string | null
     sizeBytes: number
     mtimeMs: number
 }

@@ -440,6 +440,19 @@ test('audio album playlists group multi-artist albums and artist playlists gathe
     const byArtistSearch = await (await request(`/api/files?directoryId=${folder.id}&search=${encodeURIComponent('artist:"Artist A"')}`)).json() as { filename: string }[]
     expect(byArtistSearch.map((f) => f.filename).sort()).toEqual(['01 - Intro.mp3', '01 - Solo.mp3'])
 
+    // Web scrobble & listening history
+    const scrobbleRes = await request(`/api/audio/${byName.get('01 - Intro.mp3')!.id}/scrobble`, 'POST', { source: 'web' })
+    expect(scrobbleRes.status).toBe(200)
+    const scrobbleBody = await scrobbleRes.json() as { playCount: number; lastPlayedAt: string }
+    expect(scrobbleBody.playCount).toBe(1)
+    expect(scrobbleBody.lastPlayedAt).toBeTruthy()
+
+    const historyRes = await request('/api/audio/history?limit=5')
+    expect(historyRes.status).toBe(200)
+    const history = await historyRes.json() as { source: string; file: { id: string } }[]
+    expect(history[0]?.file.id).toBe(byName.get('01 - Intro.mp3')!.id)
+    expect(history[0]?.source).toBe('web')
+
     expect((await request(`/api/playlists/${pl.id}`, 'DELETE')).status).toBe(200)
     expect((await request(`/api/playlists/${pl.id}`)).status).toBe(404)
 

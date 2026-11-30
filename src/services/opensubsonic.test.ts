@@ -178,4 +178,41 @@ describe('OpenSubsonic API', () => {
 
         expect((await callJson('deletePlaylist.view', { id: playlistId })).status).toBe('ok')
     })
+
+    test('records scrobbles, updates playCount/played, and drives frequent/recent album lists', async () => {
+        // Now-playing ping (submission=false) must NOT increment playCount
+        expect((await callJson('scrobble.view', { id: 'file_t1', submission: 'false' })).status).toBe('ok')
+        const before = await callJson('getSong.view', { id: 'file_t1' })
+        expect(before.song.playCount).toBe(0)
+
+        // Two completed plays on Soundtrack (t1 + t2) at earlier timestamps, one play on Solo (t3) more recently
+        const tOlder = Date.parse('2026-11-29T10:00:00.000Z')
+        const tMid = Date.parse('2026-11-29T11:00:00.000Z')
+        const tNewest = Date.parse('2026-11-30T09:00:00.000Z')
+        expect((await callJson('scrobble.view', { id: 'file_t1', time: String(tOlder) })).status).toBe('ok')
+        expect((await callJson('scrobble.view', { id: 'file_t2', time: String(tMid) })).status).toBe('ok')
+        expect((await callJson('scrobble.view', { id: 'file_t3', time: String(tNewest) })).status).toBe('ok')
+
+        const songAfter = await callJson('getSong.view', { id: 'file_t1' })
+        expect(songAfter.song.playCount).toBe(1)
+        expect(songAfter.song.played).toBe('2026-11-29T10:00:00.000Z')
+
+        // Frequent: Soundtrack (2 plays) comes before Solo (1 play)
+        const frequent = await callJson('getAlbumList2.view', { type: 'frequent' })
+        expect(frequent.albumList2.album.map((a: any) => a.name)).toEqual(['Soundtrack', 'Solo'])
+        expect(frequent.albumList2.album[0].playCount).toBe(2)
+
+        // Recent: Solo (played 2026-11-30) comes before Soundtrack (played 2026-11-29)
+        const recent = await callJson('getAlbumList2.view', { type: 'recent' })
+        expect(recent.albumList2.album.map((a: any) => a.name)).toEqual(['Solo', 'Soundtrack'])
+        expect(recent.albumList2.album[0].played).toBe('2026-11-30T09:00:00.000Z')
+
+        // Listening history rows persisted with client source
+        const historyRows = sqlite.query('SELECT file_id, source FROM play_history ORDER BY played_at ASC').all()
+        expect(historyRows).toEqual([
+            { file_id: 'file_t1', source: 'Amperfy' },
+            { file_id: 'file_t2', source: 'Amperfy' },
+            { file_id: 'file_t3', source: 'Amperfy' },
+        ])
+    })
 })

@@ -20,6 +20,7 @@ import {
     fileTags,
     mediaDirectories,
     mediaFiles,
+    playHistory,
     playlists,
     playlistTracks,
     projects,
@@ -47,6 +48,7 @@ import {
 import {
     createOpenSubsonicApi,
     getOpenSubsonicConfig,
+    recordAudioPlay,
     saveOpenSubsonicConfig,
 } from './services/opensubsonic'
 
@@ -1979,6 +1981,44 @@ app.get('/api/audio/:id/artist', async (c) => {
     const tracks = sortArtistTracks([...matchedById.values()])
     const tagsByFile = await attachTags(tracks.map((track) => track.id))
     return c.json(tracks.map((track) => ({ ...track, tags: tagsByFile.get(track.id) ?? [] })))
+})
+
+// POST /api/audio/:id/scrobble - Record a completed audio play from the web player
+app.post('/api/audio/:id/scrobble', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const body = await c.req.json<{ source?: unknown }>().catch(() => ({} as { source?: unknown }))
+    const source = typeof body.source === 'string' && body.source.trim() ? body.source.trim() : 'web'
+    const result = recordAudioPlay(db, { userId, fileId: id, source })
+    if (!result) return c.json({ error: 'Audio file not found' }, 404)
+    return c.json(result)
+})
+
+// GET /api/audio/history - Recent listening history ordered newest-first
+app.get('/api/audio/history', async (c) => {
+    const userId = c.get('userId')
+    const limitParam = Number(c.req.query('limit') || 50)
+    const limit = Math.min(Math.max(Number.isFinite(limitParam) ? Math.trunc(limitParam) : 50, 1), 200)
+
+    const rows = await db
+        .select({
+            id: playHistory.id,
+            playedAt: playHistory.playedAt,
+            source: playHistory.source,
+            file: mediaFiles,
+        })
+        .from(playHistory)
+        .innerJoin(mediaFiles, eq(mediaFiles.id, playHistory.fileId))
+        .where(eq(playHistory.userId, userId))
+        .orderBy(desc(playHistory.playedAt))
+        .limit(limit)
+
+    return c.json(rows.map((row) => ({
+        id: row.id,
+        playedAt: row.playedAt,
+        source: row.source,
+        file: row.file,
+    })))
 })
 
 // --- Playlists API ---

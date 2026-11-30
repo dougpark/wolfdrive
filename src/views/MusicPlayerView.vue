@@ -53,6 +53,22 @@ const metadataPanelLoading = ref(false)
 const metadataPanelError = ref('')
 let metadataRequestId = 0
 
+async function scrobbleTrack(track: MediaFile) {
+    try {
+        const res = await fetch(`/api/audio/${encodeURIComponent(track.id)}/scrobble`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ source: 'web' }),
+        })
+        if (!res.ok) return
+        const data = await res.json() as { playCount: number; lastPlayedAt: string }
+        track.playCount = data.playCount
+        track.lastPlayedAt = data.lastPlayedAt
+    } catch (error) {
+        console.error('Failed to record play:', error)
+    }
+}
+
 const {
     playlist,
     currentIndex,
@@ -70,7 +86,7 @@ const {
     previous,
     seek,
     setVolume,
-} = useMusicPlayer()
+} = useMusicPlayer({ onScrobble: scrobbleTrack })
 
 const hasMultipleArtists = computed(() => {
     const distinct = new Set(
@@ -636,6 +652,16 @@ onBeforeUnmount(() => {
                             <dt class="text-xs font-medium text-gemini-subtext">File size</dt>
                             <dd class="mt-1 font-medium text-gemini-text">{{
                                 formatFileSize(metadataPanelTrack.sizeBytes) }}</dd>
+                        </div>
+                        <div class="rounded-xl bg-gemini-surface p-4">
+                            <dt class="text-xs font-medium text-gemini-subtext">Plays</dt>
+                            <dd class="mt-1 font-medium text-gemini-text">{{ metadataPanelTrack.playCount ?? 0 }}</dd>
+                        </div>
+                        <div class="rounded-xl bg-gemini-surface p-4">
+                            <dt class="text-xs font-medium text-gemini-subtext">Last played</dt>
+                            <dd class="mt-1 font-medium text-gemini-text">
+                                {{ metadataPanelTrack.lastPlayedAt ? formatDate(Date.parse(metadataPanelTrack.lastPlayedAt)) : 'Never' }}
+                            </dd>
                         </div>
                         <div class="rounded-xl bg-gemini-surface p-4 sm:col-span-2">
                             <dt class="text-xs font-medium text-gemini-subtext">Path</dt>

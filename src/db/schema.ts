@@ -162,6 +162,8 @@ export const mediaFiles = sqliteTable('media_files', {
     audioDiscNumber: integer('audio_disc_number'),
     audioYear: integer('audio_year'),
     audioDurationSec: real('audio_duration_sec'),
+    playCount: integer('play_count').notNull().default(0),
+    lastPlayedAt: text('last_played_at'),
     sizeBytes: integer('size_bytes').notNull(),
     mtimeMs: integer('mtime_ms').notNull(),
     indexedAt: text('indexed_at').default(sql`CURRENT_TIMESTAMP`),
@@ -182,6 +184,8 @@ export const mediaFiles = sqliteTable('media_files', {
     index('media_files_user_audio_album_idx').on(table.userId, table.audioAlbum),
     index('media_files_user_audio_artist_idx').on(table.userId, table.audioArtist),
     index('media_files_user_audio_album_artist_idx').on(table.userId, table.audioAlbumArtist),
+    index('media_files_user_play_count_idx').on(table.userId, table.playCount),
+    index('media_files_user_last_played_idx').on(table.userId, table.lastPlayedAt),
 ])
 
 // 3b. User-defined tags (free-form, unbounded — unlike the fixed customCategories set)
@@ -244,6 +248,18 @@ export const playlistTracks = sqliteTable('playlist_tracks', {
 }, (table) => [
     uniqueIndex('playlist_tracks_playlist_file_idx').on(table.playlistId, table.fileId),
     index('playlist_tracks_playlist_position_idx').on(table.playlistId, table.position),
+])
+
+// 3e. Listening history log (recorded from web player and OpenSubsonic scrobble pings)
+export const playHistory = sqliteTable('play_history', {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    fileId: text('file_id').notNull().references(() => mediaFiles.id, { onDelete: 'cascade' }),
+    playedAt: text('played_at').notNull(),
+    source: text('source').notNull().default('web'),
+}, (table) => [
+    index('play_history_user_played_idx').on(table.userId, table.playedAt),
+    index('play_history_file_idx').on(table.fileId),
 ])
 
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.

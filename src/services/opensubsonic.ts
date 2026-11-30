@@ -8,6 +8,7 @@ import {
     fileTags,
     mediaDirectories,
     mediaFiles,
+    playHistory,
     playlists,
     playlistTracks,
     tags,
@@ -65,6 +66,8 @@ interface ResolvedTrack {
     durationSec: number
     rating: number
     starredAt: string | null
+    playCount: number
+    lastPlayedAt: string | null
     folderIndex: number
 }
 
@@ -79,6 +82,8 @@ interface VirtualAlbum {
     tracks: ResolvedTrack[]
     durationSec: number
     averageRating: number
+    playCount: number
+    lastPlayedAt: string | null
 }
 
 interface VirtualArtist {
@@ -391,6 +396,51 @@ function indexBucketForName(name: string): string {
     return /^[A-Z]$/.test(first) ? first : '#'
 }
 
+export function recordAudioPlay(
+    db: DbClient,
+    params: { userId: string; fileId: string; playedAt?: string; source?: string },
+): { playCount: number; lastPlayedAt: string } | null {
+    const [existing] = db
+        .select({ id: mediaFiles.id, playCount: mediaFiles.playCount, lastPlayedAt: mediaFiles.lastPlayedAt })
+        .from(mediaFiles)
+        .where(and(
+            eq(mediaFiles.id, params.fileId),
+            eq(mediaFiles.userId, params.userId),
+            eq(mediaFiles.mediaCategory, 'audio'),
+        ))
+        .limit(1)
+        .all()
+
+    if (!existing) return null
+
+    const playedAt = params.playedAt || new Date().toISOString()
+    const source = (params.source || 'web').slice(0, 64)
+    const nextPlayCount = (existing.playCount ?? 0) + 1
+    const nextLastPlayedAt = existing.lastPlayedAt && existing.lastPlayedAt > playedAt
+        ? existing.lastPlayedAt
+        : playedAt
+
+    db.transaction((tx) => {
+        tx.insert(playHistory).values({
+            id: `ph_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+            userId: params.userId,
+            fileId: params.fileId,
+            playedAt,
+            source,
+        }).run()
+
+        tx.update(mediaFiles)
+            .set({
+                playCount: nextPlayCount,
+                lastPlayedAt: nextLastPlayedAt,
+            })
+            .where(and(eq(mediaFiles.id, params.fileId), eq(mediaFiles.userId, params.userId)))
+            .run()
+    })
+
+    return { playCount: nextPlayCount, lastPlayedAt: nextLastPlayedAt }
+}
+
 function toSubsonicSong(track: ResolvedTrack) {
     const ext = track.row.extension.toLowerCase()
     return {
@@ -414,6 +464,8 @@ function toSubsonicSong(track: ResolvedTrack) {
         artistId: track.artistId,
         type: 'music',
         mediaType: 'song',
+        playCount: track.playCount,
+        played: track.lastPlayedAt ?? undefined,
         userRating: track.rating > 0 ? track.rating : undefined,
         starred: track.starredAt ?? undefined,
     }
@@ -430,6 +482,8 @@ function toSubsonicAlbum(album: VirtualAlbum) {
         duration: Math.round(album.durationSec),
         created: album.created,
         year: album.year ?? undefined,
+        playCount: album.playCount,
+        played: album.lastPlayedAt ?? undefined,
         userRating: album.averageRating > 0 ? Math.round(album.averageRating) : undefined,
     }
 }
@@ -449,6 +503,8 @@ function toSubsonicAlbumAsDirectory(album: VirtualAlbum) {
         duration: Math.round(album.durationSec),
         created: album.created,
         year: album.year ?? undefined,
+        playCount: album.playCount,
+        played: album.lastPlayedAt ?? undefined,
     }
 }
 
@@ -533,6 +589,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 durationSec: row.audioDurationSec ?? 0,
                 rating: ratingByFile.get(row.id) ?? 0,
                 starredAt: starredByFile.get(row.id) ?? null,
+                playCount: row.playCount ?? 0,
+                lastPlayedAt: row.lastPlayedAt ?? null,
                 folderIndex: folderIndexByDirId.get(row.directoryId) ?? 1,
             }
         })
@@ -569,6 +627,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 : 0
 
             const newestMtime = sorted.reduce((max, t) => Math.max(max, t.row.mtimeMs), 0)
+            const totalPlayCount = sorted.reduce((sum, t) => sum + t.playCount, 0)
+            const latestPlayedAt = sorted.reduce<string | null>((latest, t) => {
+                if (!t.lastPlayedAt) return latest
+                return !latest || t.lastPlayedAt > latest ? t.lastPlayedAt : latest
+            }, null)
 
             albumsById.set(albumId, {
                 id: albumId,
@@ -581,6 +644,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 tracks: sorted,
                 durationSec: sorted.reduce((sum, t) => sum + t.durationSec, 0),
                 averageRating,
+                playCount: totalPlayCount,
+                lastPlayedAt: latestPlayedAt,
             })
         }
 
@@ -920,8 +985,16 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     list.sort((a, b) => naturalCompare(a.name, b.name))
                 } else if (type === 'alphabeticalByArtist') {
                     list.sort((a, b) => naturalCompare(a.artist, b.artist) || naturalCompare(a.name, b.name))
-                } else if (type === 'newest' || type === 'recent') {
+                } else if (type === 'newest') {
                     list.sort((a, b) => b.created.localeCompare(a.created))
+                } else if (type === 'recent') {
+                    list = list
+                        .filter((a) => Boolean(a.lastPlayedAt))
+                        .sort((a, b) => (b.lastPlayedAt ?? '').localeCompare(a.lastPlayedAt ?? ''))
+                } else if (type === 'frequent') {
+                    list = list
+                        .filter((a) => a.playCount > 0)
+                        .sort((a, b) => b.playCount - a.playCount || (b.lastPlayedAt ?? '').localeCompare(a.lastPlayedAt ?? ''))
                 } else if (type === 'highest') {
                     list = list.filter((a) => a.averageRating > 0).sort((a, b) => b.averageRating - a.averageRating)
                 } else if (type === 'starred') {
@@ -1332,8 +1405,25 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 return ok()
             }
 
-            case 'scrobble':
+            case 'scrobble': {
+                const ids = params.getAll('id').map((v) => v.trim()).filter(Boolean)
+                if (ids.length === 0) return fail(10, 'Required parameter "id" is missing.')
+                const submissionParam = params.get('submission')
+                const isSubmission = submissionParam === undefined || submissionParam.toLowerCase() !== 'false'
+                if (isSubmission) {
+                    const times = params.getAll('time')
+                    const clientName = params.get('c')?.trim() || 'opensubsonic'
+                    ids.forEach((fileId, index) => {
+                        const rawTime = times[index]
+                        const parsedMs = rawTime ? Number(rawTime) : NaN
+                        const playedAt = Number.isFinite(parsedMs) && parsedMs > 0
+                            ? new Date(parsedMs).toISOString()
+                            : new Date().toISOString()
+                        recordAudioPlay(db, { userId, fileId, playedAt, source: clientName })
+                    })
+                }
                 return ok()
+            }
 
             case 'getScanStatus': {
                 const [countRow] = await db
