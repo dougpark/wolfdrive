@@ -77,6 +77,7 @@ const hasLoadedOnce = ref(false)
 const searchQuery = ref('')
 const selectedFilter = ref<string>('all')
 const selectedTagIds = ref<Set<string>>(new Set())
+const excludedTagIds = ref<Set<string>>(new Set())
 const tagMatchMode = ref<'all' | 'any'>('all')
 const viewMode = ref<'grid' | 'list'>('list')
 const sortKey = ref<SortKey>('modified')
@@ -149,6 +150,7 @@ const currentBatchFilter = computed<BatchFilterPayload>(() => {
             : null,
         search: searchQuery.value.trim() || null,
         tagIds: scopedTags.length ? scopedTags : undefined,
+        excludeTagIds: excludedTagIds.value.size ? [...excludedTagIds.value] : undefined,
         tagMode: tagMatchMode.value,
     }
 })
@@ -265,6 +267,9 @@ async function fetchFiles() {
             params.append('tags', [...scopedTagIds].join(','))
             params.append('tagMode', tagMatchMode.value)
         }
+        if (excludedTagIds.value.size) {
+            params.append('excludeTags', [...excludedTagIds.value].join(','))
+        }
         params.append('sort', sortKey.value)
         params.append('dir', sortDirection.value)
         params.append('limit', '1000')
@@ -365,6 +370,7 @@ watch(() => props.scopeTagIds, () => {
 watch(selectedFilter, fetchFiles)
 watch(selectedDirectoryId, fetchFiles)
 watch(selectedTagIds, fetchFiles, { deep: true })
+watch(excludedTagIds, fetchFiles, { deep: true })
 watch(tagMatchMode, () => {
     if (selectedTagIds.value.size) fetchFiles()
 })
@@ -495,10 +501,15 @@ watch(listBodyEl, (el) => {
 })
 
 onMounted(() => {
-    // Deep-link support: /files?tags=tag_id from the tag manager's "view files" action.
-    const routeTags = useRoute().query.tags
+    // Deep-link support: /files?tags=tag_id&excludeTags=tag_id2 from the tag manager's "view files" action.
+    const route = useRoute()
+    const routeTags = route.query.tags
     if (typeof routeTags === 'string') {
         selectedTagIds.value = new Set(routeTags.split(',').filter(Boolean))
+    }
+    const routeExcludeTags = route.query.excludeTags
+    if (typeof routeExcludeTags === 'string') {
+        excludedTagIds.value = new Set(routeExcludeTags.split(',').filter(Boolean))
     }
     scrollParentRef.value = findScrollParent(rootEl.value)
     fetchStats()
@@ -557,6 +568,7 @@ onBeforeUnmount(() => {
                             </select>
 
                             <TagFilterDropdown v-model:selected-ids="selectedTagIds"
+                                v-model:excluded-ids="excludedTagIds"
                                 v-model:match-mode="tagMatchMode" />
 
                             <div

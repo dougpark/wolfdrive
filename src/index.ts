@@ -437,6 +437,7 @@ interface FileFilterInput {
     mediaCategory?: string | null
     search?: string | null
     tagIds?: string[]
+    excludeTagIds?: string[]
     tagMode?: 'all' | 'any'
 }
 
@@ -513,6 +514,13 @@ async function buildFileFilterConditions(
                 )
             }
         }
+    }
+
+    const excludedTagIds = (filter.excludeTagIds ?? []).map((v) => v.trim()).filter(Boolean)
+    if (excludedTagIds.length > 0) {
+        conditions.push(
+            sql`NOT EXISTS (SELECT 1 FROM ${fileTags} WHERE ${fileTags.fileId} = ${mediaFiles.id} AND ${fileTags.tagId} IN ${excludedTagIds})`,
+        )
     }
 
     return { conditions }
@@ -907,6 +915,7 @@ app.get('/api/files', async (c) => {
         mediaCategory: c.req.query('category') ?? c.req.query('mediaCategory'),
         search: c.req.query('search'),
         tagIds: (c.req.query('tags') ?? '').split(','),
+        excludeTagIds: (c.req.query('excludeTags') ?? '').split(','),
         tagMode: c.req.query('tagMode') === 'any' ? 'any' : 'all',
     })
 

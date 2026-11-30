@@ -303,3 +303,41 @@ test('review pages large removal lists and leaves disabled folders untouched', a
     expect(sqlite.query('SELECT count(*) AS count FROM media_files WHERE path = ?').get(disabledFile)).toEqual({ count: 1 })
     expect(existsSync(join(bulk, 'file-0.txt'))).toBe(true)
 })
+
+test('excludeTags filters out files with excluded tags while keeping untagged and other-tagged files', async () => {
+    const dir = join(temporary, 'tag-exclude')
+    mkdirSync(dir)
+    writeFileSync(join(dir, 'one-star.txt'), 'a')
+    writeFileSync(join(dir, 'five-star.txt'), 'b')
+    writeFileSync(join(dir, 'both.txt'), 'c')
+    writeFileSync(join(dir, 'untagged.txt'), 'd')
+
+    const folder = await (await request('/api/directories', 'POST', { path: dir })).json() as { id: string }
+    expect((await request(`/api/scan/${folder.id}`, 'POST')).status).toBe(200)
+
+    const files = await (await request(`/api/files?directoryId=${folder.id}`)).json() as { id: string; filename: string }[]
+    const byName = new Map(files.map((f) => [f.filename, f.id]))
+
+    const oneStar = await (await request('/api/tags', 'POST', { name: '1-Star' })).json() as { id: string }
+    const fiveStar = await (await request('/api/tags', 'POST', { name: '5-Star' })).json() as { id: string }
+    const fav = await (await request('/api/tags', 'POST', { name: 'Favorite' })).json() as { id: string }
+
+    expect((await request(`/api/files/${byName.get('one-star.txt')}/tags`, 'PUT', { tagIds: [oneStar.id] })).status).toBe(200)
+    expect((await request(`/api/files/${byName.get('five-star.txt')}/tags`, 'PUT', { tagIds: [fiveStar.id, fav.id] })).status).toBe(200)
+    expect((await request(`/api/files/${byName.get('both.txt')}/tags`, 'PUT', { tagIds: [oneStar.id, fav.id] })).status).toBe(200)
+
+    // Exclude 1-Star: keeps five-star.txt and untagged.txt, drops one-star.txt and both.txt
+    const notOneStar = await (await request(`/api/files?directoryId=${folder.id}&excludeTags=${oneStar.id}`)).json() as { filename: string }[]
+    expect(notOneStar.map((f) => f.filename).sort()).toEqual(['five-star.txt', 'untagged.txt'])
+
+    // Combine include (Favorite) + exclude (1-Star): keeps only five-star.txt
+    const favNotOneStar = await (await request(`/api/files?directoryId=${folder.id}&tags=${fav.id}&excludeTags=${oneStar.id}`)).json() as { filename: string }[]
+    expect(favNotOneStar.map((f) => f.filename)).toEqual(['five-star.txt'])
+
+    // Exclude multiple tags (1-Star, 5-Star): keeps only untagged.txt
+    const neitherStar = await (await request(`/api/files?directoryId=${folder.id}&excludeTags=${oneStar.id},${fiveStar.id}`)).json() as { filename: string }[]
+    expect(neitherStar.map((f) => f.filename)).toEqual(['untagged.txt'])
+
+    expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
+})
+

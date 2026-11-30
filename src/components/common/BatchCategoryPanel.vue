@@ -13,6 +13,7 @@ export interface BatchFilterPayload {
     mediaCategory?: string | null
     search?: string | null
     tagIds?: string[]
+    excludeTagIds?: string[]
     tagMode?: 'all' | 'any'
 }
 
