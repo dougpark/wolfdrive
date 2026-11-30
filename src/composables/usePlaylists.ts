@@ -32,6 +32,7 @@ async function getPlaylist(id: string): Promise<PlaylistDetail | null> {
 async function createPlaylist(payload: {
     name: string
     description?: string
+    isPublic?: boolean
     fileIds?: string[]
 }): Promise<{ playlist?: Playlist; error?: string }> {
     const res = await fetch('/api/playlists', {
@@ -47,7 +48,7 @@ async function createPlaylist(payload: {
 
 async function updatePlaylist(
     id: string,
-    payload: { name?: string; description?: string | null },
+    payload: { name?: string; description?: string | null; isPublic?: boolean },
 ): Promise<{ playlist?: Playlist; error?: string }> {
     const res = await fetch(`/api/playlists/${encodeURIComponent(id)}`, {
         method: 'PATCH',

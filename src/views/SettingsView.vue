@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -71,78 +71,159 @@ async function ignoreRulesSaved(patterns: string[]) {
   await fetchDirectories()
 }
 
-// OpenSubsonic Mobile Music API State
-const subsonicEnabled = ref(false)
-const subsonicUsername = ref('wolfdrive')
-const subsonicPassword = ref('')
-const subsonicEnvManaged = ref(false)
-const showSubsonicPassword = ref(false)
-const savingSubsonic = ref(false)
+// OpenSubsonic Mobile Music API (Multi-User) State
+interface SubsonicAccountItem {
+  id: string
+  userId: string
+  username: string
+  password: string
+  enabled: boolean
+  isAdmin: boolean
+  isOwner: boolean
+  envManaged?: boolean
+}
+
+const subsonicAccountsList = ref<SubsonicAccountItem[]>([])
+const newSubsonicUsername = ref('')
+const newSubsonicPassword = ref('')
+const newSubsonicIsAdmin = ref(false)
+const newSubsonicLinkOwner = ref(false)
+const showNewSubsonicPassword = ref(false)
+const creatingSubsonicAccount = ref(false)
+const editingSubsonicId = ref<string | null>(null)
+const editSubsonicUsername = ref('')
+const editSubsonicPassword = ref('')
+const editSubsonicEnabled = ref(true)
+const editSubsonicIsAdmin = ref(false)
+const showEditSubsonicPassword = ref(false)
+const deletingSubsonicId = ref<string | null>(null)
 const subsonicError = ref('')
 const subsonicNotice = ref('')
 const serverOrigin = typeof window !== 'undefined' ? window.location.origin : ''
 
-async function fetchSubsonicSettings() {
+function randomPassword(length = 18) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  const bytes = new Uint8Array(length)
+  crypto.getRandomValues(bytes)
+  return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')
+}
+
+async function fetchSubsonicAccounts() {
   try {
-    const res = await fetch('/api/settings/opensubsonic')
+    const res = await fetch('/api/settings/opensubsonic/accounts')
     if (!res.ok) return
-    const data = await res.json() as {
-      enabled: boolean
-      username: string
-      password: string
-      envManaged: boolean
-    }
-    subsonicEnabled.value = data.enabled
-    subsonicUsername.value = data.username || 'wolfdrive'
-    subsonicPassword.value = data.password || ''
-    subsonicEnvManaged.value = Boolean(data.envManaged)
+    subsonicAccountsList.value = await res.json() as SubsonicAccountItem[]
+    // Default "Link to main WolfDrive account" on when no owner account exists yet.
+    const hasOwnerAccount = subsonicAccountsList.value.some((a) => a.isOwner)
+    newSubsonicLinkOwner.value = !hasOwnerAccount
+    newSubsonicIsAdmin.value = !hasOwnerAccount
   } catch (err) {
-    console.error('Failed to load OpenSubsonic settings:', err)
+    console.error('Failed to load OpenSubsonic accounts:', err)
   }
 }
 
-function generateSubsonicPassword() {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-  const bytes = new Uint8Array(20)
-  crypto.getRandomValues(bytes)
-  subsonicPassword.value = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('')
-  showSubsonicPassword.value = true
-}
-
-async function saveSubsonicSettings() {
-  savingSubsonic.value = true
+async function handleCreateSubsonicAccount() {
+  const username = newSubsonicUsername.value.trim()
+  if (!username || !newSubsonicPassword.value || creatingSubsonicAccount.value) return
+  creatingSubsonicAccount.value = true
   subsonicError.value = ''
   subsonicNotice.value = ''
   try {
-    const res = await fetch('/api/settings/opensubsonic', {
-      method: 'PUT',
+    const res = await fetch('/api/settings/opensubsonic/accounts', {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        enabled: subsonicEnabled.value,
-        username: subsonicUsername.value.trim() || 'wolfdrive',
-        password: subsonicPassword.value,
+        username,
+        password: newSubsonicPassword.value,
+        enabled: true,
+        isAdmin: newSubsonicIsAdmin.value,
+        linkToDefaultUser: newSubsonicLinkOwner.value,
       }),
     })
-    const data = await res.json().catch(() => ({})) as { error?: string; enabled?: boolean; username?: string; password?: string }
+    const data = await res.json().catch(() => ({})) as { error?: string }
     if (!res.ok) {
-      subsonicError.value = data.error || 'Failed to save OpenSubsonic settings.'
+      subsonicError.value = data.error || 'Failed to create music account.'
       return
     }
-    subsonicEnabled.value = Boolean(data.enabled)
-    subsonicUsername.value = data.username || 'wolfdrive'
-    subsonicPassword.value = data.password || ''
-    subsonicNotice.value = subsonicEnabled.value
-      ? 'OpenSubsonic API enabled. You can now connect Amperfy or another iOS Subsonic client.'
-      : 'OpenSubsonic API disabled.'
+    newSubsonicUsername.value = ''
+    newSubsonicPassword.value = ''
+    showNewSubsonicPassword.value = false
+    subsonicNotice.value = `Created OpenSubsonic account "${username}".`
+    await fetchSubsonicAccounts()
   } finally {
-    savingSubsonic.value = false
+    creatingSubsonicAccount.value = false
   }
+}
+
+function startEditSubsonicAccount(account: SubsonicAccountItem) {
+  editingSubsonicId.value = account.id
+  editSubsonicUsername.value = account.username
+  editSubsonicPassword.value = account.password
+  editSubsonicEnabled.value = account.enabled
+  editSubsonicIsAdmin.value = account.isAdmin
+  showEditSubsonicPassword.value = false
+  deletingSubsonicId.value = null
+}
+
+async function saveEditSubsonicAccount() {
+  if (!editingSubsonicId.value) return
+  subsonicError.value = ''
+  subsonicNotice.value = ''
+  const res = await fetch(`/api/settings/opensubsonic/accounts/${encodeURIComponent(editingSubsonicId.value)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: editSubsonicUsername.value.trim(),
+      password: editSubsonicPassword.value,
+      enabled: editSubsonicEnabled.value,
+      isAdmin: editSubsonicIsAdmin.value,
+    }),
+  })
+  const data = await res.json().catch(() => ({})) as { error?: string }
+  if (!res.ok) {
+    subsonicError.value = data.error || 'Failed to update music account.'
+    return
+  }
+  editingSubsonicId.value = null
+  subsonicNotice.value = 'Updated music account.'
+  await fetchSubsonicAccounts()
+}
+
+async function toggleSubsonicAccountEnabled(account: SubsonicAccountItem) {
+  subsonicError.value = ''
+  const res = await fetch(`/api/settings/opensubsonic/accounts/${encodeURIComponent(account.id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: !account.enabled }),
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({})) as { error?: string }
+    subsonicError.value = data.error || 'Failed to update account status.'
+    return
+  }
+  await fetchSubsonicAccounts()
+}
+
+async function confirmDeleteSubsonicAccount(id: string) {
+  subsonicError.value = ''
+  subsonicNotice.value = ''
+  const res = await fetch(`/api/settings/opensubsonic/accounts/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({})) as { error?: string }
+    subsonicError.value = data.error || 'Failed to delete music account.'
+    return
+  }
+  deletingSubsonicId.value = null
+  subsonicNotice.value = 'Deleted music account.'
+  await fetchSubsonicAccounts()
 }
 
 onMounted(() => {
   initTheme()
   fetchIgnorePatterns()
-  fetchSubsonicSettings()
+  fetchSubsonicAccounts()
 })
 
 interface MediaDirectory {
@@ -672,30 +753,18 @@ onBeforeUnmount(() => clearInterval(storageTimer))
             <div v-else-if="activeCategory === 'account'" class="space-y-6">
               <div>
                 <h2 class="text-xl font-semibold text-gemini-text">Account & Security</h2>
-                <p class="text-sm text-gemini-subtext">Manage mobile music API credentials and access permissions.</p>
+                <p class="text-sm text-gemini-subtext">Manage mobile music API accounts for yourself and your family.</p>
               </div>
 
               <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-5">
-                <div class="flex flex-wrap items-start justify-between gap-4">
-                  <div class="space-y-1">
-                    <h3 class="text-base font-semibold tracking-tight text-gemini-text">
-                      OpenSubsonic Music API (iOS / CarPlay)
-                    </h3>
-                    <p class="text-sm text-gemini-subtext">
-                      Connect native iOS music apps like <strong>Amperfy</strong>, <strong>play:Sub</strong>, or <strong>SubStreamer</strong> over Tailscale using the Subsonic / OpenSubsonic protocol.
-                    </p>
-                  </div>
-                  <label class="inline-flex cursor-pointer items-center gap-2 text-sm font-medium text-gemini-text">
-                    <input v-model="subsonicEnabled" type="checkbox" :disabled="subsonicEnvManaged"
-                      class="h-4 w-4 accent-gemini-blue" />
-                    <span>Enabled</span>
-                  </label>
+                <div class="space-y-1">
+                  <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                    OpenSubsonic Music API (iOS / CarPlay)
+                  </h3>
+                  <p class="text-sm text-gemini-subtext">
+                    Create separate accounts for family members to use with <strong>Amperfy</strong>, <strong>play:Sub</strong>, or <strong>SubStreamer</strong> over Tailscale. Everyone shares the same music library while keeping their own playlists, star ratings, and listening history. Playlists marked <strong>Public</strong> are visible (read-only) to all accounts.
+                  </p>
                 </div>
-
-                <p v-if="subsonicEnvManaged"
-                  class="rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-xs text-gemini-blue">
-                  Credentials are currently managed by <code>OPENSUBSONIC_USER</code> and <code>OPENSUBSONIC_PASSWORD</code> environment variables.
-                </p>
 
                 <p v-if="subsonicError" role="alert"
                   class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
@@ -707,46 +776,173 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                 </p>
 
                 <div class="rounded-xl border border-gemini-border bg-gemini-card px-4 py-3 text-xs space-y-1">
-                  <div class="font-medium text-gemini-subtext">Server URL for your iOS app</div>
+                  <div class="font-medium text-gemini-subtext">Server URL for iOS apps</div>
                   <div class="font-mono text-sm text-gemini-text break-all">{{ serverOrigin }}</div>
                   <div class="text-gemini-subtext">
                     Enter your Tailscale URL (without <code>/rest</code> — the app appends <code>/rest/...</code> automatically).
                   </div>
                 </div>
 
-                <form class="space-y-4" @submit.prevent="saveSubsonicSettings">
+                <!-- Existing Accounts -->
+                <div class="space-y-2">
+                  <div class="text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
+                    Music API Users ({{ subsonicAccountsList.length }})
+                  </div>
+
+                  <div v-if="subsonicAccountsList.length === 0"
+                    class="rounded-xl border border-dashed border-gemini-border bg-gemini-card p-4 text-center text-sm text-gemini-subtext">
+                    No OpenSubsonic accounts yet. Add your primary account below to enable mobile playback.
+                  </div>
+
+                  <div v-else class="divide-y divide-gemini-border overflow-hidden rounded-xl border border-gemini-border bg-gemini-card">
+                    <div v-for="acc in subsonicAccountsList" :key="acc.id" class="p-4">
+                      <template v-if="editingSubsonicId === acc.id">
+                        <div class="space-y-3">
+                          <div class="grid gap-3 sm:grid-cols-2">
+                            <BaseInput v-model="editSubsonicUsername" placeholder="Username" aria-label="Edit username" />
+                            <div class="flex items-center gap-2">
+                              <BaseInput v-model="editSubsonicPassword"
+                                :type="showEditSubsonicPassword ? 'text' : 'password'"
+                                placeholder="Password" aria-label="Edit password" class="flex-1" />
+                              <BaseButton variant="secondary"
+                                :aria-label="showEditSubsonicPassword ? 'Hide password' : 'Show password'"
+                                @click="showEditSubsonicPassword = !showEditSubsonicPassword">
+                                <EyeOff v-if="showEditSubsonicPassword" class="h-4 w-4" />
+                                <Eye v-else class="h-4 w-4" />
+                              </BaseButton>
+                              <BaseButton variant="secondary" title="Generate random password"
+                                @click="editSubsonicPassword = randomPassword(); showEditSubsonicPassword = true">
+                                <KeyRound class="h-4 w-4" />
+                              </BaseButton>
+                            </div>
+                          </div>
+                          <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div class="flex flex-wrap items-center gap-4 text-xs text-gemini-text">
+                              <label class="inline-flex cursor-pointer items-center gap-2">
+                                <input v-model="editSubsonicEnabled" type="checkbox" class="h-4 w-4 accent-gemini-blue" />
+                                <span>Enabled</span>
+                              </label>
+                              <label class="inline-flex cursor-pointer items-center gap-2">
+                                <input v-model="editSubsonicIsAdmin" type="checkbox" class="h-4 w-4 accent-gemini-blue" />
+                                <span>Admin (can trigger scans)</span>
+                              </label>
+                            </div>
+                            <div class="flex items-center gap-2">
+                              <BaseButton variant="primary" @click="saveEditSubsonicAccount">
+                                <Check class="h-4 w-4" />
+                                <span>Save</span>
+                              </BaseButton>
+                              <BaseButton variant="secondary" @click="editingSubsonicId = null">
+                                <X class="h-4 w-4" />
+                              </BaseButton>
+                            </div>
+                          </div>
+                        </div>
+                      </template>
+
+                      <template v-else>
+                        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <div class="min-w-0 space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                              <span class="font-medium text-gemini-text">{{ acc.username }}</span>
+                              <span v-if="acc.isOwner"
+                                class="rounded-full bg-gemini-blue/10 px-2 py-0.5 text-[11px] font-medium text-gemini-blue">
+                                Web Library Owner
+                              </span>
+                              <span v-if="acc.isAdmin"
+                                class="inline-flex items-center gap-1 rounded-full bg-gemini-surface px-2 py-0.5 text-[11px] font-medium text-gemini-text">
+                                <Shield class="h-3 w-3 text-gemini-blue" />
+                                Admin
+                              </span>
+                              <span v-if="!acc.enabled"
+                                class="rounded-full bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-500">
+                                Disabled
+                              </span>
+                              <span v-if="acc.envManaged"
+                                class="rounded-full bg-gemini-surface px-2 py-0.5 text-[11px] font-medium text-gemini-subtext">
+                                Env Var
+                              </span>
+                            </div>
+                            <p class="text-xs text-gemini-subtext">
+                              {{ acc.isOwner
+                                ? 'Synced with your WolfDrive web playlists, star ratings, and history.'
+                                : 'Separate personal playlists, star ratings, and listening history.' }}
+                            </p>
+                          </div>
+
+                          <div v-if="!acc.envManaged" class="flex flex-wrap items-center gap-2 shrink-0">
+                            <BaseButton variant="secondary" @click="toggleSubsonicAccountEnabled(acc)">
+                              {{ acc.enabled ? 'Disable' : 'Enable' }}
+                            </BaseButton>
+                            <BaseButton variant="secondary" aria-label="Edit account" title="Edit account"
+                              @click="startEditSubsonicAccount(acc)">
+                              <Pencil class="h-4 w-4" />
+                            </BaseButton>
+                            <template v-if="deletingSubsonicId === acc.id">
+                              <BaseButton variant="primary" @click="confirmDeleteSubsonicAccount(acc.id)">
+                                Confirm
+                              </BaseButton>
+                              <BaseButton variant="secondary" @click="deletingSubsonicId = null">
+                                Cancel
+                              </BaseButton>
+                            </template>
+                            <BaseButton v-else variant="secondary" aria-label="Delete account" title="Delete account"
+                              @click="deletingSubsonicId = acc.id">
+                              <Trash2 class="h-4 w-4 text-red-500" />
+                            </BaseButton>
+                          </div>
+                        </div>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Add New User Form -->
+                <form class="space-y-4 border-t border-gemini-border pt-5" @submit.prevent="handleCreateSubsonicAccount">
+                  <div class="text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
+                    Add Music API User
+                  </div>
                   <div class="grid gap-4 sm:grid-cols-2">
                     <label class="block space-y-1.5 text-sm font-medium text-gemini-text">
                       <span>Username</span>
-                      <BaseInput v-model="subsonicUsername" :disabled="subsonicEnvManaged" placeholder="wolfdrive" />
+                      <BaseInput v-model="newSubsonicUsername" placeholder="e.g. doug, sarah, alex" />
                     </label>
                     <label class="block space-y-1.5 text-sm font-medium text-gemini-text">
                       <span>Password</span>
                       <div class="flex items-center gap-2">
-                        <BaseInput v-model="subsonicPassword"
-                          :type="showSubsonicPassword ? 'text' : 'password'"
-                          :disabled="subsonicEnvManaged"
-                          placeholder="Set a password for mobile apps"
+                        <BaseInput v-model="newSubsonicPassword"
+                          :type="showNewSubsonicPassword ? 'text' : 'password'"
+                          placeholder="Set a password"
                           class="flex-1" />
-                        <BaseButton variant="secondary" :disabled="subsonicEnvManaged"
-                          :aria-label="showSubsonicPassword ? 'Hide password' : 'Show password'"
-                          @click="showSubsonicPassword = !showSubsonicPassword">
-                          <EyeOff v-if="showSubsonicPassword" class="h-4 w-4" />
+                        <BaseButton variant="secondary"
+                          :aria-label="showNewSubsonicPassword ? 'Hide password' : 'Show password'"
+                          @click="showNewSubsonicPassword = !showNewSubsonicPassword">
+                          <EyeOff v-if="showNewSubsonicPassword" class="h-4 w-4" />
                           <Eye v-else class="h-4 w-4" />
                         </BaseButton>
-                        <BaseButton variant="secondary" :disabled="subsonicEnvManaged"
-                          title="Generate random password"
-                          @click="generateSubsonicPassword">
+                        <BaseButton variant="secondary" title="Generate random password"
+                          @click="newSubsonicPassword = randomPassword(); showNewSubsonicPassword = true">
                           <KeyRound class="h-4 w-4" />
                         </BaseButton>
                       </div>
                     </label>
                   </div>
 
-                  <div class="flex justify-end">
-                    <BaseButton type="submit" variant="primary" :disabled="savingSubsonic || subsonicEnvManaged">
-                      <Save class="h-4 w-4" />
-                      <span>Save Music API Settings</span>
+                  <div class="flex flex-wrap items-center justify-between gap-4">
+                    <div class="flex flex-wrap items-center gap-5 text-xs text-gemini-text">
+                      <label class="inline-flex cursor-pointer items-center gap-2">
+                        <input v-model="newSubsonicLinkOwner" type="checkbox" class="h-4 w-4 accent-gemini-blue" />
+                        <span>Link to main WolfDrive web playlists &amp; ratings</span>
+                      </label>
+                      <label class="inline-flex cursor-pointer items-center gap-2">
+                        <input v-model="newSubsonicIsAdmin" type="checkbox" class="h-4 w-4 accent-gemini-blue" />
+                        <span>Admin (can trigger scans)</span>
+                      </label>
+                    </div>
+                    <BaseButton type="submit" variant="primary"
+                      :disabled="creatingSubsonicAccount || !newSubsonicUsername.trim() || !newSubsonicPassword">
+                      <UserPlus class="h-4 w-4" />
+                      <span>Add User</span>
                     </BaseButton>
                   </div>
                 </form>

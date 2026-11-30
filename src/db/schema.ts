@@ -233,6 +233,7 @@ export const playlists = sqliteTable('playlists', {
     userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
     name: text('name').notNull(),
     description: text('description'),
+    isPublic: integer('is_public', { mode: 'boolean' }).notNull().default(false),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
     updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
@@ -260,6 +261,21 @@ export const playHistory = sqliteTable('play_history', {
 }, (table) => [
     index('play_history_user_played_idx').on(table.userId, table.playedAt),
     index('play_history_file_idx').on(table.fileId),
+])
+
+// 3f. Multi-user OpenSubsonic accounts (each maps to a userId for isolated playlists, ratings, and history)
+export const subsonicAccounts = sqliteTable('subsonic_accounts', {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    username: text('username').notNull(),
+    password: text('password').notNull(),
+    enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+    isAdmin: integer('is_admin', { mode: 'boolean' }).notNull().default(false),
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('subsonic_accounts_username_idx').on(table.username),
+    index('subsonic_accounts_user_id_idx').on(table.userId),
 ])
 
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.

@@ -6,7 +6,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as schema from '../db/schema'
-import { createOpenSubsonicApi, saveOpenSubsonicConfig } from './opensubsonic'
+import {
+    createOpenSubsonicApi,
+    createSubsonicAccount,
+    deleteSubsonicAccount,
+    saveOpenSubsonicConfig,
+} from './opensubsonic'
 
 let tempDir: string
 let sqlite: Database
@@ -16,10 +21,10 @@ let api: ReturnType<typeof createOpenSubsonicApi>
 const USER = 'doug'
 const PASS = 'secret-pass-42'
 
-function authParams(extra: Record<string, string | string[]> = {}) {
+function authParamsFor(username: string, password: string, extra: Record<string, string | string[]> = {}) {
     const salt = 'somesalt'
-    const token = new Bun.CryptoHasher('md5').update(PASS + salt).digest('hex')
-    const params = new URLSearchParams({ u: USER, t: token, s: salt, v: '1.16.1', c: 'Amperfy', f: 'json' })
+    const token = new Bun.CryptoHasher('md5').update(password + salt).digest('hex')
+    const params = new URLSearchParams({ u: username, t: token, s: salt, v: '1.16.1', c: 'Amperfy', f: 'json' })
     for (const [key, val] of Object.entries(extra)) {
         if (Array.isArray(val)) {
             params.delete(key)
@@ -31,11 +36,19 @@ function authParams(extra: Record<string, string | string[]> = {}) {
     return params.toString()
 }
 
-async function callJson(action: string, extra: Record<string, string | string[]> = {}) {
-    const res = await api.app.request(`http://localhost/${action}?${authParams(extra)}`)
+function authParams(extra: Record<string, string | string[]> = {}) {
+    return authParamsFor(USER, PASS, extra)
+}
+
+async function callJsonAs(username: string, password: string, action: string, extra: Record<string, string | string[]> = {}) {
+    const res = await api.app.request(`http://localhost/${action}?${authParamsFor(username, password, extra)}`)
     expect(res.status).toBe(200)
     const body = await res.json() as { 'subsonic-response': Record<string, any> }
     return body['subsonic-response']
+}
+
+async function callJson(action: string, extra: Record<string, string | string[]> = {}) {
+    return callJsonAs(USER, PASS, action, extra)
 }
 
 beforeAll(async () => {
@@ -214,5 +227,79 @@ describe('OpenSubsonic API', () => {
             { file_id: 'file_t2', source: 'Amperfy' },
             { file_id: 'file_t3', source: 'Amperfy' },
         ])
+    })
+
+    test('isolates family accounts for playlists, ratings, stars, play counts, and supports public playlists', async () => {
+        const sarahCreated = await createSubsonicAccount(testDb as any, {
+            username: 'sarah',
+            password: 'sarah-pass-99',
+            enabled: true,
+            isAdmin: false,
+            linkToDefaultUser: false,
+        })
+        expect(sarahCreated.account).toBeDefined()
+        const sarahAcc = sarahCreated.account!
+
+        // Sarah sees the shared library, but starts with 0 play counts, 0 ratings, 0 starred
+        const sarahSong = await callJsonAs('sarah', 'sarah-pass-99', 'getSong.view', { id: 'file_t3' })
+        expect(sarahSong.song.playCount).toBe(0)
+        expect(sarahSong.song.userRating).toBeUndefined()
+        expect(sarahSong.song.starred).toBeUndefined()
+
+        // Sarah rates & scrobbles file_t2 independently from Doug
+        expect((await callJsonAs('sarah', 'sarah-pass-99', 'setRating.view', { id: 'file_t2', rating: '4' })).status).toBe('ok')
+        expect((await callJsonAs('sarah', 'sarah-pass-99', 'scrobble.view', { id: 'file_t2' })).status).toBe('ok')
+        const sarahT2 = await callJsonAs('sarah', 'sarah-pass-99', 'getSong.view', { id: 'file_t2' })
+        expect(sarahT2.song.userRating).toBe(4)
+        expect(sarahT2.song.playCount).toBe(1)
+
+        // Doug's rating on file_t2 is still unset and his playCount on file_t2 is still 1 (not 2)
+        const dougT2 = await callJson('getSong.view', { id: 'file_t2' })
+        expect(dougT2.song.userRating).toBeUndefined()
+        expect(dougT2.song.playCount).toBe(1)
+
+        // Doug creates one private and one public playlist
+        const dougPrivate = await callJson('createPlaylist.view', { name: 'Doug Private', songId: ['file_t1'] })
+        const dougPublic = await callJson('createPlaylist.view', { name: 'Family Road Trip', public: 'true', songId: ['file_t1', 'file_t2'] })
+        const sarahOwn = await callJsonAs('sarah', 'sarah-pass-99', 'createPlaylist.view', { name: 'Sarah Chill', songId: ['file_t3'] })
+
+        // Sarah sees her own playlist + Doug's public playlist, NOT Doug's private playlist
+        const sarahLists = await callJsonAs('sarah', 'sarah-pass-99', 'getPlaylists.view')
+        expect(sarahLists.playlists.playlist.map((p: any) => p.name).sort()).toEqual(['Family Road Trip', 'Sarah Chill'])
+        const sharedSummary = sarahLists.playlists.playlist.find((p: any) => p.name === 'Family Road Trip')
+        expect(sharedSummary.owner).toBe(USER)
+        expect(sharedSummary.public).toBe(true)
+
+        // Sarah can read Doug's public playlist, cannot read his private playlist, and cannot modify/delete his public playlist
+        const sharedDetail = await callJsonAs('sarah', 'sarah-pass-99', 'getPlaylist.view', { id: dougPublic.playlist.id })
+        expect(sharedDetail.playlist.entry.map((e: any) => e.id)).toEqual(['file_t1', 'file_t2'])
+        const forbiddenPrivate = await callJsonAs('sarah', 'sarah-pass-99', 'getPlaylist.view', { id: dougPrivate.playlist.id })
+        expect(forbiddenPrivate.status).toBe('failed')
+        expect(forbiddenPrivate.error.code).toBe(70)
+
+        const forbiddenEdit = await callJsonAs('sarah', 'sarah-pass-99', 'updatePlaylist.view', {
+            playlistId: dougPublic.playlist.id,
+            name: 'Hacked',
+        })
+        expect(forbiddenEdit.status).toBe('failed')
+        expect(forbiddenEdit.error.code).toBe(50)
+
+        const forbiddenDelete = await callJsonAs('sarah', 'sarah-pass-99', 'deletePlaylist.view', { id: dougPublic.playlist.id })
+        expect(forbiddenDelete.status).toBe('failed')
+        expect(forbiddenDelete.error.code).toBe(50)
+
+        // Non-admin cannot trigger startScan; admin can
+        const sarahScan = await callJsonAs('sarah', 'sarah-pass-99', 'startScan.view')
+        expect(sarahScan.status).toBe('failed')
+        expect(sarahScan.error.code).toBe(50)
+        const dougScan = await callJson('startScan.view')
+        expect(dougScan.status).toBe('ok')
+
+        // Deleting Sarah's account cleans up her playlist & user row without affecting Doug
+        expect((await deleteSubsonicAccount(testDb as any, sarahAcc.id)).ok).toBe(true)
+        const sarahAfterDelete = await callJsonAs('sarah', 'sarah-pass-99', 'ping.view')
+        expect(sarahAfterDelete.status).toBe('failed')
+        expect(sarahAfterDelete.error.code).toBe(40)
+        expect((await callJson('getPlaylist.view', { id: sarahOwn.playlist.id })).status).toBe('failed')
     })
 })

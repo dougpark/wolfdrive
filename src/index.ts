@@ -47,9 +47,13 @@ import {
 } from './services/audioMetadata'
 import {
     createOpenSubsonicApi,
+    createSubsonicAccount,
+    deleteSubsonicAccount,
     getOpenSubsonicConfig,
+    listSubsonicAccounts,
     recordAudioPlay,
     saveOpenSubsonicConfig,
+    updateSubsonicAccount,
 } from './services/opensubsonic'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
@@ -2063,6 +2067,7 @@ async function getPlaylistSummary(playlistId: string, userId: string) {
         id: pl.id,
         name: pl.name,
         description: pl.description ?? null,
+        isPublic: Boolean(pl.isPublic),
         trackCount: Number(agg?.trackCount ?? 0),
         totalDurationSec: Number(agg?.totalDurationSec ?? 0),
         createdAt: pl.createdAt ?? null,
@@ -2098,6 +2103,7 @@ app.get('/api/playlists', async (c) => {
             id: pl.id,
             name: pl.name,
             description: pl.description ?? null,
+            isPublic: Boolean(pl.isPublic),
             trackCount: Number(stat?.trackCount ?? 0),
             totalDurationSec: Number(stat?.totalDurationSec ?? 0),
             createdAt: pl.createdAt ?? null,
@@ -2109,10 +2115,11 @@ app.get('/api/playlists', async (c) => {
 // POST /api/playlists - Create a playlist, optionally seeded with initial audio fileIds
 app.post('/api/playlists', async (c) => {
     const userId = c.get('userId')
-    const body = await c.req.json<{ name?: unknown; description?: unknown; fileIds?: unknown }>()
+    const body = await c.req.json<{ name?: unknown; description?: unknown; isPublic?: unknown; fileIds?: unknown }>()
     const name = typeof body.name === 'string' ? body.name.trim() : ''
     if (!name) return c.json({ error: 'Playlist name is required' }, 400)
     const description = typeof body.description === 'string' ? (body.description.trim() || null) : null
+    const isPublic = typeof body.isPublic === 'boolean' ? body.isPublic : false
     const rawFileIds = Array.isArray(body.fileIds)
         ? [...new Set(body.fileIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))]
         : []
@@ -2140,6 +2147,7 @@ app.post('/api/playlists', async (c) => {
             userId,
             name,
             description,
+            isPublic,
             createdAt: now,
             updatedAt: now,
         }).run()
@@ -2181,7 +2189,7 @@ app.patch('/api/playlists/:id', async (c) => {
         .limit(1)
     if (!existing) return c.json({ error: 'Playlist not found' }, 404)
 
-    const body = await c.req.json<{ name?: unknown; description?: unknown }>()
+    const body = await c.req.json<{ name?: unknown; description?: unknown; isPublic?: unknown }>()
     const nextName = body.name !== undefined
         ? (typeof body.name === 'string' ? body.name.trim() : '')
         : existing.name
@@ -2191,9 +2199,11 @@ app.patch('/api/playlists/:id', async (c) => {
         ? (typeof body.description === 'string' ? (body.description.trim() || null) : null)
         : existing.description
 
+    const nextIsPublic = typeof body.isPublic === 'boolean' ? body.isPublic : Boolean(existing.isPublic)
+
     await db
         .update(playlists)
-        .set({ name: nextName, description: nextDescription, updatedAt: new Date().toISOString() })
+        .set({ name: nextName, description: nextDescription, isPublic: nextIsPublic, updatedAt: new Date().toISOString() })
         .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
 
     const summary = await getPlaylistSummary(id, userId)
@@ -2600,6 +2610,81 @@ app.put('/api/settings/opensubsonic', async (c) => {
         hasPassword: Boolean(saved.password),
         envManaged: false,
     })
+})
+
+// Multi-user OpenSubsonic accounts CRUD
+app.get('/api/settings/opensubsonic/accounts', async (c) => {
+    const accounts = await listSubsonicAccounts(db, {
+        defaultUserId: 'usr_default',
+        envUser: process.env.OPENSUBSONIC_USER,
+        envPassword: process.env.OPENSUBSONIC_PASSWORD,
+    })
+    return c.json(accounts.map((a) => ({
+        ...a,
+        password: a.envManaged ? '' : a.password,
+    })))
+})
+
+app.post('/api/settings/opensubsonic/accounts', async (c) => {
+    const body = await c.req.json<{
+        username?: unknown
+        password?: unknown
+        enabled?: unknown
+        isAdmin?: unknown
+        linkToDefaultUser?: unknown
+    }>()
+
+    const result = await createSubsonicAccount(db, {
+        username: typeof body.username === 'string' ? body.username : '',
+        password: typeof body.password === 'string' ? body.password : '',
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
+        isAdmin: typeof body.isAdmin === 'boolean' ? body.isAdmin : false,
+        linkToDefaultUser: typeof body.linkToDefaultUser === 'boolean' ? body.linkToDefaultUser : false,
+        defaultUserId: 'usr_default',
+    })
+
+    if (result.error || !result.account) {
+        return c.json({ error: result.error || 'Failed to create account' }, result.status ?? 400)
+    }
+    return c.json(result.account, 201)
+})
+
+app.patch('/api/settings/opensubsonic/accounts/:id', async (c) => {
+    const id = c.req.param('id')
+    if (id === 'sub_env') {
+        return c.json({ error: 'Environment-managed account cannot be edited here.' }, 409)
+    }
+    const body = await c.req.json<{
+        username?: unknown
+        password?: unknown
+        enabled?: unknown
+        isAdmin?: unknown
+    }>()
+
+    const result = await updateSubsonicAccount(db, id, {
+        username: typeof body.username === 'string' ? body.username : undefined,
+        password: typeof body.password === 'string' ? body.password : undefined,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        isAdmin: typeof body.isAdmin === 'boolean' ? body.isAdmin : undefined,
+        defaultUserId: 'usr_default',
+    })
+
+    if (result.error || !result.account) {
+        return c.json({ error: result.error || 'Failed to update account' }, result.status ?? 400)
+    }
+    return c.json(result.account)
+})
+
+app.delete('/api/settings/opensubsonic/accounts/:id', async (c) => {
+    const id = c.req.param('id')
+    if (id === 'sub_env') {
+        return c.json({ error: 'Environment-managed account cannot be deleted here.' }, 409)
+    }
+    const result = await deleteSubsonicAccount(db, id, 'usr_default')
+    if (!result.ok) {
+        return c.json({ error: result.error || 'Account not found' }, result.status ?? 404)
+    }
+    return c.json({ deleted: true, id })
 })
 
 const openSubsonicApi = createOpenSubsonicApi(db, {

@@ -169,6 +169,13 @@
       "when": 1796058889580,
       "tag": "0023_brave_killmonger",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1796067641780,
+      "tag": "0024_smart_punisher",
+      "breakpoints": true
     }
   ]
 }

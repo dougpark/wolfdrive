@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { dirname } from 'node:path'
 import { Hono, type Context } from 'hono'
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { parseFile } from 'music-metadata'
 import {
     appSettings,
@@ -11,7 +11,9 @@ import {
     playHistory,
     playlists,
     playlistTracks,
+    subsonicAccounts,
     tags,
+    users,
 } from '../db/schema'
 import type { db as defaultDb } from '../db'
 import {
@@ -37,6 +39,19 @@ export interface OpenSubsonicConfig {
     username: string
     password: string
     envManaged?: boolean
+}
+
+export interface SubsonicAccountRecord {
+    id: string
+    userId: string
+    username: string
+    password: string
+    enabled: boolean
+    isAdmin: boolean
+    isOwner: boolean
+    envManaged?: boolean
+    createdAt: string | null
+    updatedAt: string | null
 }
 
 export interface OpenSubsonicOptions {
@@ -221,6 +236,283 @@ async function parseSubsonicParams(c: Context): Promise<SubsonicParamBag> {
     }
 }
 
+export async function ensureLegacySubsonicAccountMigrated(
+    db: DbClient,
+    defaultUserId = 'usr_default',
+): Promise<void> {
+    const existingAccounts = await db
+        .select({ id: subsonicAccounts.id })
+        .from(subsonicAccounts)
+        .limit(1)
+    if (existingAccounts.length > 0) return
+
+    const [row] = await db
+        .select()
+        .from(appSettings)
+        .where(eq(appSettings.key, OPENSUBSONIC_SETTINGS_KEY))
+        .limit(1)
+    if (!row) return
+
+    try {
+        const parsed = JSON.parse(row.value) as Partial<OpenSubsonicConfig>
+        const password = typeof parsed.password === 'string' ? parsed.password : ''
+        if (!password) return
+        const username = typeof parsed.username === 'string' && parsed.username.trim()
+            ? parsed.username.trim()
+            : 'wolfdrive'
+        const now = new Date().toISOString()
+        await db
+            .insert(subsonicAccounts)
+            .values({
+                id: `sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                userId: defaultUserId,
+                username,
+                password,
+                enabled: Boolean(parsed.enabled),
+                isAdmin: true,
+                createdAt: now,
+                updatedAt: now,
+            })
+            .onConflictDoNothing()
+    } catch {
+        // Ignore malformed legacy settings
+    }
+}
+
+export async function listSubsonicAccounts(
+    db: DbClient,
+    options?: { defaultUserId?: string; envUser?: string; envPassword?: string },
+): Promise<SubsonicAccountRecord[]> {
+    const defaultUserId = options?.defaultUserId ?? 'usr_default'
+    await ensureLegacySubsonicAccountMigrated(db, defaultUserId)
+
+    const rows = await db
+        .select()
+        .from(subsonicAccounts)
+        .orderBy(desc(subsonicAccounts.isAdmin), asc(subsonicAccounts.username))
+
+    const accounts: SubsonicAccountRecord[] = rows.map((row) => ({
+        id: row.id,
+        userId: row.userId,
+        username: row.username,
+        password: row.password,
+        enabled: Boolean(row.enabled),
+        isAdmin: Boolean(row.isAdmin),
+        isOwner: row.userId === defaultUserId,
+        envManaged: false,
+        createdAt: row.createdAt ?? null,
+        updatedAt: row.updatedAt ?? null,
+    }))
+
+    const envUser = options?.envUser?.trim()
+    const envPassword = options?.envPassword
+    if (envUser && envPassword && !accounts.some((a) => a.username.toLowerCase() === envUser.toLowerCase())) {
+        accounts.unshift({
+            id: 'sub_env',
+            userId: defaultUserId,
+            username: envUser,
+            password: envPassword,
+            enabled: true,
+            isAdmin: true,
+            isOwner: true,
+            envManaged: true,
+            createdAt: null,
+            updatedAt: null,
+        })
+    }
+
+    return accounts
+}
+
+export async function createSubsonicAccount(
+    db: DbClient,
+    input: {
+        username: string
+        password: string
+        enabled?: boolean
+        isAdmin?: boolean
+        linkToDefaultUser?: boolean
+        defaultUserId?: string
+    },
+): Promise<{ account?: SubsonicAccountRecord; error?: string; status?: 400 | 409 }> {
+    const defaultUserId = input.defaultUserId ?? 'usr_default'
+    await ensureLegacySubsonicAccountMigrated(db, defaultUserId)
+
+    const username = input.username.trim()
+    const password = input.password
+    if (!username) return { error: 'Username is required.', status: 400 }
+    if (!password) return { error: 'Password is required.', status: 400 }
+
+    const [conflict] = await db
+        .select({ id: subsonicAccounts.id })
+        .from(subsonicAccounts)
+        .where(eq(sql`lower(${subsonicAccounts.username})`, username.toLowerCase()))
+        .limit(1)
+    if (conflict) return { error: `Username "${username}" already exists.`, status: 409 }
+
+    const now = new Date().toISOString()
+    const accountId = `sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+    const userId = input.linkToDefaultUser
+        ? defaultUserId
+        : `usr_sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+
+    db.transaction((tx) => {
+        if (!input.linkToDefaultUser) {
+            tx.insert(users).values({
+                id: userId,
+                name: username,
+                isDefault: false,
+                createdAt: now,
+            }).run()
+        }
+        tx.insert(subsonicAccounts).values({
+            id: accountId,
+            userId,
+            username,
+            password,
+            enabled: input.enabled !== undefined ? Boolean(input.enabled) : true,
+            isAdmin: input.isAdmin !== undefined ? Boolean(input.isAdmin) : Boolean(input.linkToDefaultUser),
+            createdAt: now,
+            updatedAt: now,
+        }).run()
+    })
+
+    const [created] = await db.select().from(subsonicAccounts).where(eq(subsonicAccounts.id, accountId)).limit(1)
+    return {
+        account: {
+            id: created!.id,
+            userId: created!.userId,
+            username: created!.username,
+            password: created!.password,
+            enabled: Boolean(created!.enabled),
+            isAdmin: Boolean(created!.isAdmin),
+            isOwner: created!.userId === defaultUserId,
+            envManaged: false,
+            createdAt: created!.createdAt ?? null,
+            updatedAt: created!.updatedAt ?? null,
+        },
+    }
+}
+
+export async function updateSubsonicAccount(
+    db: DbClient,
+    id: string,
+    input: {
+        username?: string
+        password?: string
+        enabled?: boolean
+        isAdmin?: boolean
+        defaultUserId?: string
+    },
+): Promise<{ account?: SubsonicAccountRecord; error?: string; status?: 400 | 404 | 409 }> {
+    const defaultUserId = input.defaultUserId ?? 'usr_default'
+    const [existing] = await db
+        .select()
+        .from(subsonicAccounts)
+        .where(eq(subsonicAccounts.id, id))
+        .limit(1)
+    if (!existing) return { error: 'Account not found.', status: 404 }
+
+    const nextUsername = input.username !== undefined ? input.username.trim() : existing.username
+    if (!nextUsername) return { error: 'Username is required.', status: 400 }
+
+    const nextPassword = input.password !== undefined ? input.password : existing.password
+    if (!nextPassword) return { error: 'Password is required.', status: 400 }
+
+    if (nextUsername.toLowerCase() !== existing.username.toLowerCase()) {
+        const [conflict] = await db
+            .select({ id: subsonicAccounts.id })
+            .from(subsonicAccounts)
+            .where(eq(sql`lower(${subsonicAccounts.username})`, nextUsername.toLowerCase()))
+            .limit(1)
+        if (conflict && conflict.id !== id) {
+            return { error: `Username "${nextUsername}" already exists.`, status: 409 }
+        }
+    }
+
+    const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : Boolean(existing.enabled)
+    const nextIsAdmin = input.isAdmin !== undefined ? Boolean(input.isAdmin) : Boolean(existing.isAdmin)
+    const now = new Date().toISOString()
+
+    db.transaction((tx) => {
+        tx.update(subsonicAccounts)
+            .set({
+                username: nextUsername,
+                password: nextPassword,
+                enabled: nextEnabled,
+                isAdmin: nextIsAdmin,
+                updatedAt: now,
+            })
+            .where(eq(subsonicAccounts.id, id))
+            .run()
+
+        if (existing.userId !== defaultUserId && nextUsername !== existing.username) {
+            tx.update(users)
+                .set({ name: nextUsername })
+                .where(eq(users.id, existing.userId))
+                .run()
+        }
+    })
+
+    const [updated] = await db.select().from(subsonicAccounts).where(eq(subsonicAccounts.id, id)).limit(1)
+    return {
+        account: {
+            id: updated!.id,
+            userId: updated!.userId,
+            username: updated!.username,
+            password: updated!.password,
+            enabled: Boolean(updated!.enabled),
+            isAdmin: Boolean(updated!.isAdmin),
+            isOwner: updated!.userId === defaultUserId,
+            envManaged: false,
+            createdAt: updated!.createdAt ?? null,
+            updatedAt: updated!.updatedAt ?? null,
+        },
+    }
+}
+
+export async function deleteSubsonicAccount(
+    db: DbClient,
+    id: string,
+    defaultUserId = 'usr_default',
+): Promise<{ ok: boolean; error?: string; status?: 404 }> {
+    const [existing] = await db
+        .select()
+        .from(subsonicAccounts)
+        .where(eq(subsonicAccounts.id, id))
+        .limit(1)
+    if (!existing) return { ok: false, error: 'Account not found.', status: 404 }
+
+    db.transaction((tx) => {
+        tx.delete(subsonicAccounts).where(eq(subsonicAccounts.id, id)).run()
+        // Family accounts own a dedicated user row; clean up their playlists, tags, and play history.
+        if (existing.userId !== defaultUserId) {
+            const userPlaylists = tx
+                .select({ id: playlists.id })
+                .from(playlists)
+                .where(eq(playlists.userId, existing.userId))
+                .all()
+            if (userPlaylists.length) {
+                tx.delete(playlistTracks).where(inArray(playlistTracks.playlistId, userPlaylists.map((p) => p.id))).run()
+            }
+            tx.delete(playlists).where(eq(playlists.userId, existing.userId)).run()
+            const userTags = tx
+                .select({ id: tags.id })
+                .from(tags)
+                .where(eq(tags.userId, existing.userId))
+                .all()
+            if (userTags.length) {
+                tx.delete(fileTags).where(inArray(fileTags.tagId, userTags.map((t) => t.id))).run()
+            }
+            tx.delete(tags).where(eq(tags.userId, existing.userId)).run()
+            tx.delete(playHistory).where(eq(playHistory.userId, existing.userId)).run()
+            tx.delete(users).where(eq(users.id, existing.userId)).run()
+        }
+    })
+
+    return { ok: true }
+}
+
 export async function getOpenSubsonicConfig(
     db: DbClient,
     options?: { envUser?: string; envPassword?: string },
@@ -236,34 +528,24 @@ export async function getOpenSubsonicConfig(
         }
     }
 
-    const [row] = await db
-        .select()
-        .from(appSettings)
-        .where(eq(appSettings.key, OPENSUBSONIC_SETTINGS_KEY))
-        .limit(1)
-
-    if (!row) {
-        return { enabled: false, username: 'wolfdrive', password: '', envManaged: false }
-    }
-
-    try {
-        const parsed = JSON.parse(row.value) as Partial<OpenSubsonicConfig>
+    const accounts = await listSubsonicAccounts(db)
+    const primary = accounts.find((a) => a.isOwner) ?? accounts[0]
+    if (primary) {
         return {
-            enabled: Boolean(parsed.enabled),
-            username: typeof parsed.username === 'string' && parsed.username.trim()
-                ? parsed.username.trim()
-                : 'wolfdrive',
-            password: typeof parsed.password === 'string' ? parsed.password : '',
+            enabled: primary.enabled,
+            username: primary.username,
+            password: primary.password,
             envManaged: false,
         }
-    } catch {
-        return { enabled: false, username: 'wolfdrive', password: '', envManaged: false }
     }
+
+    return { enabled: false, username: 'wolfdrive', password: '', envManaged: false }
 }
 
 export async function saveOpenSubsonicConfig(
     db: DbClient,
     config: { enabled: boolean; username: string; password: string },
+    defaultUserId = 'usr_default',
 ): Promise<OpenSubsonicConfig> {
     const clean: OpenSubsonicConfig = {
         enabled: Boolean(config.enabled),
@@ -283,18 +565,43 @@ export async function saveOpenSubsonicConfig(
             target: appSettings.key,
             set: { value: serialized, updatedAt: new Date().toISOString() },
         })
+
+    // Keep primary owner account in subsonic_accounts in sync.
+    const [existingPrimary] = await db
+        .select()
+        .from(subsonicAccounts)
+        .where(eq(subsonicAccounts.userId, defaultUserId))
+        .limit(1)
+
+    if (existingPrimary) {
+        await updateSubsonicAccount(db, existingPrimary.id, {
+            username: clean.username,
+            password: clean.password,
+            enabled: clean.enabled,
+            isAdmin: true,
+            defaultUserId,
+        })
+    } else if (clean.password) {
+        await createSubsonicAccount(db, {
+            username: clean.username,
+            password: clean.password,
+            enabled: clean.enabled,
+            isAdmin: true,
+            linkToDefaultUser: true,
+            defaultUserId,
+        })
+    }
+
     return clean
 }
 
-function verifySubsonicAuth(params: SubsonicParamBag, config: OpenSubsonicConfig): boolean {
-    if (!config.enabled || !config.password) return false
-    const u = params.get('u')?.trim()
-    if (!u || !safeStringEqual(u, config.username)) return false
+function verifyPasswordForAccount(params: SubsonicParamBag, password: string): boolean {
+    if (!password) return false
 
     const token = params.get('t')
     const salt = params.get('s')
     if (token && salt) {
-        const expected = md5Hex(config.password + salt)
+        const expected = md5Hex(password + salt)
         return safeStringEqual(token.toLowerCase(), expected)
     }
 
@@ -303,10 +610,25 @@ function verifySubsonicAuth(params: SubsonicParamBag, config: OpenSubsonicConfig
         const decoded = rawPassword.startsWith('enc:')
             ? Buffer.from(rawPassword.slice(4), 'hex').toString('utf8')
             : rawPassword
-        return safeStringEqual(decoded, config.password)
+        return safeStringEqual(decoded, password)
     }
 
     return false
+}
+
+async function authenticateSubsonicAccount(
+    db: DbClient,
+    params: SubsonicParamBag,
+    options: { defaultUserId: string; envUser?: string; envPassword?: string },
+): Promise<SubsonicAccountRecord | null> {
+    const u = params.get('u')?.trim()
+    if (!u) return null
+
+    const accounts = await listSubsonicAccounts(db, options)
+    const candidate = accounts.find((a) => a.enabled && a.username.toLowerCase() === u.toLowerCase())
+    if (!candidate) return null
+
+    return verifyPasswordForAccount(params, candidate.password) ? candidate : null
 }
 
 /** Stream a file with full HTTP Range (206 Partial Content) support required by iOS AVPlayer. */
@@ -398,14 +720,15 @@ function indexBucketForName(name: string): string {
 
 export function recordAudioPlay(
     db: DbClient,
-    params: { userId: string; fileId: string; playedAt?: string; source?: string },
+    params: { userId: string; libraryOwnerId?: string; fileId: string; playedAt?: string; source?: string },
 ): { playCount: number; lastPlayedAt: string } | null {
+    const libraryOwnerId = params.libraryOwnerId ?? 'usr_default'
     const [existing] = db
         .select({ id: mediaFiles.id, playCount: mediaFiles.playCount, lastPlayedAt: mediaFiles.lastPlayedAt })
         .from(mediaFiles)
         .where(and(
             eq(mediaFiles.id, params.fileId),
-            eq(mediaFiles.userId, params.userId),
+            eq(mediaFiles.userId, libraryOwnerId),
             eq(mediaFiles.mediaCategory, 'audio'),
         ))
         .limit(1)
@@ -415,10 +738,9 @@ export function recordAudioPlay(
 
     const playedAt = params.playedAt || new Date().toISOString()
     const source = (params.source || 'web').slice(0, 64)
-    const nextPlayCount = (existing.playCount ?? 0) + 1
-    const nextLastPlayedAt = existing.lastPlayedAt && existing.lastPlayedAt > playedAt
-        ? existing.lastPlayedAt
-        : playedAt
+
+    let nextPlayCount = 0
+    let nextLastPlayedAt = playedAt
 
     db.transaction((tx) => {
         tx.insert(playHistory).values({
@@ -429,13 +751,28 @@ export function recordAudioPlay(
             source,
         }).run()
 
-        tx.update(mediaFiles)
-            .set({
-                playCount: nextPlayCount,
-                lastPlayedAt: nextLastPlayedAt,
+        const [agg] = tx
+            .select({
+                count: sql<number>`count(*)`,
+                latest: sql<string | null>`max(${playHistory.playedAt})`,
             })
-            .where(and(eq(mediaFiles.id, params.fileId), eq(mediaFiles.userId, params.userId)))
-            .run()
+            .from(playHistory)
+            .where(and(eq(playHistory.userId, params.userId), eq(playHistory.fileId, params.fileId)))
+            .all()
+
+        nextPlayCount = Number(agg?.count ?? 1)
+        nextLastPlayedAt = agg?.latest || playedAt
+
+        // Keep media_files summary columns updated for the library owner (used by web UI).
+        if (params.userId === libraryOwnerId) {
+            tx.update(mediaFiles)
+                .set({
+                    playCount: nextPlayCount,
+                    lastPlayedAt: nextLastPlayedAt,
+                })
+                .where(and(eq(mediaFiles.id, params.fileId), eq(mediaFiles.userId, libraryOwnerId)))
+                .run()
+        }
     })
 
     return { playCount: nextPlayCount, lastPlayedAt: nextLastPlayedAt }
@@ -509,21 +846,21 @@ function toSubsonicAlbumAsDirectory(album: VirtualAlbum) {
 }
 
 export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions = {}) {
-    const userId = options.userId ?? 'usr_default'
+    const libraryOwnerId = options.userId ?? 'usr_default'
     const app = new Hono()
     let isScanning = false
 
-    async function loadAudioLibrary(musicFolderFilter?: number) {
-        const [dirs, audioRows, tagRows] = await Promise.all([
+    async function loadAudioLibrary(activeUserId: string, musicFolderFilter?: number) {
+        const [dirs, audioRows, tagRows, playRows] = await Promise.all([
             db
                 .select()
                 .from(mediaDirectories)
-                .where(and(eq(mediaDirectories.userId, userId), eq(mediaDirectories.enabled, true)))
+                .where(and(eq(mediaDirectories.userId, libraryOwnerId), eq(mediaDirectories.enabled, true)))
                 .orderBy(asc(mediaDirectories.path)),
             db
                 .select()
                 .from(mediaFiles)
-                .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio'))),
+                .where(and(eq(mediaFiles.userId, libraryOwnerId), eq(mediaFiles.mediaCategory, 'audio'))),
             db
                 .select({
                     fileId: fileTags.fileId,
@@ -532,8 +869,24 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 })
                 .from(fileTags)
                 .innerJoin(tags, eq(tags.id, fileTags.tagId))
-                .where(eq(tags.userId, userId)),
+                .where(eq(tags.userId, activeUserId)),
+            db
+                .select({
+                    fileId: playHistory.fileId,
+                    playCount: sql<number>`count(*)`,
+                    lastPlayedAt: sql<string | null>`max(${playHistory.playedAt})`,
+                })
+                .from(playHistory)
+                .where(eq(playHistory.userId, activeUserId))
+                .groupBy(playHistory.fileId),
         ])
+
+        const playByFile = new Map(
+            playRows.map((row) => [
+                row.fileId,
+                { playCount: Number(row.playCount ?? 0), lastPlayedAt: row.lastPlayedAt ?? null },
+            ]),
+        )
 
         const dirIdsWithAudio = new Set(audioRows.map((row) => row.directoryId))
         const musicFolders = dirs
@@ -589,8 +942,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 durationSec: row.audioDurationSec ?? 0,
                 rating: ratingByFile.get(row.id) ?? 0,
                 starredAt: starredByFile.get(row.id) ?? null,
-                playCount: row.playCount ?? 0,
-                lastPlayedAt: row.lastPlayedAt ?? null,
+                playCount: playByFile.get(row.id)?.playCount ?? 0,
+                lastPlayedAt: playByFile.get(row.id)?.lastPlayedAt ?? null,
                 folderIndex: folderIndexByDirId.get(row.directoryId) ?? 1,
             }
         })
@@ -693,25 +1046,44 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         }
     }
 
-    async function findOrCreateUserTag(tagName: string) {
+    async function findOrCreateUserTag(activeUserId: string, tagName: string) {
         const slug = tagName.trim().toLowerCase()
         const [existing] = await db
             .select()
             .from(tags)
-            .where(and(eq(tags.userId, userId), eq(tags.slug, slug)))
+            .where(and(eq(tags.userId, activeUserId), eq(tags.slug, slug)))
             .limit(1)
         if (existing) return existing
         const id = `tag_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
-        await db.insert(tags).values({ id, userId, name: tagName, slug })
+        await db.insert(tags).values({ id, userId: activeUserId, name: tagName, slug })
         const [created] = await db.select().from(tags).where(eq(tags.id, id)).limit(1)
         return created!
     }
 
-    async function getPlaylistResponse(playlistId: string, library: Awaited<ReturnType<typeof loadAudioLibrary>>, config: OpenSubsonicConfig) {
+    async function resolveOwnerNameMap(): Promise<Map<string, string>> {
+        const [accountRows, userRows] = await Promise.all([
+            db.select({ userId: subsonicAccounts.userId, username: subsonicAccounts.username }).from(subsonicAccounts),
+            db.select({ id: users.id, name: users.name }).from(users),
+        ])
+        const map = new Map<string, string>()
+        for (const u of userRows) map.set(u.id, u.name)
+        for (const a of accountRows) map.set(a.userId, a.username)
+        return map
+    }
+
+    async function getPlaylistResponse(
+        playlistId: string,
+        account: SubsonicAccountRecord,
+        library: Awaited<ReturnType<typeof loadAudioLibrary>>,
+        ownerNames?: Map<string, string>,
+    ) {
         const [pl] = await db
             .select()
             .from(playlists)
-            .where(and(eq(playlists.id, playlistId), eq(playlists.userId, userId)))
+            .where(and(
+                eq(playlists.id, playlistId),
+                or(eq(playlists.userId, account.userId), eq(playlists.isPublic, true)),
+            ))
             .limit(1)
         if (!pl) return null
 
@@ -725,13 +1097,14 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             .map((r) => library.tracksById.get(r.fileId))
             .filter((t): t is ResolvedTrack => Boolean(t))
 
+        const names = ownerNames ?? await resolveOwnerNameMap()
         const duration = Math.round(entries.reduce((sum, t) => sum + t.durationSec, 0))
         return {
             id: pl.id,
             name: pl.name,
             comment: pl.description || undefined,
-            owner: config.username,
-            public: false,
+            owner: names.get(pl.userId) || account.username,
+            public: Boolean(pl.isPublic),
             songCount: entries.length,
             duration,
             created: formatIsoDate(pl.createdAt),
@@ -741,8 +1114,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         }
     }
 
-    async function handleCoverArt(c: Context, id: string): Promise<Response> {
-        const library = await loadAudioLibrary()
+    async function handleCoverArt(c: Context, account: SubsonicAccountRecord, id: string): Promise<Response> {
+        const library = await loadAudioLibrary(account.userId)
         let track: ResolvedTrack | undefined = library.tracksById.get(id)
 
         if (!track && id.startsWith('al_')) {
@@ -750,13 +1123,23 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         } else if (!track && id.startsWith('ar_')) {
             track = library.artistsById.get(id)?.tracks[0]
         } else if (!track && id.startsWith('pl_')) {
-            const [first] = await db
-                .select({ fileId: playlistTracks.fileId })
-                .from(playlistTracks)
-                .where(eq(playlistTracks.playlistId, id))
-                .orderBy(asc(playlistTracks.position))
+            const [pl] = await db
+                .select({ id: playlists.id })
+                .from(playlists)
+                .where(and(
+                    eq(playlists.id, id),
+                    or(eq(playlists.userId, account.userId), eq(playlists.isPublic, true)),
+                ))
                 .limit(1)
-            if (first) track = library.tracksById.get(first.fileId)
+            if (pl) {
+                const [first] = await db
+                    .select({ fileId: playlistTracks.fileId })
+                    .from(playlistTracks)
+                    .where(eq(playlistTracks.playlistId, pl.id))
+                    .orderBy(asc(playlistTracks.position))
+                    .limit(1)
+                if (first) track = library.tracksById.get(first.fileId)
+            }
         }
 
         if (!track) {
@@ -795,15 +1178,17 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         const format = params.get('f') || 'xml'
         const callback = params.get('callback')
 
-        const config = await getOpenSubsonicConfig(db, {
+        const account = await authenticateSubsonicAccount(db, params, {
+            defaultUserId: libraryOwnerId,
             envUser: options.envUser,
             envPassword: options.envPassword,
         })
 
-        if (!verifySubsonicAuth(params, config)) {
+        if (!account) {
             return subsonicError(c, format, callback, 40, 'Wrong username or password.')
         }
 
+        const activeUserId = account.userId
         const ok = (body: Record<string, unknown> = {}) => formatSubsonicResponse(c, format, callback, body, 'ok')
         const fail = (code: number, message: string) => subsonicError(c, format, callback, code, message)
 
@@ -815,7 +1200,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 return ok({
                     license: {
                         valid: true,
-                        email: `${config.username}@wolfdrive.local`,
+                        email: `${account.username}@wolfdrive.local`,
                         licenseExpires: '2099-12-31T23:59:59.000Z',
                     },
                 })
@@ -830,11 +1215,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getUser':
                 return ok({
                     user: {
-                        username: config.username,
-                        email: `${config.username}@wolfdrive.local`,
+                        username: account.username,
+                        email: `${account.username}@wolfdrive.local`,
                         scrobblingEnabled: true,
-                        adminRole: true,
-                        settingsRole: true,
+                        adminRole: account.isAdmin,
+                        settingsRole: account.isAdmin,
                         downloadRole: true,
                         uploadRole: false,
                         playlistRole: true,
@@ -849,7 +1234,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 })
 
             case 'getMusicFolders': {
-                const library = await loadAudioLibrary()
+                const library = await loadAudioLibrary(activeUserId)
                 return ok({
                     musicFolders: {
                         musicFolder: library.musicFolders.map((f) => ({ id: f.id, name: f.name })),
@@ -860,7 +1245,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getArtists':
             case 'getIndexes': {
                 const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
-                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+                const library = await loadAudioLibrary(activeUserId, Number.isFinite(folderId) ? folderId : undefined)
                 const buckets = new Map<string, VirtualArtist[]>()
                 for (const artist of library.artists) {
                     const letter = indexBucketForName(artist.name)
@@ -907,7 +1292,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getArtist': {
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
-                const library = await loadAudioLibrary()
+                const library = await loadAudioLibrary(activeUserId)
                 const artist = library.artistsById.get(id)
                 if (!artist) return fail(70, 'Artist not found.')
                 return ok({
@@ -924,7 +1309,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getAlbum': {
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
-                const library = await loadAudioLibrary()
+                const library = await loadAudioLibrary(activeUserId)
                 const album = library.albumsById.get(id)
                 if (!album) return fail(70, 'Album not found.')
                 return ok({
@@ -938,7 +1323,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getMusicDirectory': {
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
-                const library = await loadAudioLibrary()
+                const library = await loadAudioLibrary(activeUserId)
                 const artist = library.artistsById.get(id)
                 if (artist) {
                     return ok({
@@ -966,7 +1351,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getSong': {
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
-                const library = await loadAudioLibrary()
+                const library = await loadAudioLibrary(activeUserId)
                 const track = library.tracksById.get(id)
                 if (!track) return fail(70, 'Song not found.')
                 return ok({ song: toSubsonicSong(track) })
@@ -978,7 +1363,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const size = Math.min(Math.max(Number(params.get('size') || 20), 1), 500)
                 const offset = Math.max(Number(params.get('offset') || 0), 0)
                 const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
-                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+                const library = await loadAudioLibrary(activeUserId, Number.isFinite(folderId) ? folderId : undefined)
 
                 let list = [...library.albums]
                 if (type === 'alphabeticalByName') {
@@ -1033,7 +1418,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const fromYear = params.get('fromYear') ? Number(params.get('fromYear')) : undefined
                 const toYear = params.get('toYear') ? Number(params.get('toYear')) : undefined
                 const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
-                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+                const library = await loadAudioLibrary(activeUserId, Number.isFinite(folderId) ? folderId : undefined)
 
                 let pool = library.tracks
                 if (fromYear !== undefined && Number.isFinite(fromYear)) {
@@ -1059,7 +1444,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getStarred':
             case 'getStarred2': {
                 const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
-                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+                const library = await loadAudioLibrary(activeUserId, Number.isFinite(folderId) ? folderId : undefined)
                 const starredSongs = library.tracks.filter((t) => Boolean(t.starredAt)).map(toSubsonicSong)
                 const key = action === 'getStarred2' ? 'starred2' : 'starred'
                 return ok({ [key]: { song: starredSongs } })
@@ -1091,7 +1476,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const songCount = Math.min(Math.max(Number(params.get('songCount') ?? 20), 0), 500)
                 const songOffset = Math.max(Number(params.get('songOffset') ?? 0), 0)
                 const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
-                const library = await loadAudioLibrary(Number.isFinite(folderId) ? folderId : undefined)
+                const library = await loadAudioLibrary(activeUserId, Number.isFinite(folderId) ? folderId : undefined)
 
                 const matches = (value: string) => !rawQuery || value.toLowerCase().includes(rawQuery)
 
@@ -1126,16 +1511,19 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             }
 
             case 'getPlaylists': {
-                const library = await loadAudioLibrary()
-                const allPls = await db
-                    .select()
-                    .from(playlists)
-                    .where(eq(playlists.userId, userId))
-                    .orderBy(desc(playlists.updatedAt), asc(playlists.name))
+                const [library, ownerNames, allPls] = await Promise.all([
+                    loadAudioLibrary(activeUserId),
+                    resolveOwnerNameMap(),
+                    db
+                        .select()
+                        .from(playlists)
+                        .where(or(eq(playlists.userId, activeUserId), eq(playlists.isPublic, true)))
+                        .orderBy(desc(playlists.updatedAt), asc(playlists.name)),
+                ])
 
                 const items = []
                 for (const pl of allPls) {
-                    const detail = await getPlaylistResponse(pl.id, library, config)
+                    const detail = await getPlaylistResponse(pl.id, account, library, ownerNames)
                     if (detail) {
                         const { entry: _entry, ...summary } = detail
                         items.push(summary)
@@ -1147,8 +1535,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getPlaylist': {
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
-                const library = await loadAudioLibrary()
-                const detail = await getPlaylistResponse(id, library, config)
+                const library = await loadAudioLibrary(activeUserId)
+                const detail = await getPlaylistResponse(id, account, library)
                 if (!detail) return fail(70, 'Playlist not found.')
                 return ok({ playlist: detail })
             }
@@ -1156,6 +1544,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'createPlaylist': {
                 const playlistId = params.get('playlistId')
                 const name = params.get('name')?.trim()
+                const publicParam = params.get('public')
+                const isPublic = publicParam !== undefined ? publicParam.toLowerCase() === 'true' : undefined
                 const songIds = [...new Set(params.getAll('songId').map((s) => s.trim()).filter(Boolean))]
                 const now = new Date().toISOString()
 
@@ -1165,7 +1555,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                         .select({ id: mediaFiles.id })
                         .from(mediaFiles)
                         .where(and(
-                            eq(mediaFiles.userId, userId),
+                            eq(mediaFiles.userId, libraryOwnerId),
                             eq(mediaFiles.mediaCategory, 'audio'),
                             inArray(mediaFiles.id, songIds),
                         ))
@@ -1178,9 +1568,10 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     const [existing] = await db
                         .select()
                         .from(playlists)
-                        .where(and(eq(playlists.id, targetId), eq(playlists.userId, userId)))
+                        .where(eq(playlists.id, targetId))
                         .limit(1)
                     if (!existing) return fail(70, 'Playlist not found.')
+                    if (existing.userId !== activeUserId) return fail(50, 'User is not authorized to modify this playlist.')
                     db.transaction((tx) => {
                         tx.delete(playlistTracks).where(eq(playlistTracks.playlistId, targetId)).run()
                         validSongIds.forEach((fileId, index) => {
@@ -1193,7 +1584,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                             }).run()
                         })
                         tx.update(playlists)
-                            .set({ ...(name ? { name } : {}), updatedAt: now })
+                            .set({
+                                ...(name ? { name } : {}),
+                                ...(isPublic !== undefined ? { isPublic } : {}),
+                                updatedAt: now,
+                            })
                             .where(eq(playlists.id, targetId))
                             .run()
                     })
@@ -1203,9 +1598,10 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     db.transaction((tx) => {
                         tx.insert(playlists).values({
                             id: targetId,
-                            userId,
+                            userId: activeUserId,
                             name,
                             description: null,
+                            isPublic: isPublic ?? false,
                             createdAt: now,
                             updatedAt: now,
                         }).run()
@@ -1221,8 +1617,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     })
                 }
 
-                const library = await loadAudioLibrary()
-                const detail = await getPlaylistResponse(targetId, library, config)
+                const library = await loadAudioLibrary(activeUserId)
+                const detail = await getPlaylistResponse(targetId, account, library)
                 return ok({ playlist: detail })
             }
 
@@ -1232,12 +1628,15 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const [existing] = await db
                     .select()
                     .from(playlists)
-                    .where(and(eq(playlists.id, playlistId), eq(playlists.userId, userId)))
+                    .where(eq(playlists.id, playlistId))
                     .limit(1)
                 if (!existing) return fail(70, 'Playlist not found.')
+                if (existing.userId !== activeUserId) return fail(50, 'User is not authorized to modify this playlist.')
 
                 const name = params.get('name')?.trim()
                 const comment = params.get('comment')
+                const publicParam = params.get('public')
+                const isPublic = publicParam !== undefined ? publicParam.toLowerCase() === 'true' : undefined
                 const toAdd = [...new Set(params.getAll('songIdToAdd').map((s) => s.trim()).filter(Boolean))]
                 const toRemoveIndexes = new Set(
                     params.getAll('songIndexToRemove')
@@ -1250,7 +1649,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                         .select({ id: mediaFiles.id })
                         .from(mediaFiles)
                         .where(and(
-                            eq(mediaFiles.userId, userId),
+                            eq(mediaFiles.userId, libraryOwnerId),
                             eq(mediaFiles.mediaCategory, 'audio'),
                             inArray(mediaFiles.id, toAdd),
                         ))).map((r) => r.id))
@@ -1294,6 +1693,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                         .set({
                             ...(name ? { name } : {}),
                             ...(comment !== undefined ? { description: comment.trim() || null } : {}),
+                            ...(isPublic !== undefined ? { isPublic } : {}),
                             updatedAt: now,
                         })
                         .where(eq(playlists.id, playlistId))
@@ -1307,15 +1707,16 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
                 const [existing] = await db
-                    .select({ id: playlists.id })
+                    .select({ id: playlists.id, userId: playlists.userId })
                     .from(playlists)
-                    .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+                    .where(eq(playlists.id, id))
                     .limit(1)
                 if (!existing) return fail(70, 'Playlist not found.')
+                if (existing.userId !== activeUserId) return fail(50, 'User is not authorized to delete this playlist.')
 
                 db.transaction((tx) => {
                     tx.delete(playlistTracks).where(eq(playlistTracks.playlistId, id)).run()
-                    tx.delete(playlists).where(and(eq(playlists.id, id), eq(playlists.userId, userId))).run()
+                    tx.delete(playlists).where(and(eq(playlists.id, id), eq(playlists.userId, activeUserId))).run()
                 })
                 return ok()
             }
@@ -1327,7 +1728,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const [file] = await db
                     .select()
                     .from(mediaFiles)
-                    .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+                    .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, libraryOwnerId), eq(mediaFiles.mediaCategory, 'audio')))
                     .limit(1)
                 if (!file) return fail(70, 'Song not found.')
                 return streamFileWithRange(
@@ -1342,7 +1743,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getCoverArt': {
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
-                return handleCoverArt(c, id)
+                return handleCoverArt(c, account, id)
             }
 
             case 'setRating': {
@@ -1357,16 +1758,16 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const [file] = await db
                     .select({ id: mediaFiles.id })
                     .from(mediaFiles)
-                    .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+                    .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, libraryOwnerId)))
                     .limit(1)
                 if (!file) return fail(70, 'Song not found.')
 
                 const ratingTags = await db
                     .select({ id: tags.id })
                     .from(tags)
-                    .where(and(eq(tags.userId, userId), inArray(tags.name, [...RATING_TAG_NAMES])))
+                    .where(and(eq(tags.userId, activeUserId), inArray(tags.name, [...RATING_TAG_NAMES])))
                 const ratingTagIds = ratingTags.map((t) => t.id)
-                const targetTag = rating > 0 ? await findOrCreateUserTag(`${rating}-star`) : null
+                const targetTag = rating > 0 ? await findOrCreateUserTag(activeUserId, `${rating}-star`) : null
 
                 db.transaction((tx) => {
                     if (ratingTagIds.length) {
@@ -1383,12 +1784,12 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'unstar': {
                 const ids = params.getAll('id').map((v) => v.trim()).filter(Boolean)
                 if (ids.length === 0) return ok()
-                const starredTag = await findOrCreateUserTag(STARRED_TAG_NAME)
+                const starredTag = await findOrCreateUserTag(activeUserId, STARRED_TAG_NAME)
                 if (action === 'star') {
                     const owned = await db
                         .select({ id: mediaFiles.id })
                         .from(mediaFiles)
-                        .where(and(eq(mediaFiles.userId, userId), inArray(mediaFiles.id, ids)))
+                        .where(and(eq(mediaFiles.userId, libraryOwnerId), inArray(mediaFiles.id, ids)))
                     db.transaction((tx) => {
                         for (const row of owned) {
                             tx.insert(fileTags)
@@ -1419,7 +1820,13 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                         const playedAt = Number.isFinite(parsedMs) && parsedMs > 0
                             ? new Date(parsedMs).toISOString()
                             : new Date().toISOString()
-                        recordAudioPlay(db, { userId, fileId, playedAt, source: clientName })
+                        recordAudioPlay(db, {
+                            userId: activeUserId,
+                            libraryOwnerId,
+                            fileId,
+                            playedAt,
+                            source: clientName,
+                        })
                     })
                 }
                 return ok()
@@ -1429,7 +1836,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const [countRow] = await db
                     .select({ count: sql<number>`count(*)` })
                     .from(mediaFiles)
-                    .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+                    .where(and(eq(mediaFiles.userId, libraryOwnerId), eq(mediaFiles.mediaCategory, 'audio')))
                 return ok({
                     scanStatus: {
                         scanning: isScanning,
@@ -1439,6 +1846,9 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             }
 
             case 'startScan': {
+                if (!account.isAdmin) {
+                    return fail(50, 'User is not authorized to start a scan.')
+                }
                 if (!isScanning && options.triggerScan) {
                     isScanning = true
                     void options.triggerScan().finally(() => { isScanning = false })
@@ -1446,7 +1856,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const [countRow] = await db
                     .select({ count: sql<number>`count(*)` })
                     .from(mediaFiles)
-                    .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+                    .where(and(eq(mediaFiles.userId, libraryOwnerId), eq(mediaFiles.mediaCategory, 'audio')))
                 return ok({
                     scanStatus: {
                         scanning: isScanning,

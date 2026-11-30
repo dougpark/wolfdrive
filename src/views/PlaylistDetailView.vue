@@ -6,7 +6,9 @@ import {
     ArrowLeft,
     ArrowUp,
     Check,
+    Globe,
     ListMusic,
+    Lock,
     Music,
     Play,
     Plus,
@@ -25,6 +27,7 @@ const route = useRoute()
 const router = useRouter()
 const {
     getPlaylist,
+    updatePlaylist,
     addTracksToPlaylist,
     removeTrackFromPlaylist,
     reorderPlaylistTracks,
@@ -115,6 +118,21 @@ async function handleRate(track: MediaFile, rating: number) {
     const previousTags = track.tags
     const updated = await setRating(track.id, rating)
     track.tags = updated ?? previousTags
+}
+
+async function togglePublic() {
+    if (!playlist.value) return
+    errorMessage.value = ''
+    const nextPublic = !playlist.value.isPublic
+    const res = await updatePlaylist(playlist.value.id, { isPublic: nextPublic })
+    if (res.error) {
+        errorMessage.value = res.error
+        return
+    }
+    playlist.value = { ...playlist.value, isPublic: nextPublic }
+    statusMessage.value = nextPublic
+        ? 'Playlist is now public (visible to all family music accounts).'
+        : 'Playlist is now private.'
 }
 
 function playFromTrack(trackId?: string) {
@@ -251,6 +269,11 @@ onMounted(() => {
                             @click="playFromTrack()">
                             <Play class="h-4 w-4" />
                             <span>Play All</span>
+                        </BaseButton>
+                        <BaseButton variant="secondary" @click="togglePublic">
+                            <Globe v-if="playlist.isPublic" class="h-4 w-4 text-gemini-blue" />
+                            <Lock v-else class="h-4 w-4 text-gemini-subtext" />
+                            <span>{{ playlist.isPublic ? 'Public' : 'Private' }}</span>
                         </BaseButton>
                         <BaseButton variant="secondary" @click="openAddSongs">
                             <Plus class="h-4 w-4" />

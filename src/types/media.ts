@@ -50,6 +50,7 @@ export interface Playlist {
     id: string
     name: string
     description: string | null
+    isPublic: boolean
     trackCount: number
     totalDurationSec: number
     createdAt: string | null

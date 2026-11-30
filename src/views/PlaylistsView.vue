@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Check, ListMusic, Pencil, Play, Plus, Trash2, X } from 'lucide-vue-next'
+import { Check, Globe, ListMusic, Lock, Pencil, Play, Plus, Trash2, X } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import { usePlaylists } from '@/composables/usePlaylists'
@@ -80,6 +80,12 @@ async function confirmEdit() {
         return
     }
     editingId.value = null
+}
+
+async function togglePublic(pl: Playlist) {
+    actionError.value = ''
+    const res = await updatePlaylist(pl.id, { isPublic: !pl.isPublic })
+    if (res.error) actionError.value = res.error
 }
 
 async function confirmDelete(id: string) {
@@ -179,6 +185,12 @@ onMounted(() => {
                                     <span class="shrink-0 rounded-full bg-gemini-surface px-2.5 py-0.5 font-mono text-xs text-gemini-subtext">
                                         {{ pl.trackCount }} {{ pl.trackCount === 1 ? 'song' : 'songs' }}
                                     </span>
+                                    <span v-if="pl.isPublic"
+                                        class="inline-flex shrink-0 items-center gap-1 rounded-full bg-gemini-blue/10 px-2 py-0.5 text-[11px] font-medium text-gemini-blue"
+                                        title="Visible to all family OpenSubsonic users (read-only)">
+                                        <Globe class="h-3 w-3" />
+                                        Public
+                                    </span>
                                     <span v-if="formatTotalDuration(pl.totalDurationSec)"
                                         class="hidden shrink-0 text-xs text-gemini-subtext sm:inline">
                                         &middot; {{ formatTotalDuration(pl.totalDurationSec) }}
@@ -197,6 +209,13 @@ onMounted(() => {
                                 </BaseButton>
                                 <BaseButton variant="secondary" @click="router.push(`/playlists/${pl.id}`)">
                                     Manage
+                                </BaseButton>
+                                <BaseButton variant="secondary"
+                                    :title="pl.isPublic ? 'Make private' : 'Share with family (public)'"
+                                    :aria-label="pl.isPublic ? 'Make private' : 'Make public'"
+                                    @click="togglePublic(pl)">
+                                    <Globe v-if="pl.isPublic" class="h-4 w-4 text-gemini-blue" />
+                                    <Lock v-else class="h-4 w-4 text-gemini-subtext" />
                                 </BaseButton>
                                 <BaseButton variant="secondary" aria-label="Rename playlist" title="Rename playlist"
                                     @click="startEdit(pl)">
