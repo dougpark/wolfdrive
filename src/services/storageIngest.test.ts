@@ -398,6 +398,51 @@ test('audio album playlists group multi-artist albums and artist playlists gathe
     const queenAlbum = await (await request(`/api/audio/${byName.get('01 - Bohemian.mp3')!.id}/album`)).json() as { filename: string }[]
     expect(queenAlbum.map((t) => t.filename)).toEqual(['01 - Bohemian.mp3'])
 
+    // Dedicated playlists: create across multiple artists/albums, prevent duplicates, reorder, remove, delete
+    const createdPlRes = await request('/api/playlists', 'POST', {
+        name: 'Road Trip',
+        description: 'Favorites for driving',
+        fileIds: [byName.get('01 - Bohemian.mp3')!.id, byName.get('01 - Intro.mp3')!.id],
+    })
+    expect(createdPlRes.status).toBe(201)
+    const pl = await createdPlRes.json() as { id: string; name: string; trackCount: number }
+    expect(pl.name).toBe('Road Trip')
+    expect(pl.trackCount).toBe(2)
+
+    // Adding a mix of duplicate and new tracks skips duplicates and preserves order
+    const addRes = await request(`/api/playlists/${pl.id}/tracks`, 'POST', {
+        fileIds: [byName.get('01 - Intro.mp3')!.id, byName.get('01 - Rocket.mp3')!.id],
+    })
+    expect(addRes.status).toBe(200)
+    expect(await addRes.json()).toEqual({ addedCount: 1, skippedDuplicates: 1, trackCount: 3 })
+
+    // Reorder tracks and verify persisted order
+    const reorderedIds = [
+        byName.get('01 - Rocket.mp3')!.id,
+        byName.get('01 - Bohemian.mp3')!.id,
+        byName.get('01 - Intro.mp3')!.id,
+    ]
+    const reorderRes = await request(`/api/playlists/${pl.id}/tracks/reorder`, 'PUT', { fileIds: reorderedIds })
+    expect(reorderRes.status).toBe(200)
+    const detailAfterReorder = await (await request(`/api/playlists/${pl.id}`)).json() as { tracks: { id: string }[] }
+    expect(detailAfterReorder.tracks.map((t) => t.id)).toEqual(reorderedIds)
+
+    // Remove a track and verify remaining tracks stay ordered
+    expect((await request(`/api/playlists/${pl.id}/tracks/${byName.get('01 - Bohemian.mp3')!.id}`, 'DELETE')).status).toBe(200)
+    const detailAfterRemove = await (await request(`/api/playlists/${pl.id}`)).json() as { tracks: { id: string }[]; trackCount: number }
+    expect(detailAfterRemove.trackCount).toBe(2)
+    expect(detailAfterRemove.tracks.map((t) => t.id)).toEqual([
+        byName.get('01 - Rocket.mp3')!.id,
+        byName.get('01 - Intro.mp3')!.id,
+    ])
+
+    // Search by artist: and album: qualifiers
+    const byArtistSearch = await (await request(`/api/files?directoryId=${folder.id}&search=${encodeURIComponent('artist:"Artist A"')}`)).json() as { filename: string }[]
+    expect(byArtistSearch.map((f) => f.filename).sort()).toEqual(['01 - Intro.mp3', '01 - Solo.mp3'])
+
+    expect((await request(`/api/playlists/${pl.id}`, 'DELETE')).status).toBe(200)
+    expect((await request(`/api/playlists/${pl.id}`)).status).toBe(404)
+
     expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
 })
 

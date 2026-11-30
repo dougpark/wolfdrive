@@ -6,6 +6,7 @@ import {
     ChevronLeft,
     ChevronRight,
     Info,
+    ListPlus,
     Music,
     Pause,
     Play,
@@ -17,9 +18,10 @@ import {
     X,
 } from 'lucide-vue-next'
 import StarRating from '@/components/common/StarRating.vue'
+import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { useMusicPlayer } from '@/composables/useMusicPlayer'
-import type { MediaFile } from '@/types/media'
+import type { MediaFile, PlaylistDetail } from '@/types/media'
 
 interface AudioMetadata {
     title: string
@@ -37,8 +39,11 @@ const originalTitle = document.title
 
 const isLoading = ref(true)
 const isSwitchingPlaylist = ref(false)
-const playlistMode = ref<'album' | 'artist'>('album')
+const playlistMode = ref<'album' | 'artist' | 'playlist'>('album')
+const activePlaylistId = ref<string | null>(null)
 const playlistLabel = ref('')
+const pickerFileIds = ref<string[] | null>(null)
+const pickerSubtitle = ref<string | undefined>(undefined)
 const errorMessage = ref('')
 const trackMeta = ref<AudioMetadata | null>(null)
 const artFailed = ref(false)
@@ -147,10 +152,32 @@ watch(metadataPanelTrack, (track) => {
     if (track) fetchMetadataPanelMeta(track.id)
 })
 
-async function loadAlbum() {
+async function loadInitialPlayback() {
     isLoading.value = true
     errorMessage.value = ''
     try {
+        const playlistId = typeof route.params.playlistId === 'string' ? route.params.playlistId : ''
+        if (playlistId) {
+            const res = await fetch(`/api/playlists/${encodeURIComponent(playlistId)}`)
+            if (!res.ok) throw new Error(`Playlist request failed: ${res.status}`)
+            const detail = await res.json() as PlaylistDetail
+            if (!detail.tracks.length) {
+                errorMessage.value = `Playlist "${detail.name}" has no songs yet.`
+                return
+            }
+            const requestedTrackId = typeof route.query.track === 'string' ? route.query.track : ''
+            const startIndex = requestedTrackId
+                ? Math.max(detail.tracks.findIndex((t) => t.id === requestedTrackId), 0)
+                : 0
+
+            activePlaylistId.value = detail.id
+            playlistMode.value = 'playlist'
+            playlistLabel.value = detail.name
+            load(detail.tracks, startIndex)
+            await fetchTrackMeta(detail.tracks[startIndex]!.id)
+            return
+        }
+
         const id = String(route.params.id || '')
         const [fileRes, albumRes] = await Promise.all([
             fetch(`/api/files/${encodeURIComponent(id)}`),
@@ -163,16 +190,47 @@ async function loadAlbum() {
         const tracks = await albumRes.json() as MediaFile[]
         const startIndex = Math.max(tracks.findIndex((t) => t.id === file.id), 0)
 
+        activePlaylistId.value = null
         playlistMode.value = 'album'
         load(tracks.length ? tracks : [file], startIndex)
         await fetchTrackMeta((tracks[startIndex] ?? file).id)
         playlistLabel.value = trackMeta.value?.album || (tracks[startIndex] ?? file).audioAlbum || 'Album'
     } catch (error) {
-        console.error('Failed to load album for playback:', error)
-        errorMessage.value = 'Unable to load this album for playback.'
+        console.error('Failed to load audio for playback:', error)
+        errorMessage.value = 'Unable to load audio for playback.'
     } finally {
         isLoading.value = false
     }
+}
+
+async function switchBackToSavedPlaylist() {
+    if (!activePlaylistId.value || isSwitchingPlaylist.value) return
+    isSwitchingPlaylist.value = true
+    try {
+        const res = await fetch(`/api/playlists/${encodeURIComponent(activePlaylistId.value)}`)
+        if (!res.ok) throw new Error(`Playlist request failed: ${res.status}`)
+        const detail = await res.json() as PlaylistDetail
+        if (!detail.tracks.length) return
+
+        const activeId = currentTrack()?.id
+        const keepIndex = activeId ? detail.tracks.findIndex((t) => t.id === activeId) : -1
+        const nextIndex = keepIndex >= 0 ? keepIndex : 0
+
+        playlistMode.value = 'playlist'
+        playlistLabel.value = detail.name
+        metadataPanelIndex.value = null
+        replacePlaylist(detail.tracks, nextIndex)
+    } catch (error) {
+        console.error('Failed to reload playlist:', error)
+    } finally {
+        isSwitchingPlaylist.value = false
+    }
+}
+
+function openPlaylistPicker(track: MediaFile | null) {
+    if (!track) return
+    pickerFileIds.value = [track.id]
+    pickerSubtitle.value = trackLabel(track)
 }
 
 async function switchToAlbum(seedTrack?: MediaFile) {
@@ -297,7 +355,7 @@ function onMetadataPanelKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-    loadAlbum()
+    loadInitialPlayback()
     document.addEventListener('keydown', onMetadataPanelKeydown)
 })
 
@@ -385,6 +443,12 @@ onBeforeUnmount(() => {
                                 :disabled="currentIndex >= playlist.length - 1" title="Next track" @click="next">
                                 <SkipForward class="h-5 w-5" />
                             </button>
+                            <button type="button"
+                                class="cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-blue"
+                                title="Add current song to playlist" aria-label="Add current song to playlist"
+                                @click="openPlaylistPicker(currentTrack())">
+                                <ListPlus class="h-5 w-5" />
+                            </button>
 
                             <div class="ml-auto flex items-center gap-2">
                                 <component :is="volumeIcon" class="h-4 w-4 text-gemini-subtext" />
@@ -400,7 +464,7 @@ onBeforeUnmount(() => {
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border px-6 py-4">
                     <div class="min-w-0">
                         <span class="text-sm font-semibold tracking-tight text-gemini-text">
-                            {{ playlistMode === 'album' ? 'Album' : 'Artist' }}
+                            {{ playlistMode === 'playlist' ? 'Playlist' : playlistMode === 'album' ? 'Album' : 'Artist' }}
                         </span>
                         <span v-if="playlistLabel" class="ml-2 text-sm text-gemini-subtext">
                             &middot; {{ playlistLabel }}
@@ -410,6 +474,13 @@ onBeforeUnmount(() => {
                         </span>
                     </div>
                     <div class="flex items-center gap-1 rounded-xl bg-gemini-surface p-1 text-xs font-medium">
+                        <button v-if="activePlaylistId" type="button"
+                            class="cursor-pointer rounded-lg px-3 py-1 transition-colors disabled:opacity-50"
+                            :class="playlistMode === 'playlist' ? 'bg-gemini-card text-gemini-blue shadow-xs' : 'text-gemini-subtext hover:text-gemini-text'"
+                            :disabled="isSwitchingPlaylist"
+                            @click="switchBackToSavedPlaylist()">
+                            Playlist
+                        </button>
                         <button type="button"
                             class="cursor-pointer rounded-lg px-3 py-1 transition-colors disabled:opacity-50"
                             :class="playlistMode === 'album' ? 'bg-gemini-card text-gemini-blue shadow-xs' : 'text-gemini-subtext hover:text-gemini-text'"
@@ -438,7 +509,21 @@ onBeforeUnmount(() => {
                                     :class="index === currentIndex ? 'font-semibold text-gemini-blue' : 'text-gemini-text'">
                                     {{ index + 1 }}. {{ trackLabel(track) }}
                                 </span>
-                                <span v-if="playlistMode === 'album' && hasMultipleArtists && track.audioArtist"
+                                <span v-if="playlistMode === 'playlist' && (track.audioArtist || track.audioAlbum)"
+                                    class="block truncate text-xs text-gemini-subtext">
+                                    <span v-if="track.audioArtist" class="hover:text-gemini-blue hover:underline"
+                                        title="Play all songs by this artist"
+                                        @click.stop="switchToArtist(track.audioArtist!, track)">
+                                        {{ track.audioArtist }}
+                                    </span>
+                                    <span v-if="track.audioArtist && track.audioAlbum"> &middot; </span>
+                                    <span v-if="track.audioAlbum" class="hover:text-gemini-blue hover:underline"
+                                        title="Play this album"
+                                        @click.stop="switchToAlbum(track)">
+                                        {{ track.audioAlbum }}
+                                    </span>
+                                </span>
+                                <span v-else-if="playlistMode === 'album' && hasMultipleArtists && track.audioArtist"
                                     class="block truncate text-xs text-gemini-subtext">
                                     <span class="hover:text-gemini-blue hover:underline"
                                         title="Play all songs by this artist"
@@ -463,6 +548,12 @@ onBeforeUnmount(() => {
                             <StarRating :rating="getRating(track)" interactive
                                 @rate="(value) => handleRate(track, value)" />
                         </div>
+                        <button type="button"
+                            class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
+                            :aria-label="`Add ${trackLabel(track)} to playlist`" title="Add to playlist"
+                            @click="openPlaylistPicker(track)">
+                            <ListPlus class="h-4 w-4" />
+                        </button>
                         <button type="button"
                             class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
                             :aria-label="`Show metadata for ${trackLabel(track)}`" title="Track metadata"
@@ -579,5 +670,10 @@ onBeforeUnmount(() => {
                 </footer>
             </section>
         </div>
+
+        <PlaylistPickerModal v-if="pickerFileIds"
+            :file-ids="pickerFileIds"
+            :subtitle="pickerSubtitle"
+            @close="pickerFileIds = null" />
     </main>
 </template>

@@ -20,6 +20,8 @@ import {
     fileTags,
     mediaDirectories,
     mediaFiles,
+    playlists,
+    playlistTracks,
     projects,
     readingState,
     researchAddresses,
@@ -1972,6 +1974,356 @@ app.get('/api/audio/:id/artist', async (c) => {
     const tracks = sortArtistTracks([...matchedById.values()])
     const tagsByFile = await attachTags(tracks.map((track) => track.id))
     return c.json(tracks.map((track) => ({ ...track, tags: tagsByFile.get(track.id) ?? [] })))
+})
+
+// --- Playlists API ---
+
+async function getPlaylistTracksWithMeta(playlistId: string, userId: string) {
+    const rows = await db
+        .select({
+            position: playlistTracks.position,
+            file: mediaFiles,
+        })
+        .from(playlistTracks)
+        .innerJoin(mediaFiles, eq(mediaFiles.id, playlistTracks.fileId))
+        .where(and(eq(playlistTracks.playlistId, playlistId), eq(mediaFiles.userId, userId)))
+        .orderBy(asc(playlistTracks.position))
+
+    const files = rows.map((row) => row.file)
+    const tagsByFile = await attachTags(files.map((f) => f.id))
+    return files.map((file) => ({
+        ...file,
+        tags: tagsByFile.get(file.id) ?? [],
+    }))
+}
+
+async function getPlaylistSummary(playlistId: string, userId: string) {
+    const [pl] = await db
+        .select()
+        .from(playlists)
+        .where(and(eq(playlists.id, playlistId), eq(playlists.userId, userId)))
+        .limit(1)
+    if (!pl) return null
+
+    const [agg] = await db
+        .select({
+            trackCount: sql<number>`count(*)`,
+            totalDurationSec: sql<number>`COALESCE(sum(${mediaFiles.audioDurationSec}), 0)`,
+        })
+        .from(playlistTracks)
+        .innerJoin(mediaFiles, eq(mediaFiles.id, playlistTracks.fileId))
+        .where(and(eq(playlistTracks.playlistId, playlistId), eq(mediaFiles.userId, userId)))
+
+    return {
+        id: pl.id,
+        name: pl.name,
+        description: pl.description ?? null,
+        trackCount: Number(agg?.trackCount ?? 0),
+        totalDurationSec: Number(agg?.totalDurationSec ?? 0),
+        createdAt: pl.createdAt ?? null,
+        updatedAt: pl.updatedAt ?? null,
+    }
+}
+
+// GET /api/playlists - List user's playlists with track counts and total durations
+app.get('/api/playlists', async (c) => {
+    const userId = c.get('userId')
+    const [allPlaylists, trackStats] = await Promise.all([
+        db
+            .select()
+            .from(playlists)
+            .where(eq(playlists.userId, userId))
+            .orderBy(desc(playlists.updatedAt), asc(playlists.name)),
+        db
+            .select({
+                playlistId: playlistTracks.playlistId,
+                trackCount: sql<number>`count(*)`,
+                totalDurationSec: sql<number>`COALESCE(sum(${mediaFiles.audioDurationSec}), 0)`,
+            })
+            .from(playlistTracks)
+            .innerJoin(mediaFiles, eq(mediaFiles.id, playlistTracks.fileId))
+            .where(eq(mediaFiles.userId, userId))
+            .groupBy(playlistTracks.playlistId),
+    ])
+
+    const statsById = new Map(trackStats.map((row) => [row.playlistId, row]))
+    return c.json(allPlaylists.map((pl) => {
+        const stat = statsById.get(pl.id)
+        return {
+            id: pl.id,
+            name: pl.name,
+            description: pl.description ?? null,
+            trackCount: Number(stat?.trackCount ?? 0),
+            totalDurationSec: Number(stat?.totalDurationSec ?? 0),
+            createdAt: pl.createdAt ?? null,
+            updatedAt: pl.updatedAt ?? null,
+        }
+    }))
+})
+
+// POST /api/playlists - Create a playlist, optionally seeded with initial audio fileIds
+app.post('/api/playlists', async (c) => {
+    const userId = c.get('userId')
+    const body = await c.req.json<{ name?: unknown; description?: unknown; fileIds?: unknown }>()
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    if (!name) return c.json({ error: 'Playlist name is required' }, 400)
+    const description = typeof body.description === 'string' ? (body.description.trim() || null) : null
+    const rawFileIds = Array.isArray(body.fileIds)
+        ? [...new Set(body.fileIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))]
+        : []
+
+    const now = new Date().toISOString()
+    const id = `pl_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+
+    let validIds: string[] = []
+    if (rawFileIds.length > 0) {
+        const owned = await db
+            .select({ id: mediaFiles.id })
+            .from(mediaFiles)
+            .where(and(
+                eq(mediaFiles.userId, userId),
+                eq(mediaFiles.mediaCategory, 'audio'),
+                inArray(mediaFiles.id, rawFileIds),
+            ))
+        const ownedSet = new Set(owned.map((row) => row.id))
+        validIds = rawFileIds.filter((fileId) => ownedSet.has(fileId))
+    }
+
+    db.transaction((tx) => {
+        tx.insert(playlists).values({
+            id,
+            userId,
+            name,
+            description,
+            createdAt: now,
+            updatedAt: now,
+        }).run()
+
+        validIds.forEach((fileId, index) => {
+            tx.insert(playlistTracks).values({
+                id: `plt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                playlistId: id,
+                fileId,
+                position: index,
+                addedAt: now,
+            }).run()
+        })
+    })
+
+    const summary = await getPlaylistSummary(id, userId)
+    return c.json(summary, 201)
+})
+
+// GET /api/playlists/:id - Playlist detail with ordered tracks
+app.get('/api/playlists/:id', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const summary = await getPlaylistSummary(id, userId)
+    if (!summary) return c.json({ error: 'Playlist not found' }, 404)
+
+    const tracks = await getPlaylistTracksWithMeta(id, userId)
+    return c.json({ ...summary, tracks })
+})
+
+// PATCH /api/playlists/:id - Rename or update description
+app.patch('/api/playlists/:id', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const [existing] = await db
+        .select()
+        .from(playlists)
+        .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Playlist not found' }, 404)
+
+    const body = await c.req.json<{ name?: unknown; description?: unknown }>()
+    const nextName = body.name !== undefined
+        ? (typeof body.name === 'string' ? body.name.trim() : '')
+        : existing.name
+    if (!nextName) return c.json({ error: 'Playlist name is required' }, 400)
+
+    const nextDescription = body.description !== undefined
+        ? (typeof body.description === 'string' ? (body.description.trim() || null) : null)
+        : existing.description
+
+    await db
+        .update(playlists)
+        .set({ name: nextName, description: nextDescription, updatedAt: new Date().toISOString() })
+        .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+
+    const summary = await getPlaylistSummary(id, userId)
+    return c.json(summary)
+})
+
+// DELETE /api/playlists/:id - Delete a playlist and its track entries
+app.delete('/api/playlists/:id', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const [existing] = await db
+        .select({ id: playlists.id })
+        .from(playlists)
+        .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Playlist not found' }, 404)
+
+    db.transaction((tx) => {
+        tx.delete(playlistTracks).where(eq(playlistTracks.playlistId, id)).run()
+        tx.delete(playlists).where(and(eq(playlists.id, id), eq(playlists.userId, userId))).run()
+    })
+
+    return c.json({ deleted: true, id })
+})
+
+// POST /api/playlists/:id/tracks - Append audio tracks (preventing duplicates)
+app.post('/api/playlists/:id/tracks', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const [existing] = await db
+        .select({ id: playlists.id })
+        .from(playlists)
+        .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Playlist not found' }, 404)
+
+    const body = await c.req.json<{ fileIds?: unknown }>()
+    if (!Array.isArray(body.fileIds)) return c.json({ error: 'fileIds array is required' }, 400)
+    const requested = [...new Set(body.fileIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0))]
+    if (requested.length === 0) return c.json({ error: 'At least one fileId is required' }, 400)
+
+    const [ownedAudio, currentRows] = await Promise.all([
+        db
+            .select({ id: mediaFiles.id })
+            .from(mediaFiles)
+            .where(and(
+                eq(mediaFiles.userId, userId),
+                eq(mediaFiles.mediaCategory, 'audio'),
+                inArray(mediaFiles.id, requested),
+            )),
+        db
+            .select({ fileId: playlistTracks.fileId, position: playlistTracks.position })
+            .from(playlistTracks)
+            .where(eq(playlistTracks.playlistId, id)),
+    ])
+
+    const ownedSet = new Set(ownedAudio.map((row) => row.id))
+    const existingSet = new Set(currentRows.map((row) => row.fileId))
+    let nextPos = currentRows.reduce((max, row) => Math.max(max, row.position), -1) + 1
+
+    const validRequested = requested.filter((fileId) => ownedSet.has(fileId))
+    const toInsert = validRequested.filter((fileId) => !existingSet.has(fileId))
+    const skippedDuplicates = validRequested.length - toInsert.length
+    const now = new Date().toISOString()
+
+    if (toInsert.length > 0) {
+        db.transaction((tx) => {
+            for (const fileId of toInsert) {
+                tx.insert(playlistTracks).values({
+                    id: `plt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                    playlistId: id,
+                    fileId,
+                    position: nextPos++,
+                    addedAt: now,
+                }).run()
+            }
+            tx.update(playlists)
+                .set({ updatedAt: now })
+                .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+                .run()
+        })
+    }
+
+    return c.json({
+        addedCount: toInsert.length,
+        skippedDuplicates,
+        trackCount: currentRows.length + toInsert.length,
+    })
+})
+
+// DELETE /api/playlists/:id/tracks/:fileId - Remove a track and compact positions
+app.delete('/api/playlists/:id/tracks/:fileId', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const fileId = c.req.param('fileId')
+    const [existing] = await db
+        .select({ id: playlists.id })
+        .from(playlists)
+        .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Playlist not found' }, 404)
+
+    const now = new Date().toISOString()
+    db.transaction((tx) => {
+        tx.delete(playlistTracks)
+            .where(and(eq(playlistTracks.playlistId, id), eq(playlistTracks.fileId, fileId)))
+            .run()
+
+        const remaining = tx
+            .select({ id: playlistTracks.id })
+            .from(playlistTracks)
+            .where(eq(playlistTracks.playlistId, id))
+            .orderBy(asc(playlistTracks.position))
+            .all()
+
+        remaining.forEach((row, index) => {
+            tx.update(playlistTracks)
+                .set({ position: index })
+                .where(eq(playlistTracks.id, row.id))
+                .run()
+        })
+
+        tx.update(playlists)
+            .set({ updatedAt: now })
+            .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+            .run()
+    })
+
+    return c.json({ removed: true, fileId })
+})
+
+// PUT /api/playlists/:id/tracks/reorder - Persist a new track order
+app.put('/api/playlists/:id/tracks/reorder', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const [existing] = await db
+        .select({ id: playlists.id })
+        .from(playlists)
+        .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+        .limit(1)
+    if (!existing) return c.json({ error: 'Playlist not found' }, 404)
+
+    const body = await c.req.json<{ fileIds?: unknown }>()
+    if (!Array.isArray(body.fileIds)) return c.json({ error: 'fileIds array is required' }, 400)
+    const orderedIds = body.fileIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+    if (new Set(orderedIds).size !== orderedIds.length) {
+        return c.json({ error: 'Duplicate fileIds are not allowed' }, 400)
+    }
+
+    const currentRows = await db
+        .select({ id: playlistTracks.id, fileId: playlistTracks.fileId })
+        .from(playlistTracks)
+        .where(eq(playlistTracks.playlistId, id))
+
+    const currentByFileId = new Map(currentRows.map((row) => [row.fileId, row.id]))
+    if (orderedIds.length !== currentRows.length || orderedIds.some((fileId) => !currentByFileId.has(fileId))) {
+        return c.json({ error: 'fileIds must match the exact set of tracks in this playlist' }, 400)
+    }
+
+    const now = new Date().toISOString()
+    db.transaction((tx) => {
+        orderedIds.forEach((fileId, index) => {
+            tx.update(playlistTracks)
+                .set({ position: index })
+                .where(eq(playlistTracks.id, currentByFileId.get(fileId)!))
+                .run()
+        })
+        tx.update(playlists)
+            .set({ updatedAt: now })
+            .where(and(eq(playlists.id, id), eq(playlists.userId, userId)))
+            .run()
+    })
+
+    const tracks = await getPlaylistTracksWithMeta(id, userId)
+    return c.json({ tracks })
 })
 
 // GET /api/stats - Fetch count breakdown across categories

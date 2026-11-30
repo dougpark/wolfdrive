@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, Download, ExternalLink, MessageSquareText, MoreVertical, PlayCircle, Star, Tag as TagIcon, Tags } from 'lucide-vue-next'
+import { ChevronLeft, Download, ExternalLink, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Star, Tag as TagIcon, Tags } from 'lucide-vue-next'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
 import { getRating, setRating } from '@/composables/useFileRating'
 import StarRating from '@/components/common/StarRating.vue'
@@ -17,6 +17,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
     (e: 'edit-categories'): void
     (e: 'edit-tags'): void
+    (e: 'add-to-playlist'): void
 }>()
 
 // Menu/submenu width constants (must match the Tailwind w-48/w-40 classes below) —
@@ -144,6 +145,11 @@ function editTags() {
     closeMenu()
 }
 
+function addToPlaylist() {
+    emit('add-to-playlist')
+    closeMenu()
+}
+
 onMounted(() => {
     document.addEventListener('click', handleDocumentClick)
     document.addEventListener('keydown', handleKeydown)
@@ -186,6 +192,12 @@ onBeforeUnmount(() => {
                     role="menuitem" @click="playAlbum">
                     <PlayCircle class="h-4 w-4 text-gemini-subtext" />
                     <span>Play</span>
+                </button>
+                <button v-if="props.file.mediaCategory === 'audio'" type="button"
+                    class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"
+                    role="menuitem" @click="addToPlaylist">
+                    <ListPlus class="h-4 w-4 text-gemini-subtext" />
+                    <span>Add to playlist</span>
                 </button>
                 <button type="button"
                     class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"

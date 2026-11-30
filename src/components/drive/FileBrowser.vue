@@ -10,6 +10,7 @@ import TagPickerModal from '@/components/common/TagPickerModal.vue'
 import TagFilterDropdown from '@/components/common/TagFilterDropdown.vue'
 import BatchTagPanel from '@/components/common/BatchTagPanel.vue'
 import BatchCategoryPanel, { type BatchFilterPayload } from '@/components/common/BatchCategoryPanel.vue'
+import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
 import FilePreviewOverlay from '@/components/viewers/FilePreviewOverlay.vue'
 import StarRating from '@/components/common/StarRating.vue'
 import { getRating, isRatingTag, setRating } from '@/composables/useFileRating'
@@ -20,7 +21,7 @@ import {
     getCategoryIcon,
     resolveCategoryIcon,
 } from '@/config/libraryCategories'
-import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes, Folder, HelpCircle } from 'lucide-vue-next'
+import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes, Folder, HelpCircle, ListPlus } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
     categoryId?: string
@@ -131,6 +132,26 @@ const lastSelectedIndex = ref<number | null>(null)
 const selectAllMatching = ref(false)
 const isBatchTagPanelOpen = ref(false)
 const isBatchCategoryPanelOpen = ref(false)
+/** Audio file IDs currently being added to a playlist via PlaylistPickerModal. */
+const playlistModalFileIds = ref<string[] | null>(null)
+const playlistModalSubtitle = ref<string | undefined>(undefined)
+
+const selectedAudioFileIds = computed(() =>
+    files.value
+        .filter((f) => selectedFileIds.value.has(f.id) && f.mediaCategory === 'audio')
+        .map((f) => f.id),
+)
+
+function openPlaylistPickerForFile(file: MediaFile) {
+    playlistModalFileIds.value = [file.id]
+    playlistModalSubtitle.value = file.audioTitle || file.filename
+}
+
+function openPlaylistPickerForSelection() {
+    if (selectedAudioFileIds.value.length === 0) return
+    playlistModalFileIds.value = [...selectedAudioFileIds.value]
+    playlistModalSubtitle.value = undefined
+}
 const isAllSelected = computed(() =>
     files.value.length > 0 && selectedFileIds.value.size === files.value.length,
 )
@@ -433,7 +454,7 @@ function handleGlobalKeydown(event: KeyboardEvent) {
         isSearchHelpOpen.value = false
         return
     }
-    if (event.key === 'Escape' && selectedFileIds.value.size > 0 && !isBatchCategoryPanelOpen.value && !isBatchTagPanelOpen.value && !editingFile.value && !editingTagsFile.value && !previewFile.value) {
+    if (event.key === 'Escape' && selectedFileIds.value.size > 0 && !isBatchCategoryPanelOpen.value && !isBatchTagPanelOpen.value && !editingFile.value && !editingTagsFile.value && !previewFile.value && !playlistModalFileIds.value) {
         deselectAll()
     }
 }
@@ -688,6 +709,12 @@ onBeforeUnmount(() => {
                                 <Boxes class="h-4 w-4" />
                                 Assign category
                             </button>
+                            <button v-if="!selectAllMatching && selectedAudioFileIds.length > 0" type="button"
+                                class="flex cursor-pointer items-center gap-2 rounded-lg bg-gemini-card px-3 py-1.5 text-sm font-medium text-gemini-blue border border-gemini-blue/30 transition-colors hover:bg-gemini-surface"
+                                @click="openPlaylistPickerForSelection">
+                                <ListPlus class="h-4 w-4" />
+                                Add to playlist
+                            </button>
                             <button v-if="!selectAllMatching" type="button"
                                 class="flex cursor-pointer items-center gap-2 rounded-lg bg-gemini-card px-3 py-1.5 text-sm font-medium text-gemini-blue border border-gemini-blue/30 transition-colors hover:bg-gemini-surface"
                                 @click="isBatchTagPanelOpen = true">
@@ -881,7 +908,8 @@ onBeforeUnmount(() => {
                                 <Eye class="h-4 w-4" />
                             </button>
                             <FileActionsMenu :file="row.file" @edit-categories="editingFile = row.file"
-                                @edit-tags="editingTagsFile = row.file" />
+                                @edit-tags="editingTagsFile = row.file"
+                                @add-to-playlist="openPlaylistPickerForFile(row.file)" />
                         </div>
                     </div>
                 </div>
@@ -909,5 +937,10 @@ onBeforeUnmount(() => {
             :target-count="effectiveSelectedCount"
             :distribution-summary="selectionCategorySummary"
             @close="isBatchCategoryPanelOpen = false" @changed="handleBatchCategoriesChanged" />
+
+        <PlaylistPickerModal v-if="playlistModalFileIds"
+            :file-ids="playlistModalFileIds"
+            :subtitle="playlistModalSubtitle"
+            @close="playlistModalFileIds = null" />
     </div>
 </template>

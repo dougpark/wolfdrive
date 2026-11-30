@@ -46,6 +46,20 @@ export interface Project {
     updatedAt: string | null
 }
 
+export interface Playlist {
+    id: string
+    name: string
+    description: string | null
+    trackCount: number
+    totalDurationSec: number
+    createdAt: string | null
+    updatedAt: string | null
+}
+
+export interface PlaylistDetail extends Playlist {
+    tracks: MediaFile[]
+}
+
 export interface MediaFile {
     id: string
     directoryId?: string

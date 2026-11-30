@@ -9,6 +9,7 @@ import {
     Folder,
     FolderCog,
     Info,
+    ListMusic,
     Settings,
     SlidersHorizontal,
     Sparkles,
@@ -162,6 +163,16 @@ onUnmounted(() => {
                 ]">
                 <Folder class="h-4 w-4 shrink-0" />
                 <span class="hidden md:inline">Files</span>
+            </RouterLink>
+
+            <RouterLink to="/playlists" aria-label="Playlists" title="Playlists"
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                    route.path.startsWith('/playlists')
+                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                ]">
+                <ListMusic class="h-4 w-4 shrink-0" />
+                <span class="hidden md:inline">Playlists</span>
             </RouterLink>
 
             <RouterLink v-for="cat in allCategories" :key="cat.id" :to="`/categories/${cat.slug}`"

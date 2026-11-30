@@ -223,6 +223,29 @@ export const fileTags = sqliteTable('file_tags', {
     index('file_tags_tag_id_idx').on(table.tagId),
 ])
 
+// 3d. User-created music playlists with explicit track ordering and duplicate prevention.
+export const playlists = sqliteTable('playlists', {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('playlists_user_name_idx').on(table.userId, table.name),
+])
+
+export const playlistTracks = sqliteTable('playlist_tracks', {
+    id: text('id').primaryKey(),
+    playlistId: text('playlist_id').notNull().references(() => playlists.id, { onDelete: 'cascade' }),
+    fileId: text('file_id').notNull().references(() => mediaFiles.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull(),
+    addedAt: text('added_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('playlist_tracks_playlist_file_idx').on(table.playlistId, table.fileId),
+    index('playlist_tracks_playlist_position_idx').on(table.playlistId, table.position),
+])
+
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.
 export const appSettings = sqliteTable('app_settings', {
     key: text('key').primaryKey(), // e.g., 'ignore_patterns'

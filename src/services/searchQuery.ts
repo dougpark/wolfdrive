@@ -1,7 +1,7 @@
 import { and, eq, isNull, not, or, sql, type SQL } from 'drizzle-orm'
 import { categories, fileTags, mediaFiles, tags } from '../db/schema'
 
-export type SearchField = 'tag' | 'ext' | 'cat' | 'path' | 'name'
+export type SearchField = 'tag' | 'ext' | 'cat' | 'path' | 'name' | 'artist' | 'album'
 
 export type SearchNode =
     | { type: 'term'; value: string }
@@ -28,6 +28,8 @@ const FIELD_ALIASES: Record<string, SearchField> = {
     path: 'path',
     in: 'path',
     name: 'name',
+    artist: 'artist',
+    album: 'album',
 }
 
 function readQuoted(input: string, start: number): { value: string; next: number } {
@@ -261,6 +263,9 @@ function compileNode(userId: string, node: SearchNode): SQL {
                 sql`${mediaFiles.relativePath} LIKE ${pattern} ESCAPE '\\'`,
                 sql`${mediaFiles.path} LIKE ${pattern} ESCAPE '\\'`,
                 sql`COALESCE(${mediaFiles.aiSummary}, '') LIKE ${pattern} ESCAPE '\\'`,
+                sql`COALESCE(${mediaFiles.audioTitle}, '') LIKE ${pattern} ESCAPE '\\'`,
+                sql`COALESCE(${mediaFiles.audioArtist}, '') LIKE ${pattern} ESCAPE '\\'`,
+                sql`COALESCE(${mediaFiles.audioAlbum}, '') LIKE ${pattern} ESCAPE '\\'`,
                 sql`EXISTS (SELECT 1 FROM json_each(${mediaFiles.aiTags}) WHERE json_each.value LIKE ${pattern} ESCAPE '\\')`,
                 sql`EXISTS (
                     SELECT 1 FROM ${fileTags}
@@ -311,6 +316,17 @@ function compileNode(userId: string, node: SearchNode): SQL {
                 case 'name': {
                     const pattern = likePattern(val)
                     return sql`${mediaFiles.filename} LIKE ${pattern} ESCAPE '\\'`
+                }
+                case 'artist': {
+                    const pattern = likePattern(val)
+                    return or(
+                        sql`COALESCE(${mediaFiles.audioArtist}, '') LIKE ${pattern} ESCAPE '\\'`,
+                        sql`COALESCE(${mediaFiles.audioAlbumArtist}, '') LIKE ${pattern} ESCAPE '\\'`,
+                    )!
+                }
+                case 'album': {
+                    const pattern = likePattern(val)
+                    return sql`COALESCE(${mediaFiles.audioAlbum}, '') LIKE ${pattern} ESCAPE '\\'`
                 }
             }
         }
