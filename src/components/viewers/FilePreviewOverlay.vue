@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/preview.css'
-import { ChevronLeft, ChevronRight, X } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, Lock, X } from 'lucide-vue-next'
 import FileActionsMenu from '@/components/common/FileActionsMenu.vue'
 import type { MediaFile } from '@/types/media'
 
 const EpubPreview = defineAsyncComponent(() => import('@/components/viewers/EpubPreview.vue'))
+
+const KINDLE_DRM_EXTENSIONS = new Set(['azw', 'azw3'])
 
 const props = defineProps<{
     file: MediaFile
@@ -28,6 +30,7 @@ const emit = defineEmits<{
 }>()
 
 const rootEl = ref<HTMLElement | null>(null)
+const isKindleDrmFile = computed(() => KINDLE_DRM_EXTENSIONS.has(props.file.extension.toLowerCase()))
 
 function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') emit('close')
@@ -87,6 +90,21 @@ onMounted(() => {
                     class="h-full overflow-auto overscroll-contain rounded-xl bg-gemini-surface p-4 font-mono text-sm text-gemini-text whitespace-pre-wrap">{{ props.isTextLoading ? 'Loading preview...' : props.textContent }}</pre>
                 <EpubPreview v-else-if="props.file.mediaCategory === 'epub'" :url="`/api/stream/${props.file.id}`"
                     :file-id="props.file.id" :isDark="props.isDark" @progress="(p) => emit('progress', p)" />
+                <div v-else-if="isKindleDrmFile"
+                    class="flex h-full w-full items-center justify-center rounded-xl border border-gemini-border bg-gemini-card p-8">
+                    <div class="max-w-md text-center space-y-3">
+                        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gemini-surface text-gemini-subtext">
+                            <Lock class="h-6 w-6" />
+                        </div>
+                        <h3 class="text-lg font-semibold tracking-tight text-gemini-text">
+                            This file has DRM and can't be viewed
+                        </h3>
+                        <p class="text-sm leading-relaxed text-gemini-subtext">
+                            Kindle <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-xs text-gemini-text">.{{ props.file.extension.toLowerCase() }}</code>
+                            files are protected by DRM and cannot be previewed in WolfDrive. You can still download the file from the actions menu above.
+                        </p>
+                    </div>
+                </div>
                 <iframe v-else :src="`/api/stream/${props.file.id}`" :title="props.file.filename"
                     class="h-full w-full rounded-xl border border-gemini-border bg-gemini-card"
                     style="color-scheme: light"></iframe>

@@ -12,6 +12,6 @@
 # Lumin Bookmarks
 - Pull down bookmarks from Lumin on regular basis
 
-# Music Playlist
-- with tags? 
+# DONE Music Playlist
+- dedicated system for managing music playlists
 
