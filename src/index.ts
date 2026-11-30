@@ -34,6 +34,7 @@ import {
 import { createStatusApi } from './services/statusApi'
 import { createScanScheduler } from './services/scanScheduler'
 import { acceptIgnorePreview, createIgnorePreview, discardIgnorePreview, getIgnorePreviewPage, IgnoreReviewError } from './services/ignoreReview'
+import { buildSearchCondition } from './services/searchQuery'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -487,18 +488,8 @@ async function buildFileFilterConditions(
         conditions.push(inArray(mediaFiles.mediaCategory, requestedMediaCategories))
     }
 
-    const trimmedSearch = filter.search?.trim()
-    if (trimmedSearch) {
-        const searchPattern = `%${trimmedSearch}%`
-        const searchCondition = or(
-            like(mediaFiles.filename, searchPattern),
-            like(mediaFiles.relativePath, searchPattern),
-            like(mediaFiles.path, searchPattern),
-            like(mediaFiles.aiSummary, searchPattern),
-            sql`EXISTS (SELECT 1 FROM json_each(${mediaFiles.aiTags}) WHERE json_each.value LIKE ${searchPattern})`,
-        )
-        if (searchCondition) conditions.push(searchCondition)
-    }
+    const searchCondition = buildSearchCondition(userId, filter.search)
+    if (searchCondition) conditions.push(searchCondition)
 
     const requestedTagIds = (filter.tagIds ?? []).map((v) => v.trim()).filter(Boolean)
     const tagMode = filter.tagMode === 'any' ? 'any' : 'all'

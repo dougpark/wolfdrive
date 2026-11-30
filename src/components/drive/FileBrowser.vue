@@ -20,7 +20,7 @@ import {
     getCategoryIcon,
     resolveCategoryIcon,
 } from '@/config/libraryCategories'
-import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes, Folder } from 'lucide-vue-next'
+import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes, Folder, HelpCircle } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
     categoryId?: string
@@ -75,6 +75,8 @@ const totalMatchCount = ref(0)
 const isLoading = ref(true)
 const hasLoadedOnce = ref(false)
 const searchQuery = ref('')
+const isSearchHelpOpen = ref(false)
+const searchBoxRef = ref<HTMLElement | null>(null)
 const selectedFilter = ref<string>('all')
 const selectedTagIds = ref<Set<string>>(new Set())
 const excludedTagIds = ref<Set<string>>(new Set())
@@ -427,19 +429,31 @@ onDeactivated(() => {
 })
 
 function handleGlobalKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && isSearchHelpOpen.value) {
+        isSearchHelpOpen.value = false
+        return
+    }
     if (event.key === 'Escape' && selectedFileIds.value.size > 0 && !isBatchCategoryPanelOpen.value && !isBatchTagPanelOpen.value && !editingFile.value && !editingTagsFile.value && !previewFile.value) {
         deselectAll()
+    }
+}
+
+function handleDocumentClick(event: MouseEvent) {
+    if (isSearchHelpOpen.value && !searchBoxRef.value?.contains(event.target as Node)) {
+        isSearchHelpOpen.value = false
     }
 }
 
 onMounted(() => {
     window.addEventListener('wolfdrive:file-tags-updated', handleFileTagsUpdated)
     document.addEventListener('keydown', handleGlobalKeydown)
+    document.addEventListener('click', handleDocumentClick)
 })
 
 onBeforeUnmount(() => {
     window.removeEventListener('wolfdrive:file-tags-updated', handleFileTagsUpdated)
     document.removeEventListener('keydown', handleGlobalKeydown)
+    document.removeEventListener('click', handleDocumentClick)
 })
 
 // --- List-view row virtualization: up to 1000 rows would otherwise all mount at once ---
@@ -542,18 +556,59 @@ onBeforeUnmount(() => {
                                 {{ viewLabel }}
                             </h1>
 
-                            <div class="relative flex-1 max-w-lg">
+                            <div ref="searchBoxRef" class="relative flex-1 max-w-lg">
                                 <Search
                                     class="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-gemini-subtext" />
                                 <input v-model="searchQuery" type="text"
                                     :placeholder="`Search ${viewLabel.toLowerCase()}...`"
-                                    class="w-full bg-gemini-card border border-gemini-border rounded-xl pl-10 pr-10 py-2.5 text-sm text-gemini-text placeholder:text-gemini-subtext focus:outline-none focus:border-gemini-blue transition-colors"
+                                    :class="searchQuery ? 'pr-16' : 'pr-10'"
+                                    class="w-full bg-gemini-card border border-gemini-border rounded-xl pl-10 py-2.5 text-sm text-gemini-text placeholder:text-gemini-subtext focus:outline-none focus:border-gemini-blue transition-colors"
                                     @keydown.esc="clearSearch" />
-                                <button v-if="searchQuery" type="button" aria-label="Clear search" title="Clear search"
-                                    class="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-lg p-1 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text"
-                                    @click="clearSearch">
-                                    <X class="h-4 w-4" />
-                                </button>
+                                <div class="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                                    <button v-if="searchQuery" type="button" aria-label="Clear search" title="Clear search"
+                                        class="cursor-pointer rounded-lg p-1 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text"
+                                        @click="clearSearch">
+                                        <X class="h-4 w-4" />
+                                    </button>
+                                    <button type="button" aria-label="Search syntax help" title="Search syntax help"
+                                        :aria-expanded="isSearchHelpOpen"
+                                        class="cursor-pointer rounded-lg p-1 transition-colors hover:bg-gemini-surface hover:text-gemini-text"
+                                        :class="isSearchHelpOpen ? 'bg-gemini-surface text-gemini-blue' : 'text-gemini-subtext'"
+                                        @click.stop="isSearchHelpOpen = !isSearchHelpOpen">
+                                        <HelpCircle class="h-4 w-4" />
+                                    </button>
+                                </div>
+
+                                <div v-if="isSearchHelpOpen"
+                                    class="absolute left-0 top-full z-50 mt-2 w-80 sm:w-96 rounded-xl border border-gemini-border bg-gemini-card p-4 text-xs text-gemini-text shadow-[0_8px_24px_rgba(0,0,0,0.12)] space-y-3">
+                                    <div class="flex items-center justify-between">
+                                        <span class="font-semibold text-gemini-text">Search syntax</span>
+                                        <span class="text-[11px] text-gemini-subtext">Operators must be UPPERCASE</span>
+                                    </div>
+                                    <div class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 items-baseline">
+                                        <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-[11px] text-gemini-blue">a b</code>
+                                        <span class="text-gemini-subtext">Match both (same as <code class="font-mono text-gemini-text">a AND b</code>)</span>
+                                        <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-[11px] text-gemini-blue">a OR b</code>
+                                        <span class="text-gemini-subtext">Match either term</span>
+                                        <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-[11px] text-gemini-blue">-term</code>
+                                        <span class="text-gemini-subtext">Exclude term (or <code class="font-mono text-gemini-text">NOT term</code>)</span>
+                                        <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-[11px] text-gemini-blue">"exact phrase"</code>
+                                        <span class="text-gemini-subtext">Match exact phrase</span>
+                                        <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-[11px] text-gemini-blue">(a OR b) -c</code>
+                                        <span class="text-gemini-subtext">Group boolean expressions</span>
+                                    </div>
+                                    <div class="border-t border-gemini-border pt-2.5 space-y-1">
+                                        <div class="font-medium text-gemini-text">Field filters</div>
+                                        <div class="flex flex-wrap gap-1.5 font-mono text-[11px] text-gemini-blue">
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">tag:5-Star</code>
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">-tag:1-Star</code>
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">ext:pdf</code>
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">cat:books</code>
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">path:2025</code>
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">name:invoice</code>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
                         </div>
 

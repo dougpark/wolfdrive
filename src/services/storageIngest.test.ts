@@ -338,6 +338,19 @@ test('excludeTags filters out files with excluded tags while keeping untagged an
     const neitherStar = await (await request(`/api/files?directoryId=${folder.id}&excludeTags=${oneStar.id},${fiveStar.id}`)).json() as { filename: string }[]
     expect(neitherStar.map((f) => f.filename)).toEqual(['untagged.txt'])
 
+    // Boolean search query: OR, NOT, -, quotes, parentheses, and field qualifiers (including rows with NULL ai_summary)
+    const searchOr = await (await request(`/api/files?directoryId=${folder.id}&search=${encodeURIComponent('one-star OR untagged')}`)).json() as { filename: string }[]
+    expect(searchOr.map((f) => f.filename).sort()).toEqual(['one-star.txt', 'untagged.txt'])
+
+    const searchNotTag = await (await request(`/api/files?directoryId=${folder.id}&search=${encodeURIComponent('-tag:1-Star')}`)).json() as { filename: string }[]
+    expect(searchNotTag.map((f) => f.filename).sort()).toEqual(['five-star.txt', 'untagged.txt'])
+
+    const searchNotPlain = await (await request(`/api/files?directoryId=${folder.id}&search=${encodeURIComponent('NOT 1-Star')}`)).json() as { filename: string }[]
+    expect(searchNotPlain.map((f) => f.filename).sort()).toEqual(['five-star.txt', 'untagged.txt'])
+
+    const searchGrouped = await (await request(`/api/files?directoryId=${folder.id}&search=${encodeURIComponent('(tag:Favorite OR untagged) -tag:1-Star ext:txt')}`)).json() as { filename: string }[]
+    expect(searchGrouped.map((f) => f.filename).sort()).toEqual(['five-star.txt', 'untagged.txt'])
+
     expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
 })
 
