@@ -302,4 +302,31 @@ describe('OpenSubsonic API', () => {
         expect(sarahAfterDelete.error.code).toBe(40)
         expect((await callJson('getPlaylist.view', { id: sarahOwn.playlist.id })).status).toBe('failed')
     })
+
+    test('supports getSimilarSongs, getSimilarSongs2, and getTopSongs', async () => {
+        // Seed by song (file_t1 by Artist A on Soundtrack): excludes file_t1 itself, returns Artist A & co-artist songs
+        const simSong = await callJson('getSimilarSongs2.view', { id: 'file_t1', count: '10' })
+        expect(simSong.status).toBe('ok')
+        const simIds = simSong.similarSongs2.song.map((s: any) => s.id)
+        expect(simIds).not.toContain('file_t1')
+        expect(simIds).toContain('file_t3') // same artist (Artist A)
+        expect(simIds).toContain('file_t2') // co-occurring artist on Soundtrack
+
+        // Seed by artist ID via getSimilarSongs (v1 wrapper)
+        const artistsRes = await callJson('getArtists.view')
+        const artistA = artistsRes.artists.index.flatMap((i: any) => i.artist).find((a: any) => a.name === 'Artist A')
+        const simArtist = await callJson('getSimilarSongs.view', { id: artistA.id, count: '2' })
+        expect(simArtist.status).toBe('ok')
+        expect(simArtist.similarSongs.song.length).toBe(2)
+
+        // Unknown ID returns error 70
+        const missingSim = await callJson('getSimilarSongs2.view', { id: 'file_does_not_exist' })
+        expect(missingSim.status).toBe('failed')
+        expect(missingSim.error.code).toBe(70)
+
+        // getTopSongs ranks Artist A's 5-star/starred song (file_t3) ahead of unrated file_t1
+        const top = await callJson('getTopSongs.view', { artist: 'Artist A', count: '10' })
+        expect(top.status).toBe('ok')
+        expect(top.topSongs.song.map((s: any) => s.id)).toEqual(['file_t3', 'file_t1'])
+    })
 })
