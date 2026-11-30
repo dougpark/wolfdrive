@@ -2167,6 +2167,68 @@ app.post('/api/playlists', async (c) => {
     return c.json(summary, 201)
 })
 
+// POST /api/playlists/instant - Create a playlist seeded by a song + similar tracks (same logic as getSimilarSongs2)
+app.post('/api/playlists/instant', async (c) => {
+    const userId = c.get('userId')
+    const body = await c.req.json<{ fileId?: unknown; count?: unknown }>()
+    const fileId = typeof body.fileId === 'string' ? body.fileId.trim() : ''
+    if (!fileId) return c.json({ error: 'fileId is required' }, 400)
+
+    const [seedFile] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, fileId), eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+        .limit(1)
+    if (!seedFile) return c.json({ error: 'Audio file not found' }, 404)
+
+    const rawCount = typeof body.count === 'number' ? Math.trunc(body.count) : 25
+    const count = Math.min(Math.max(Number.isFinite(rawCount) ? rawCount : 25, 1), 100)
+    const similar = await openSubsonicApi.findSimilarTracks(userId, seedFile.id, count) ?? []
+
+    const trackIds: string[] = [seedFile.id]
+    const seen = new Set<string>([seedFile.id])
+    for (const track of similar) {
+        if (!seen.has(track.row.id)) {
+            seen.add(track.row.id)
+            trackIds.push(track.row.id)
+        }
+    }
+
+    const nowDate = new Date()
+    const yyyy = nowDate.getFullYear()
+    const mm = String(nowDate.getMonth() + 1).padStart(2, '0')
+    const dd = String(nowDate.getDate()).padStart(2, '0')
+    const songTitle = seedFile.audioTitle?.trim() || seedFile.filename.replace(/\.[^.]+$/, '')
+    const name = `${songTitle} ${yyyy}-${mm}-${dd}`
+    const now = nowDate.toISOString()
+    const id = `pl_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
+
+    db.transaction((tx) => {
+        tx.insert(playlists).values({
+            id,
+            userId,
+            name,
+            description: `Instant playlist based on ${songTitle}`,
+            isPublic: false,
+            createdAt: now,
+            updatedAt: now,
+        }).run()
+
+        trackIds.forEach((trackFileId, index) => {
+            tx.insert(playlistTracks).values({
+                id: `plt_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+                playlistId: id,
+                fileId: trackFileId,
+                position: index,
+                addedAt: now,
+            }).run()
+        })
+    })
+
+    const summary = await getPlaylistSummary(id, userId)
+    return c.json(summary, 201)
+})
+
 // GET /api/playlists/:id - Playlist detail with ordered tracks
 app.get('/api/playlists/:id', async (c) => {
     const userId = c.get('userId')

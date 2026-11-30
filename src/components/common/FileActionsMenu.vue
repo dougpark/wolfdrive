@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, Download, ExternalLink, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Star, Tag as TagIcon, Tags } from 'lucide-vue-next'
+import { ChevronLeft, Download, ExternalLink, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Sparkles, Star, Tag as TagIcon, Tags } from 'lucide-vue-next'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
 import { getRating, setRating } from '@/composables/useFileRating'
+import { usePlaylists } from '@/composables/usePlaylists'
 import StarRating from '@/components/common/StarRating.vue'
 import type { MediaFile } from '@/types/media'
 
@@ -42,6 +43,8 @@ const streamUrl = computed(() => `/api/stream/${encodeURIComponent(props.file.id
 const previewUrl = computed(() => `/preview/${encodeURIComponent(props.file.id)}`)
 const currentRating = computed(() => getRating(props.file))
 const { open: openAiPanel } = useAiChatPanel()
+const { createInstantPlaylist } = usePlaylists()
+const isCreatingInstant = ref(false)
 
 function positionMenu() {
     const trigger = triggerEl.value
@@ -150,6 +153,20 @@ function addToPlaylist() {
     closeMenu()
 }
 
+async function createInstant() {
+    if (isCreatingInstant.value) return
+    isCreatingInstant.value = true
+    try {
+        const res = await createInstantPlaylist(props.file.id)
+        closeMenu()
+        if (res.playlist) {
+            router.push(`/playlists/${res.playlist.id}`)
+        }
+    } finally {
+        isCreatingInstant.value = false
+    }
+}
+
 onMounted(() => {
     document.addEventListener('click', handleDocumentClick)
     document.addEventListener('keydown', handleKeydown)
@@ -198,6 +215,13 @@ onBeforeUnmount(() => {
                     role="menuitem" @click="addToPlaylist">
                     <ListPlus class="h-4 w-4 text-gemini-subtext" />
                     <span>Add to playlist</span>
+                </button>
+                <button v-if="props.file.mediaCategory === 'audio'" type="button"
+                    class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface disabled:opacity-50"
+                    :disabled="isCreatingInstant"
+                    role="menuitem" @click="createInstant">
+                    <Sparkles class="h-4 w-4 text-gemini-subtext" />
+                    <span>Instant Playlist</span>
                 </button>
                 <button type="button"
                     class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"

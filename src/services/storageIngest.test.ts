@@ -456,6 +456,20 @@ test('audio album playlists group multi-artist albums and artist playlists gathe
     expect((await request(`/api/playlists/${pl.id}`, 'DELETE')).status).toBe(200)
     expect((await request(`/api/playlists/${pl.id}`)).status).toBe(404)
 
+    // Instant Playlist from a seed song creates "{song title} YYYY-MM-DD" with seed song first + similar tracks
+    const instantRes = await request('/api/playlists/instant', 'POST', {
+        fileId: byName.get('01 - Intro.mp3')!.id,
+        count: 10,
+    })
+    expect(instantRes.status).toBe(201)
+    const instantPl = await instantRes.json() as { id: string; name: string; trackCount: number }
+    expect(instantPl.name).toMatch(/^01 - Intro \d{4}-\d{2}-\d{2}$/)
+    expect(instantPl.trackCount).toBeGreaterThanOrEqual(2)
+    const instantDetail = await (await request(`/api/playlists/${instantPl.id}`)).json() as { tracks: { id: string }[] }
+    expect(instantDetail.tracks[0]?.id).toBe(byName.get('01 - Intro.mp3')!.id)
+    expect(instantDetail.tracks.map((t) => t.id)).toContain(byName.get('01 - Solo.mp3')!.id)
+    expect((await request(`/api/playlists/${instantPl.id}`, 'DELETE')).status).toBe(200)
+
     expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
 })
 

@@ -1135,6 +1135,124 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         }
     }
 
+    async function findSimilarTracks(activeUserId: string, id: string, count = 50): Promise<ResolvedTrack[] | null> {
+        const library = await loadAudioLibrary(activeUserId)
+
+        const seedArtistIds = new Set<string>()
+        const seedAlbumIds = new Set<string>()
+        const seedTags = new Set<string>()
+        const seedYears: number[] = []
+        let excludeTrackId: string | null = null
+
+        const seedTrack = library.tracksById.get(id)
+        const seedAlbum = !seedTrack ? library.albumsById.get(id) : undefined
+        const seedArtist = !seedTrack && !seedAlbum ? library.artistsById.get(id) : undefined
+
+        if (seedTrack) {
+            excludeTrackId = seedTrack.row.id
+            seedArtistIds.add(seedTrack.artistId)
+            seedAlbumIds.add(seedTrack.albumId)
+            if (seedTrack.year) seedYears.push(seedTrack.year)
+            for (const tag of seedTrack.customTags) seedTags.add(tag)
+        } else if (seedAlbum) {
+            seedAlbumIds.add(seedAlbum.id)
+            if (seedAlbum.year) seedYears.push(seedAlbum.year)
+            for (const t of seedAlbum.tracks) {
+                seedArtistIds.add(t.artistId)
+                for (const tag of t.customTags) seedTags.add(tag)
+            }
+        } else if (seedArtist) {
+            seedArtistIds.add(seedArtist.id)
+            for (const t of seedArtist.tracks) {
+                seedAlbumIds.add(t.albumId)
+                if (t.year) seedYears.push(t.year)
+                for (const tag of t.customTags) seedTags.add(tag)
+            }
+        } else {
+            return null
+        }
+
+        // Co-occurring artists: artists sharing an album or a visible playlist with the seed.
+        const coArtistIds = new Set<string>()
+        for (const albumId of seedAlbumIds) {
+            const album = library.albumsById.get(albumId)
+            if (!album) continue
+            for (const t of album.tracks) {
+                if (!seedArtistIds.has(t.artistId)) coArtistIds.add(t.artistId)
+            }
+        }
+
+        const visiblePlaylists = await db
+            .select({ id: playlists.id })
+            .from(playlists)
+            .where(or(eq(playlists.userId, activeUserId), eq(playlists.isPublic, true)))
+        if (visiblePlaylists.length > 0) {
+            const plTrackRows = await db
+                .select({ playlistId: playlistTracks.playlistId, fileId: playlistTracks.fileId })
+                .from(playlistTracks)
+                .where(inArray(playlistTracks.playlistId, visiblePlaylists.map((p) => p.id)))
+
+            const tracksByPlaylist = new Map<string, ResolvedTrack[]>()
+            for (const row of plTrackRows) {
+                const track = library.tracksById.get(row.fileId)
+                if (!track) continue
+                const list = tracksByPlaylist.get(row.playlistId)
+                if (list) list.push(track)
+                else tracksByPlaylist.set(row.playlistId, [track])
+            }
+
+            for (const plTracks of tracksByPlaylist.values()) {
+                const hasSeed = plTracks.some((t) =>
+                    t.row.id === excludeTrackId || seedArtistIds.has(t.artistId),
+                )
+                if (!hasSeed) continue
+                for (const t of plTracks) {
+                    if (!seedArtistIds.has(t.artistId)) coArtistIds.add(t.artistId)
+                }
+            }
+        }
+
+        const avgSeedYear = seedYears.length
+            ? seedYears.reduce((sum, y) => sum + y, 0) / seedYears.length
+            : null
+
+        return library.tracks
+            .filter((t) => t.row.id !== excludeTrackId)
+            .map((t) => {
+                let score = 0
+                if (seedArtistIds.has(t.artistId)) score += 100
+                else if (coArtistIds.has(t.artistId)) score += 45
+                if (seedAlbumIds.has(t.albumId)) score += 40
+
+                if (seedTags.size > 0 && t.customTags.size > 0) {
+                    for (const tag of t.customTags) {
+                        if (seedTags.has(tag)) score += 30
+                    }
+                }
+
+                if (avgSeedYear !== null && t.year !== null) {
+                    const yearDiff = Math.abs(t.year - avgSeedYear)
+                    if (yearDiff <= 5) score += 15
+                    else if (yearDiff <= 10) score += 8
+                }
+
+                if (t.rating > 0) score += t.rating * 3
+                if (t.starredAt) score += 10
+
+                return {
+                    track: t,
+                    related: score > 0,
+                    sortScore: score + Math.random() * 12,
+                }
+            })
+            .sort((a, b) => {
+                if (a.related !== b.related) return a.related ? -1 : 1
+                return b.sortScore - a.sortScore
+            })
+            .slice(0, count)
+            .map((item) => item.track)
+    }
+
     async function handleCoverArt(c: Context, account: SubsonicAccountRecord, id: string): Promise<Response> {
         const library = await loadAudioLibrary(account.userId)
         let track: ResolvedTrack | undefined = library.tracksById.get(id)
@@ -1522,124 +1640,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const id = params.get('id')?.trim()
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
                 const count = Math.min(Math.max(Number(params.get('count') || 50), 1), 500)
-                const library = await loadAudioLibrary(activeUserId)
-
-                const seedArtistIds = new Set<string>()
-                const seedAlbumIds = new Set<string>()
-                const seedTags = new Set<string>()
-                const seedYears: number[] = []
-                let excludeTrackId: string | null = null
-
-                const seedTrack = library.tracksById.get(id)
-                const seedAlbum = !seedTrack ? library.albumsById.get(id) : undefined
-                const seedArtist = !seedTrack && !seedAlbum ? library.artistsById.get(id) : undefined
-
-                if (seedTrack) {
-                    excludeTrackId = seedTrack.row.id
-                    seedArtistIds.add(seedTrack.artistId)
-                    seedAlbumIds.add(seedTrack.albumId)
-                    if (seedTrack.year) seedYears.push(seedTrack.year)
-                    for (const tag of seedTrack.customTags) seedTags.add(tag)
-                } else if (seedAlbum) {
-                    seedAlbumIds.add(seedAlbum.id)
-                    if (seedAlbum.year) seedYears.push(seedAlbum.year)
-                    for (const t of seedAlbum.tracks) {
-                        seedArtistIds.add(t.artistId)
-                        for (const tag of t.customTags) seedTags.add(tag)
-                    }
-                } else if (seedArtist) {
-                    seedArtistIds.add(seedArtist.id)
-                    for (const t of seedArtist.tracks) {
-                        seedAlbumIds.add(t.albumId)
-                        if (t.year) seedYears.push(t.year)
-                        for (const tag of t.customTags) seedTags.add(tag)
-                    }
-                } else {
-                    return fail(70, 'Item not found.')
-                }
-
-                // Co-occurring artists: artists sharing an album or a visible playlist with the seed.
-                const coArtistIds = new Set<string>()
-                for (const albumId of seedAlbumIds) {
-                    const album = library.albumsById.get(albumId)
-                    if (!album) continue
-                    for (const t of album.tracks) {
-                        if (!seedArtistIds.has(t.artistId)) coArtistIds.add(t.artistId)
-                    }
-                }
-
-                const visiblePlaylists = await db
-                    .select({ id: playlists.id })
-                    .from(playlists)
-                    .where(or(eq(playlists.userId, activeUserId), eq(playlists.isPublic, true)))
-                if (visiblePlaylists.length > 0) {
-                    const plTrackRows = await db
-                        .select({ playlistId: playlistTracks.playlistId, fileId: playlistTracks.fileId })
-                        .from(playlistTracks)
-                        .where(inArray(playlistTracks.playlistId, visiblePlaylists.map((p) => p.id)))
-
-                    const tracksByPlaylist = new Map<string, ResolvedTrack[]>()
-                    for (const row of plTrackRows) {
-                        const track = library.tracksById.get(row.fileId)
-                        if (!track) continue
-                        const list = tracksByPlaylist.get(row.playlistId)
-                        if (list) list.push(track)
-                        else tracksByPlaylist.set(row.playlistId, [track])
-                    }
-
-                    for (const plTracks of tracksByPlaylist.values()) {
-                        const hasSeed = plTracks.some((t) =>
-                            t.row.id === excludeTrackId || seedArtistIds.has(t.artistId),
-                        )
-                        if (!hasSeed) continue
-                        for (const t of plTracks) {
-                            if (!seedArtistIds.has(t.artistId)) coArtistIds.add(t.artistId)
-                        }
-                    }
-                }
-
-                const avgSeedYear = seedYears.length
-                    ? seedYears.reduce((sum, y) => sum + y, 0) / seedYears.length
-                    : null
-
-                const scored = library.tracks
-                    .filter((t) => t.row.id !== excludeTrackId)
-                    .map((t) => {
-                        let score = 0
-                        if (seedArtistIds.has(t.artistId)) score += 100
-                        else if (coArtistIds.has(t.artistId)) score += 45
-                        if (seedAlbumIds.has(t.albumId)) score += 40
-
-                        if (seedTags.size > 0 && t.customTags.size > 0) {
-                            for (const tag of t.customTags) {
-                                if (seedTags.has(tag)) score += 30
-                            }
-                        }
-
-                        if (avgSeedYear !== null && t.year !== null) {
-                            const yearDiff = Math.abs(t.year - avgSeedYear)
-                            if (yearDiff <= 5) score += 15
-                            else if (yearDiff <= 10) score += 8
-                        }
-
-                        if (t.rating > 0) score += t.rating * 3
-                        if (t.starredAt) score += 10
-
-                        return {
-                            track: t,
-                            related: score > 0,
-                            sortScore: score + Math.random() * 12,
-                        }
-                    })
-                    .sort((a, b) => {
-                        if (a.related !== b.related) return a.related ? -1 : 1
-                        return b.sortScore - a.sortScore
-                    })
-                    .slice(0, count)
-                    .map((item) => toSubsonicSong(item.track))
+                const similar = await findSimilarTracks(activeUserId, id, count)
+                if (!similar) return fail(70, 'Item not found.')
 
                 const key = action === 'getSimilarSongs2' ? 'similarSongs2' : 'similarSongs'
-                return ok({ [key]: { song: scored } })
+                return ok({ [key]: { song: similar.map(toSubsonicSong) } })
             }
 
             case 'search2':
@@ -2047,5 +2052,5 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
     }
 
     app.all('/:action', dispatch)
-    return { app }
+    return { app, findSimilarTracks }
 }

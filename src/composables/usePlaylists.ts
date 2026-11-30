@@ -46,6 +46,21 @@ async function createPlaylist(payload: {
     return { playlist: data }
 }
 
+async function createInstantPlaylist(
+    fileId: string,
+    count = 25,
+): Promise<{ playlist?: Playlist; error?: string }> {
+    const res = await fetch('/api/playlists/instant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileId, count }),
+    })
+    const data = await res.json().catch(() => ({})) as Playlist & { error?: string }
+    if (!res.ok) return { error: data.error || 'Failed to create instant playlist' }
+    await fetchPlaylists(true)
+    return { playlist: data }
+}
+
 async function updatePlaylist(
     id: string,
     payload: { name?: string; description?: string | null; isPublic?: boolean },
@@ -127,6 +142,7 @@ export function usePlaylists() {
         fetchPlaylists,
         getPlaylist,
         createPlaylist,
+        createInstantPlaylist,
         updatePlaylist,
         deletePlaylist,
         addTracksToPlaylist,
