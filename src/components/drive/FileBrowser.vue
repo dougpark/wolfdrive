@@ -11,6 +11,7 @@ import TagFilterDropdown from '@/components/common/TagFilterDropdown.vue'
 import BatchTagPanel from '@/components/common/BatchTagPanel.vue'
 import BatchCategoryPanel, { type BatchFilterPayload } from '@/components/common/BatchCategoryPanel.vue'
 import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
+import SongInfoModal from '@/components/common/SongInfoModal.vue'
 import FilePreviewOverlay from '@/components/viewers/FilePreviewOverlay.vue'
 import StarRating from '@/components/common/StarRating.vue'
 import { getRating, isRatingTag, setRating } from '@/composables/useFileRating'
@@ -135,6 +136,8 @@ const isBatchCategoryPanelOpen = ref(false)
 /** Audio file IDs currently being added to a playlist via PlaylistPickerModal. */
 const playlistModalFileIds = ref<string[] | null>(null)
 const playlistModalSubtitle = ref<string | undefined>(undefined)
+/** Audio file currently inspected in SongInfoModal. */
+const songInfoFile = ref<MediaFile | null>(null)
 
 const selectedAudioFileIds = computed(() =>
     files.value
@@ -454,7 +457,7 @@ function handleGlobalKeydown(event: KeyboardEvent) {
         isSearchHelpOpen.value = false
         return
     }
-    if (event.key === 'Escape' && selectedFileIds.value.size > 0 && !isBatchCategoryPanelOpen.value && !isBatchTagPanelOpen.value && !editingFile.value && !editingTagsFile.value && !previewFile.value && !playlistModalFileIds.value) {
+    if (event.key === 'Escape' && selectedFileIds.value.size > 0 && !isBatchCategoryPanelOpen.value && !isBatchTagPanelOpen.value && !editingFile.value && !editingTagsFile.value && !previewFile.value && !playlistModalFileIds.value && !songInfoFile.value) {
         deselectAll()
     }
 }
@@ -909,7 +912,8 @@ onBeforeUnmount(() => {
                             </button>
                             <FileActionsMenu :file="row.file" @edit-categories="editingFile = row.file"
                                 @edit-tags="editingTagsFile = row.file"
-                                @add-to-playlist="openPlaylistPickerForFile(row.file)" />
+                                @add-to-playlist="openPlaylistPickerForFile(row.file)"
+                                @show-song-info="songInfoFile = row.file" />
                         </div>
                     </div>
                 </div>
@@ -942,5 +946,9 @@ onBeforeUnmount(() => {
             :file-ids="playlistModalFileIds"
             :subtitle="playlistModalSubtitle"
             @close="playlistModalFileIds = null" />
+
+        <SongInfoModal v-if="songInfoFile"
+            :file="songInfoFile"
+            @close="songInfoFile = null" />
     </div>
 </template>

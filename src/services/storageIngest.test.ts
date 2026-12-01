@@ -470,6 +470,35 @@ test('audio album playlists group multi-artist albums and artist playlists gathe
     expect(instantDetail.tracks.map((t) => t.id)).toContain(byName.get('01 - Solo.mp3')!.id)
     expect((await request(`/api/playlists/${instantPl.id}`, 'DELETE')).status).toBe(200)
 
+    // Song Info profile endpoint returns track info, AI profile fields, embedding preview, and nearest neighbors
+    const { encodeEmbedding } = await import('./musicEnricher')
+    const introId = byName.get('01 - Intro.mp3')!.id
+    const soloId = byName.get('01 - Solo.mp3')!.id
+    sqlite.query(`
+        INSERT INTO audio_profiles (file_id, genres, mood_summary, llm_model, embedding_model, embedding, embedding_dim, has_embedded_art, has_folder_art, replay_gain_track_db)
+        VALUES (?, '["Synth-Pop"]', 'Warm analog synth intro.', 'gemma4:12b', 'bge-m3', ?, 4, 0, 0, -5.25)
+    `).run(introId, encodeEmbedding([1, 0, 0, 0]))
+    sqlite.query(`
+        INSERT INTO audio_profiles (file_id, genres, mood_summary, llm_model, embedding_model, embedding, embedding_dim)
+        VALUES (?, '["Synth-Pop"]', 'Upbeat synth track.', 'gemma4:12b', 'bge-m3', ?, 4)
+    `).run(soloId, encodeEmbedding([0.98, 0.2, 0, 0]))
+
+    const profileRes = await request(`/api/audio/${introId}/profile`)
+    expect(profileRes.status).toBe(200)
+    const profileBody = await profileRes.json() as {
+        track: { id: string }
+        profile: { genres: string[]; moodSummary: string; embeddingDim: number; embeddingPreview: number[]; replayGainTrackDb: number }
+        nearestNeighbors: { id: string; similarity: number }[]
+    }
+    expect(profileBody.track.id).toBe(introId)
+    expect(profileBody.profile.genres).toEqual(['Synth-Pop'])
+    expect(profileBody.profile.moodSummary).toBe('Warm analog synth intro.')
+    expect(profileBody.profile.embeddingDim).toBe(4)
+    expect(profileBody.profile.embeddingPreview).toHaveLength(4)
+    expect(profileBody.profile.replayGainTrackDb).toBe(-5.25)
+    expect(profileBody.nearestNeighbors[0]?.id).toBe(soloId)
+    expect(profileBody.nearestNeighbors[0]?.similarity).toBeGreaterThan(0.95)
+
     expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
 })
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, Download, ExternalLink, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Sparkles, Star, Tag as TagIcon, Tags } from 'lucide-vue-next'
+import { ChevronLeft, Download, ExternalLink, Info, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Sparkles, Star, Tag as TagIcon, Tags } from 'lucide-vue-next'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { usePlaylists } from '@/composables/usePlaylists'
@@ -19,6 +19,7 @@ const emit = defineEmits<{
     (e: 'edit-categories'): void
     (e: 'edit-tags'): void
     (e: 'add-to-playlist'): void
+    (e: 'show-song-info'): void
 }>()
 
 // Menu/submenu width constants (must match the Tailwind w-48/w-40 classes below) —
@@ -153,6 +154,11 @@ function addToPlaylist() {
     closeMenu()
 }
 
+function showSongInfo() {
+    emit('show-song-info')
+    closeMenu()
+}
+
 async function createInstant() {
     if (isCreatingInstant.value) return
     isCreatingInstant.value = true
@@ -222,6 +228,12 @@ onBeforeUnmount(() => {
                     role="menuitem" @click="createInstant">
                     <Sparkles class="h-4 w-4 text-gemini-subtext" />
                     <span>Instant Playlist</span>
+                </button>
+                <button v-if="props.file.mediaCategory === 'audio'" type="button"
+                    class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"
+                    role="menuitem" @click="showSongInfo">
+                    <Info class="h-4 w-4 text-gemini-subtext" />
+                    <span>Song Info</span>
                 </button>
                 <button type="button"
                     class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"

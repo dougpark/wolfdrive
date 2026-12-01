@@ -15,6 +15,7 @@ import {
 } from './services/categoryResolver'
 import {
     appSettings,
+    audioProfiles,
     categories,
     categoryRules,
     fileTags,
@@ -56,7 +57,9 @@ import {
     updateSubsonicAccount,
 } from './services/opensubsonic'
 import {
+    cosineSimilarity,
     createMusicEnricher,
+    decodeEmbedding,
     DEFAULT_MUSIC_EMBED_MODEL,
     DEFAULT_MUSIC_LLM_MODEL,
 } from './services/musicEnricher'
@@ -1752,6 +1755,127 @@ app.get('/api/stream/:id', async (c) => {
             'Content-Type': file.mimeType || 'application/octet-stream',
             'Content-Disposition': contentDisposition(file.filename),
         },
+    })
+})
+
+// GET /api/audio/:id/profile - Full AI enrichment profile, ReplayGain, cover art, MBIDs, and top semantic neighbors
+app.get('/api/audio/:id/profile', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+
+    const [file] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+        .limit(1)
+
+    if (!file) {
+        return c.json({ error: 'Audio file not found' }, 404)
+    }
+
+    const [profile] = await db
+        .select()
+        .from(audioProfiles)
+        .where(eq(audioProfiles.fileId, file.id))
+        .limit(1)
+
+    const { fallbackTitle, fallbackArtist, fallbackAlbum } = parsePathAudioFallback(file.relativePath, file.filename)
+    const seedVec = decodeEmbedding(profile?.embedding)
+    const embeddingPreview = seedVec ? Array.from(seedVec.slice(0, 8), (v) => Number(v.toFixed(4))) : []
+
+    let nearestNeighbors: {
+        id: string
+        title: string
+        artist: string
+        album: string
+        similarity: number
+    }[] = []
+
+    if (seedVec) {
+        const otherProfiles = await db
+            .select({
+                fileId: audioProfiles.fileId,
+                embedding: audioProfiles.embedding,
+                filename: mediaFiles.filename,
+                relativePath: mediaFiles.relativePath,
+                audioTitle: mediaFiles.audioTitle,
+                audioArtist: mediaFiles.audioArtist,
+                audioAlbumArtist: mediaFiles.audioAlbumArtist,
+                audioAlbum: mediaFiles.audioAlbum,
+            })
+            .from(audioProfiles)
+            .innerJoin(mediaFiles, eq(mediaFiles.id, audioProfiles.fileId))
+            .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+
+        const scored: {
+            id: string
+            title: string
+            artist: string
+            album: string
+            similarity: number
+        }[] = []
+
+        for (const row of otherProfiles) {
+            if (row.fileId === file.id) continue
+            const vec = decodeEmbedding(row.embedding)
+            if (!vec) continue
+            const sim = cosineSimilarity(seedVec, vec)
+            const fb = parsePathAudioFallback(row.relativePath, row.filename)
+            scored.push({
+                id: row.fileId,
+                title: row.audioTitle?.trim() || fb.fallbackTitle,
+                artist: row.audioArtist?.trim() || row.audioAlbumArtist?.trim() || fb.fallbackArtist || 'Unknown Artist',
+                album: row.audioAlbum?.trim() || fb.fallbackAlbum || 'Unknown Album',
+                similarity: Number(sim.toFixed(4)),
+            })
+        }
+
+        nearestNeighbors = scored
+            .sort((a, b) => b.similarity - a.similarity)
+            .slice(0, 5)
+    }
+
+    return c.json({
+        track: {
+            id: file.id,
+            title: file.audioTitle?.trim() || fallbackTitle,
+            artist: file.audioArtist?.trim() || file.audioAlbumArtist?.trim() || fallbackArtist || 'Unknown Artist',
+            albumArtist: file.audioAlbumArtist?.trim() || null,
+            album: file.audioAlbum?.trim() || fallbackAlbum || 'Unknown Album',
+            trackNumber: file.audioTrackNumber ?? null,
+            discNumber: file.audioDiscNumber ?? null,
+            year: file.audioYear ?? null,
+            durationSec: file.audioDurationSec ?? null,
+            playCount: file.playCount ?? 0,
+            lastPlayedAt: file.lastPlayedAt ?? null,
+            filename: file.filename,
+            relativePath: file.relativePath,
+            mimeType: file.mimeType,
+            sizeBytes: file.sizeBytes,
+        },
+        profile: profile
+            ? {
+                genres: Array.isArray(profile.genres) ? profile.genres : [],
+                moodSummary: profile.moodSummary ?? null,
+                mbArtistId: profile.mbArtistId ?? null,
+                mbReleaseId: profile.mbReleaseId ?? null,
+                hasEmbeddedArt: profile.hasEmbeddedArt ?? null,
+                hasFolderArt: profile.hasFolderArt ?? null,
+                replayGainTrackDb: profile.replayGainTrackDb ?? null,
+                replayGainAlbumDb: profile.replayGainAlbumDb ?? null,
+                replayGainTrackPeak: profile.replayGainTrackPeak ?? null,
+                embeddingDim: profile.embeddingDim ?? null,
+                embeddingPreview,
+                llmModel: profile.llmModel ?? null,
+                embeddingModel: profile.embeddingModel ?? null,
+                bpm: profile.bpm ?? null,
+                energy: profile.energy ?? null,
+                brightness: profile.brightness ?? null,
+                danceability: profile.danceability ?? null,
+                updatedAt: profile.updatedAt ?? null,
+            }
+            : null,
+        nearestNeighbors,
     })
 })
 
