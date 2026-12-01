@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { parseFile } from 'music-metadata'
 import {
     appSettings,
+    audioProfiles,
     fileTags,
     mediaDirectories,
     mediaFiles,
@@ -22,6 +23,11 @@ import {
     parsePathAudioFallback,
     sortAlbumTracks,
 } from './audioMetadata'
+import {
+    cosineSimilarity,
+    decodeEmbedding,
+    sequenceRadioDj,
+} from './musicEnricher'
 
 type DbClient = typeof defaultDb
 type AudioRow = typeof mediaFiles.$inferSelect
@@ -83,6 +89,11 @@ interface ResolvedTrack {
     starredAt: string | null
     playCount: number
     lastPlayedAt: string | null
+    genres: string[]
+    embedding: Float32Array | null
+    replayGainTrackDb: number | null
+    replayGainAlbumDb: number | null
+    replayGainTrackPeak: number | null
     customTags: Set<string>
     folderIndex: number
 }
@@ -781,6 +792,7 @@ export function recordAudioPlay(
 
 function toSubsonicSong(track: ResolvedTrack) {
     const ext = track.row.extension.toLowerCase()
+    const hasReplayGain = track.replayGainTrackDb !== null || track.replayGainAlbumDb !== null
     return {
         id: track.row.id,
         parent: track.albumId,
@@ -791,6 +803,7 @@ function toSubsonicSong(track: ResolvedTrack) {
         track: track.trackNumber ?? undefined,
         discNumber: track.discNumber ?? undefined,
         year: track.year ?? undefined,
+        genre: track.genres[0] ?? undefined,
         coverArt: track.row.id,
         size: track.row.sizeBytes,
         contentType: track.row.mimeType || 'audio/mpeg',
@@ -806,6 +819,15 @@ function toSubsonicSong(track: ResolvedTrack) {
         played: track.lastPlayedAt ?? undefined,
         userRating: track.rating > 0 ? track.rating : undefined,
         starred: track.starredAt ?? undefined,
+        ...(hasReplayGain
+            ? {
+                replayGain: {
+                    trackGain: track.replayGainTrackDb ?? undefined,
+                    albumGain: track.replayGainAlbumDb ?? undefined,
+                    trackPeak: track.replayGainTrackPeak ?? undefined,
+                },
+            }
+            : {}),
     }
 }
 
@@ -820,6 +842,7 @@ function toSubsonicAlbum(album: VirtualAlbum) {
         duration: Math.round(album.durationSec),
         created: album.created,
         year: album.year ?? undefined,
+        genre: album.tracks.find((t) => t.genres.length > 0)?.genres[0] ?? undefined,
         playCount: album.playCount,
         played: album.lastPlayedAt ?? undefined,
         userRating: album.averageRating > 0 ? Math.round(album.averageRating) : undefined,
@@ -852,7 +875,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
     let isScanning = false
 
     async function loadAudioLibrary(activeUserId: string, musicFolderFilter?: number) {
-        const [dirs, audioRows, tagRows, playRows] = await Promise.all([
+        const [dirs, audioRows, tagRows, playRows, profileRows] = await Promise.all([
             db
                 .select()
                 .from(mediaDirectories)
@@ -880,7 +903,19 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 .from(playHistory)
                 .where(eq(playHistory.userId, activeUserId))
                 .groupBy(playHistory.fileId),
+            db
+                .select({
+                    fileId: audioProfiles.fileId,
+                    genres: audioProfiles.genres,
+                    embedding: audioProfiles.embedding,
+                    replayGainTrackDb: audioProfiles.replayGainTrackDb,
+                    replayGainAlbumDb: audioProfiles.replayGainAlbumDb,
+                    replayGainTrackPeak: audioProfiles.replayGainTrackPeak,
+                })
+                .from(audioProfiles),
         ])
+
+        const profileByFile = new Map(profileRows.map((row) => [row.fileId, row]))
 
         const playByFile = new Map(
             playRows.map((row) => [
@@ -947,6 +982,9 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 }
             }
 
+            const profile = profileByFile.get(row.id)
+            const genres = Array.isArray(profile?.genres) ? profile.genres.filter((g): g is string => typeof g === 'string' && g.trim().length > 0) : []
+
             return {
                 row,
                 title,
@@ -964,6 +1002,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 starredAt: starredByFile.get(row.id) ?? null,
                 playCount: playByFile.get(row.id)?.playCount ?? 0,
                 lastPlayedAt: playByFile.get(row.id)?.lastPlayedAt ?? null,
+                genres,
+                embedding: decodeEmbedding(profile?.embedding),
+                replayGainTrackDb: profile?.replayGainTrackDb ?? null,
+                replayGainAlbumDb: profile?.replayGainAlbumDb ?? null,
+                replayGainTrackPeak: profile?.replayGainTrackPeak ?? null,
                 customTags,
                 folderIndex: folderIndexByDirId.get(row.directoryId) ?? 1,
             }
@@ -1141,7 +1184,9 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         const seedArtistIds = new Set<string>()
         const seedAlbumIds = new Set<string>()
         const seedTags = new Set<string>()
+        const seedGenres = new Set<string>()
         const seedYears: number[] = []
+        const seedEmbeddings: Float32Array[] = []
         let excludeTrackId: string | null = null
 
         const seedTrack = library.tracksById.get(id)
@@ -1153,23 +1198,54 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             seedArtistIds.add(seedTrack.artistId)
             seedAlbumIds.add(seedTrack.albumId)
             if (seedTrack.year) seedYears.push(seedTrack.year)
+            if (seedTrack.embedding) seedEmbeddings.push(seedTrack.embedding)
             for (const tag of seedTrack.customTags) seedTags.add(tag)
+            for (const g of seedTrack.genres) seedGenres.add(g.toLowerCase())
         } else if (seedAlbum) {
             seedAlbumIds.add(seedAlbum.id)
             if (seedAlbum.year) seedYears.push(seedAlbum.year)
             for (const t of seedAlbum.tracks) {
                 seedArtistIds.add(t.artistId)
+                if (t.embedding) seedEmbeddings.push(t.embedding)
                 for (const tag of t.customTags) seedTags.add(tag)
+                for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
         } else if (seedArtist) {
             seedArtistIds.add(seedArtist.id)
             for (const t of seedArtist.tracks) {
                 seedAlbumIds.add(t.albumId)
                 if (t.year) seedYears.push(t.year)
+                if (t.embedding) seedEmbeddings.push(t.embedding)
                 for (const tag of t.customTags) seedTags.add(tag)
+                for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
         } else {
             return null
+        }
+
+        // Centroid embedding across seed tracks (handles single song, album, or artist seeds)
+        let seedCentroid: Float32Array | null = null
+        if (seedEmbeddings.length > 0) {
+            const dim = seedEmbeddings[0]!.length
+            const acc = new Float32Array(dim)
+            let validCount = 0
+            for (const vec of seedEmbeddings) {
+                if (vec.length !== dim) continue
+                for (let i = 0; i < dim; i++) acc[i] = acc[i]! + vec[i]!
+                validCount++
+            }
+            if (validCount > 0) {
+                let normSq = 0
+                for (let i = 0; i < dim; i++) {
+                    acc[i] = acc[i]! / validCount
+                    normSq += acc[i]! * acc[i]!
+                }
+                const norm = Math.sqrt(normSq)
+                if (norm > 0) {
+                    for (let i = 0; i < dim; i++) acc[i] = acc[i]! / norm
+                    seedCentroid = acc
+                }
+            }
         }
 
         // Co-occurring artists: artists sharing an album or a visible playlist with the seed.
@@ -1216,41 +1292,67 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             ? seedYears.reduce((sum, y) => sum + y, 0) / seedYears.length
             : null
 
-        return library.tracks
+        const candidates = library.tracks
             .filter((t) => t.row.id !== excludeTrackId)
             .map((t) => {
                 let score = 0
-                if (seedArtistIds.has(t.artistId)) score += 100
-                else if (coArtistIds.has(t.artistId)) score += 45
-                if (seedAlbumIds.has(t.albumId)) score += 40
+
+                // Dense semantic embedding cosine similarity (primary signal when enriched)
+                if (seedCentroid && t.embedding) {
+                    const sim = cosineSimilarity(seedCentroid, t.embedding)
+                    if (sim > 0) score += sim * 100
+                }
+
+                // Rebalanced Radio DJ metadata bonuses so stations explore beyond the seed's album
+                if (seedArtistIds.has(t.artistId)) score += 18
+                else if (coArtistIds.has(t.artistId)) score += 25
+                if (seedAlbumIds.has(t.albumId)) score += 5
+
+                if (seedGenres.size > 0 && t.genres.length > 0) {
+                    let genreBonus = 0
+                    for (const g of t.genres) {
+                        if (seedGenres.has(g.toLowerCase())) genreBonus += 12
+                    }
+                    score += Math.min(genreBonus, 36)
+                }
 
                 if (seedTags.size > 0 && t.customTags.size > 0) {
+                    let tagBonus = 0
                     for (const tag of t.customTags) {
-                        if (seedTags.has(tag)) score += 30
+                        if (seedTags.has(tag)) tagBonus += 15
                     }
+                    score += Math.min(tagBonus, 30)
                 }
 
                 if (avgSeedYear !== null && t.year !== null) {
                     const yearDiff = Math.abs(t.year - avgSeedYear)
-                    if (yearDiff <= 5) score += 15
-                    else if (yearDiff <= 10) score += 8
+                    if (yearDiff <= 5) score += 12
+                    else if (yearDiff <= 10) score += 6
                 }
 
-                if (t.rating > 0) score += t.rating * 3
-                if (t.starredAt) score += 10
+                // Star ratings act as a multiplier (not a flat add) so they break ties without hijacking relevance
+                const ratingMultiplier = t.rating === 1 || t.rating === 2
+                    ? 0.7
+                    : t.rating >= 4
+                        ? 1.2
+                        : 1.0
+                const starredMultiplier = t.starredAt ? 1.1 : 1.0
+                const finalScore = score * ratingMultiplier * starredMultiplier + Math.random() * 5
 
                 return {
-                    track: t,
+                    item: t,
+                    artistKey: t.artistId,
+                    albumKey: t.albumId,
+                    score: finalScore,
                     related: score > 0,
-                    sortScore: score + Math.random() * 12,
                 }
             })
-            .sort((a, b) => {
-                if (a.related !== b.related) return a.related ? -1 : 1
-                return b.sortScore - a.sortScore
-            })
-            .slice(0, count)
-            .map((item) => item.track)
+
+        return sequenceRadioDj(candidates, count, {
+            artistCooldown: 4,
+            albumCooldown: 8,
+            poolSize: Math.max(200, count * 4),
+        })
     }
 
     async function handleCoverArt(c: Context, account: SubsonicAccountRecord, id: string): Promise<Response> {
@@ -1538,7 +1640,10 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                         ;[list[i], list[j]] = [list[j]!, list[i]!]
                     }
                 } else if (type === 'byGenre') {
-                    list = []
+                    const genre = params.get('genre')?.trim().toLowerCase()
+                    list = genre
+                        ? list.filter((a) => a.tracks.some((t) => t.genres.some((g) => g.toLowerCase() === genre)))
+                        : []
                 }
 
                 const slice = list.slice(offset, offset + size)
@@ -1589,11 +1694,40 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 return ok({ [key]: { song: starredSongs } })
             }
 
-            case 'getGenres':
-                return ok({ genres: { genre: [] } })
+            case 'getGenres': {
+                const library = await loadAudioLibrary(activeUserId)
+                const genreStats = new Map<string, { value: string; songCount: number; albums: Set<string> }>()
+                for (const track of library.tracks) {
+                    for (const g of track.genres) {
+                        const key = g.toLowerCase()
+                        let entry = genreStats.get(key)
+                        if (!entry) {
+                            entry = { value: g, songCount: 0, albums: new Set() }
+                            genreStats.set(key, entry)
+                        }
+                        entry.songCount++
+                        entry.albums.add(track.albumId)
+                    }
+                }
+                const list = [...genreStats.values()]
+                    .sort((a, b) => b.songCount - a.songCount || naturalCompare(a.value, b.value))
+                    .map((g) => ({ value: g.value, songCount: g.songCount, albumCount: g.albums.size }))
+                return ok({ genres: { genre: list } })
+            }
 
-            case 'getSongsByGenre':
-                return ok({ songsByGenre: { song: [] } })
+            case 'getSongsByGenre': {
+                const genre = params.get('genre')?.trim().toLowerCase()
+                if (!genre) return fail(10, 'Required parameter "genre" is missing.')
+                const count = Math.min(Math.max(Number(params.get('count') || 20), 1), 500)
+                const offset = Math.max(Number(params.get('offset') || 0), 0)
+                const folderId = params.get('musicFolderId') ? Number(params.get('musicFolderId')) : undefined
+                const library = await loadAudioLibrary(activeUserId, Number.isFinite(folderId) ? folderId : undefined)
+                const matched = library.tracks
+                    .filter((t) => t.genres.some((g) => g.toLowerCase() === genre))
+                    .sort((a, b) => naturalCompare(a.title, b.title))
+                    .slice(offset, offset + count)
+                return ok({ songsByGenre: { song: matched.map(toSubsonicSong) } })
+            }
 
             case 'getArtistInfo':
             case 'getArtistInfo2': {

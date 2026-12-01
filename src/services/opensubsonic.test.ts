@@ -328,5 +328,35 @@ describe('OpenSubsonic API', () => {
         const top = await callJson('getTopSongs.view', { artist: 'Artist A', count: '10' })
         expect(top.status).toBe('ok')
         expect(top.topSongs.song.map((s: any) => s.id)).toEqual(['file_t3', 'file_t1'])
+
+        // Populate audio_profiles with embeddings, genres, and ReplayGain
+        const { encodeEmbedding } = await import('./musicEnricher')
+        const vecA = encodeEmbedding([1, 0, 0, 0])
+        const vecB = encodeEmbedding([0.99, 0.1, 0, 0]) // very close to file_t1
+        const vecC = encodeEmbedding([0, 0, 1, 0]) // orthogonal to file_t1
+        sqlite.query(`
+            INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, embedding, embedding_dim)
+            VALUES (?, ?, ?, ?, ?, 4)
+        `).run('file_t1', '["Post-Punk"]', -6.5, -5.0, vecA)
+        sqlite.query(`
+            INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, embedding, embedding_dim)
+            VALUES (?, ?, ?, ?, ?, 4)
+        `).run('file_t2', '["Post-Punk", "New Wave"]', -4.2, -5.0, vecB)
+        sqlite.query(`
+            INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, embedding, embedding_dim)
+            VALUES (?, ?, ?, ?, ?, 4)
+        `).run('file_t3', '["Jazz"]', -2.0, -2.0, vecC)
+
+        // Semantic embedding similarity puts file_t2 (Artist B, cosine ~0.99) ahead of file_t3 (same artist Artist A, cosine 0)
+        const semanticSim = await callJson('getSimilarSongs2.view', { id: 'file_t1', count: '10' })
+        expect(semanticSim.similarSongs2.song[0]?.id).toBe('file_t2')
+        expect(semanticSim.similarSongs2.song[0]?.genre).toBe('Post-Punk')
+        expect(semanticSim.similarSongs2.song[0]?.replayGain?.trackGain).toBe(-4.2)
+
+        // getGenres & getSongsByGenre work off audio_profiles.genres
+        const genresRes = await callJson('getGenres.view')
+        expect(genresRes.genres.genre.map((g: any) => g.value)).toContain('Post-Punk')
+        const byGenre = await callJson('getSongsByGenre.view', { genre: 'Jazz' })
+        expect(byGenre.songsByGenre.song.map((s: any) => s.id)).toEqual(['file_t3'])
     })
 })

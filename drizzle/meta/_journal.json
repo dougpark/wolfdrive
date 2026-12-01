@@ -176,6 +176,13 @@
       "when": 1796067641780,
       "tag": "0024_smart_punisher",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1796085100637,
+      "tag": "0025_deep_prodigy",
+      "breakpoints": true
     }
   ]
 }

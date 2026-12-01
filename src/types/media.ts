@@ -84,6 +84,7 @@ export interface MediaFile {
     audioDurationSec?: number | null
     playCount?: number
     lastPlayedAt?: string | null
+    replayGainTrackDb?: number | null
     sizeBytes: number
     mtimeMs: number
 }

@@ -28,6 +28,14 @@ export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => voi
         }
     }
 
+    function effectiveVolumeFor(track: MediaFile | null, baseVolume: number): number {
+        const gainDb = track?.replayGainTrackDb
+        if (typeof gainDb !== 'number' || !Number.isFinite(gainDb)) return baseVolume
+        // Clamp ReplayGain linear factor so playback never clips above 1.0 or drops silent
+        const linear = Math.pow(10, gainDb / 20)
+        return Math.max(0, Math.min(1, baseVolume * linear))
+    }
+
     function stopProgressLoop() {
         if (rafId !== null) {
             cancelAnimationFrame(rafId)
@@ -83,7 +91,7 @@ export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => voi
         const instance = new Howl({
             src: [`/api/stream/${trackId}`],
             html5: true,
-            volume: volume.value,
+            volume: effectiveVolumeFor(track, volume.value),
             format: [trackExtension],
             onload: () => { duration.value = instance.duration() },
             onloaderror: skipBrokenTrack,
@@ -148,7 +156,7 @@ export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => voi
 
     function setVolume(value: number) {
         volume.value = value
-        howl.value?.volume(value)
+        howl.value?.volume(effectiveVolumeFor(currentTrack(), value))
     }
 
     onBeforeUnmount(teardownHowl)

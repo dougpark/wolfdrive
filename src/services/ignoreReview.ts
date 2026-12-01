@@ -3,7 +3,7 @@ import { readdir, stat } from 'node:fs/promises'
 import { extname, join, relative } from 'node:path'
 import { asc, eq, inArray } from 'drizzle-orm'
 import { db } from '../db'
-import { appSettings, categories, fileTags, mediaDirectories, mediaFiles, playHistory, playlistTracks, readingState, tags } from '../db/schema'
+import { appSettings, audioProfiles, categories, fileTags, mediaDirectories, mediaFiles, playHistory, playlistTracks, readingState, tags } from '../db/schema'
 import { getOrderedCategoryRules, resolveAutoCategory } from './categoryResolver'
 import { getMediaCategory, shouldIgnore } from './scanner'
 
@@ -256,6 +256,7 @@ export async function acceptIgnorePreview(userId: string, id: string) {
             tx.delete(fileTags).where(inArray(fileTags.fileId, chunk)).run()
             tx.delete(playlistTracks).where(inArray(playlistTracks.fileId, chunk)).run()
             tx.delete(playHistory).where(inArray(playHistory.fileId, chunk)).run()
+            tx.delete(audioProfiles).where(inArray(audioProfiles.fileId, chunk)).run()
             tx.delete(readingState).where(inArray(readingState.fileId, chunk)).run()
             tx.delete(mediaFiles).where(inArray(mediaFiles.id, chunk)).run()
         }

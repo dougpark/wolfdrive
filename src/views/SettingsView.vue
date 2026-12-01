@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -23,7 +23,7 @@ const { selectedTheme, applyTheme, initTheme } = useTheme()
 const { allCategories, fetchCategories } = useCategories()
 
 // Category Definitions
-type CategoryId = 'theme' | 'storage' | 'system' | 'account'
+type CategoryId = 'theme' | 'storage' | 'music' | 'system' | 'account'
 
 interface Category {
   id: CategoryId
@@ -35,6 +35,7 @@ interface Category {
 const categories: Category[] = [
   { id: 'theme', label: 'Theme & Appearance', icon: Palette, description: 'Customize visual appearance and dark mode' },
   { id: 'storage', label: 'Storage & Indexing', icon: HardDrive, description: 'Manage local media directories and scans' },
+  { id: 'music', label: 'Music', icon: Music, description: 'Radio DJ AI enrichment, embeddings, ReplayGain, and cover art' },
   { id: 'system', label: 'System & Hardware', icon: Cpu, description: 'Ollama model & GPU indexing performance' },
   { id: 'account', label: 'Account & Security', icon: User, description: 'Profile settings and session management' }
 ]
@@ -220,10 +221,154 @@ async function confirmDeleteSubsonicAccount(id: string) {
   await fetchSubsonicAccounts()
 }
 
+// Music AI Enrichment & Library Coverage State (Settings -> Music)
+interface MusicLibraryStats {
+  totalAudioTracks: number
+  scannedTagProfiles: number
+  embeddedTracks: number
+  tracksWithArt: number
+  tracksMissingArt: number
+  tracksWithReplayGain: number
+  tracksWithGenres: number
+  tracksWithMbid: number
+}
+
+interface MusicEnrichJob {
+  running: boolean
+  mode: 'full' | 'tags_only' | null
+  phase: 'idle' | 'scanning_tags' | 'enriching_albums' | 'completed' | 'cancelled' | 'error'
+  llmModel: string
+  embeddingModel: string
+  totalTracks: number
+  processedTracks: number
+  totalAlbums: number
+  processedAlbums: number
+  currentAlbum: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
+interface MissingArtAlbum {
+  artist: string
+  album: string
+  mbReleaseId: string | null
+  trackCount: number
+  sampleFileId: string
+  folder: string
+}
+
+const musicStats = ref<MusicLibraryStats | null>(null)
+const musicJob = ref<MusicEnrichJob | null>(null)
+const musicLlmModel = ref('gemma4:12b')
+const musicEmbedModel = ref('bge-m3')
+const musicForceReenrich = ref(false)
+const musicError = ref('')
+const musicNotice = ref('')
+const missingArtAlbums = ref<MissingArtAlbum[]>([])
+const showMissingArt = ref(false)
+const loadingMissingArt = ref(false)
+let musicPollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopMusicPolling() {
+  if (musicPollTimer) {
+    clearInterval(musicPollTimer)
+    musicPollTimer = null
+  }
+}
+
+function startMusicPolling() {
+  if (musicPollTimer) return
+  musicPollTimer = setInterval(() => {
+    void fetchMusicSettings(false)
+  }, 2000)
+}
+
+async function fetchMusicSettings(syncModelDefaults = true) {
+  try {
+    const res = await fetch('/api/settings/music')
+    if (!res.ok) return
+    const data = await res.json() as {
+      stats: MusicLibraryStats
+      job: MusicEnrichJob
+      defaults: { llmModel: string; embeddingModel: string }
+    }
+    musicStats.value = data.stats
+    musicJob.value = data.job
+    if (syncModelDefaults) {
+      musicLlmModel.value = data.defaults.llmModel || 'gemma4:12b'
+      musicEmbedModel.value = data.defaults.embeddingModel || 'bge-m3'
+    }
+    if (data.job.running) startMusicPolling()
+    else stopMusicPolling()
+  } catch (err) {
+    console.error('Failed to load music enrichment settings:', err)
+  }
+}
+
+async function triggerMusicEnrich(mode: 'full' | 'tags_only') {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/music/enrich', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode,
+        force: musicForceReenrich.value,
+        llmModel: musicLlmModel.value.trim() || 'gemma4:12b',
+        embeddingModel: musicEmbedModel.value.trim() || 'bge-m3',
+      }),
+    })
+    const data = await res.json().catch(() => ({})) as { started?: boolean; status?: MusicEnrichJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'A music enrichment job is already running.'
+      return
+    }
+    if (data.status) musicJob.value = data.status
+    musicNotice.value = mode === 'full'
+      ? `Started Radio DJ enrichment (${musicLlmModel.value} + ${musicEmbedModel.value}).`
+      : 'Started tag, cover art, and ReplayGain scan.'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start enrichment'
+  }
+}
+
+async function cancelMusicEnrich() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/enrich/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: MusicEnrichJob }
+    musicJob.value = data.status
+    musicNotice.value = 'Cancelling enrichment after the current album finishes...'
+  }
+}
+
+async function toggleMissingArtList() {
+  showMissingArt.value = !showMissingArt.value
+  if (!showMissingArt.value) return
+  loadingMissingArt.value = true
+  try {
+    const res = await fetch('/api/settings/music/missing-art?limit=100')
+    if (res.ok) {
+      const data = await res.json() as { albums: MissingArtAlbum[] }
+      missingArtAlbums.value = data.albums
+    }
+  } finally {
+    loadingMissingArt.value = false
+  }
+}
+
 onMounted(() => {
   initTheme()
   fetchIgnorePatterns()
   fetchSubsonicAccounts()
+  fetchMusicSettings()
+})
+
+onBeforeUnmount(() => {
+  stopMusicPolling()
 })
 
 interface MediaDirectory {
@@ -744,6 +889,171 @@ onBeforeUnmount(() => clearInterval(storageTimer))
               </div>
             </div>
             <!-- end of storage section -->
+
+            <div v-else-if="activeCategory === 'music'" class="space-y-6">
+              <div>
+                <h2 class="text-xl font-semibold text-gemini-text">Music &amp; Radio DJ</h2>
+                <p class="text-sm text-gemini-subtext">
+                  Enrich your audio library with local Ollama models for semantic Radio DJ recommendations, track ReplayGain levels, and audit missing album cover art.
+                </p>
+              </div>
+
+              <p v-if="musicError" role="alert"
+                class="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-2.5 text-sm text-red-500">
+                {{ musicError }}
+              </p>
+              <p v-if="musicNotice"
+                class="rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-sm text-gemini-blue">
+                {{ musicNotice }}
+              </p>
+
+              <!-- Coverage Stats -->
+              <div v-if="musicStats" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">Radio DJ Embeddings</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ musicStats.embeddedTracks.toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.totalAudioTracks.toLocaleString() }}</span>
+                  </div>
+                </div>
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">Cover Art Coverage</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ musicStats.tracksWithArt.toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">with art</span>
+                  </div>
+                  <div class="text-xs text-gemini-subtext">
+                    {{ musicStats.tracksMissingArt.toLocaleString() }} missing art
+                  </div>
+                </div>
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">ReplayGain Tags</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ musicStats.tracksWithReplayGain.toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.totalAudioTracks.toLocaleString() }}</span>
+                  </div>
+                </div>
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">Genres &amp; MusicBrainz</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ musicStats.tracksWithGenres.toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">genres</span>
+                  </div>
+                  <div class="text-xs text-gemini-subtext">
+                    {{ musicStats.tracksWithMbid.toLocaleString() }} with MBID
+                  </div>
+                </div>
+              </div>
+
+              <!-- AI Enrichment Runner -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-5">
+                <div class="space-y-1">
+                  <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                    Local AI Profiling &amp; Embeddings
+                  </h3>
+                  <p class="text-sm text-gemini-subtext">
+                    Batches tracks by album through Ollama to generate genre/mood profiles and dense vector embeddings stored in SQLite. Resumable — already-embedded tracks are skipped unless forced.
+                  </p>
+                </div>
+
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <label class="block space-y-1.5 text-sm font-medium text-gemini-text">
+                    <span>Profiling LLM (Ollama)</span>
+                    <BaseInput v-model="musicLlmModel" :disabled="musicJob?.running" placeholder="gemma4:12b" />
+                  </label>
+                  <label class="block space-y-1.5 text-sm font-medium text-gemini-text">
+                    <span>Embedding Model (Ollama)</span>
+                    <BaseInput v-model="musicEmbedModel" :disabled="musicJob?.running" placeholder="bge-m3" />
+                  </label>
+                </div>
+
+                <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                  <input v-model="musicForceReenrich" type="checkbox" :disabled="musicJob?.running"
+                    class="h-4 w-4 accent-gemini-blue" />
+                  <span>Force re-scan &amp; re-embed all tracks (even if already enriched)</span>
+                </label>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="musicJob?.running" @click="triggerMusicEnrich('full')">
+                    <Sparkles class="h-4 w-4" />
+                    <span>Run AI Enrichment</span>
+                  </BaseButton>
+                  <BaseButton variant="secondary" :disabled="musicJob?.running" @click="triggerMusicEnrich('tags_only')">
+                    <RefreshCw class="h-4 w-4" />
+                    <span>Scan Tags, Art &amp; Gain Only</span>
+                  </BaseButton>
+                  <BaseButton v-if="musicJob?.running" variant="secondary" @click="cancelMusicEnrich">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                </div>
+
+                <!-- Live Job Status -->
+                <div v-if="musicJob && musicJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ musicJob.phase.replace('_', ' ') }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      {{ musicJob.processedTracks.toLocaleString() }} / {{ musicJob.totalTracks.toLocaleString() }} tracks
+                      <template v-if="musicJob.totalAlbums > 0">
+                        &middot; {{ musicJob.processedAlbums }} / {{ musicJob.totalAlbums }} albums
+                      </template>
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{ width: `${musicJob.totalTracks > 0 ? Math.min(100, Math.round((musicJob.processedTracks / musicJob.totalTracks) * 100)) : 0}%` }">
+                    </div>
+                  </div>
+                  <p v-if="musicJob.currentAlbum" class="truncate text-gemini-subtext">
+                    Processing: <span class="text-gemini-text">{{ musicJob.currentAlbum }}</span>
+                  </p>
+                  <p v-if="musicJob.lastError" class="text-red-500">
+                    Error: {{ musicJob.lastError }}
+                  </p>
+                </div>
+              </section>
+
+              <!-- Missing Cover Art Audit -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="space-y-1">
+                    <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                      Missing Album Cover Art
+                    </h3>
+                    <p class="text-sm text-gemini-subtext">
+                      Tracks both embedded audio cover art and folder images (<code>cover.jpg</code> / <code>folder.jpg</code>), plus MusicBrainz release IDs for future artwork lookup.
+                    </p>
+                  </div>
+                  <BaseButton variant="secondary" @click="toggleMissingArtList">
+                    <ImageOff class="h-4 w-4" />
+                    <span>{{ showMissingArt ? 'Hide Missing Art' : 'Inspect Missing Art' }}</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="showMissingArt" class="overflow-hidden rounded-xl border border-gemini-border bg-gemini-card">
+                  <div v-if="loadingMissingArt" class="p-4 text-xs text-gemini-subtext">Loading missing cover art list...</div>
+                  <div v-else-if="missingArtAlbums.length === 0" class="p-4 text-xs text-gemini-subtext">
+                    No scanned albums are missing cover art (run "Scan Tags, Art &amp; Gain Only" first if you haven't scanned yet).
+                  </div>
+                  <div v-else class="max-h-72 divide-y divide-gemini-border overflow-y-auto text-xs">
+                    <div v-for="item in missingArtAlbums" :key="item.sampleFileId"
+                      class="flex items-center justify-between gap-3 px-4 py-2.5">
+                      <div class="min-w-0">
+                        <div class="truncate font-medium text-gemini-text">{{ item.artist }} — {{ item.album }}</div>
+                        <div class="truncate font-mono text-[11px] text-gemini-subtext">{{ item.folder }}</div>
+                      </div>
+                      <div class="shrink-0 text-right font-mono text-gemini-subtext">
+                        <div>{{ item.trackCount }} {{ item.trackCount === 1 ? 'track' : 'tracks' }}</div>
+                        <div v-if="item.mbReleaseId" class="text-[10px] text-gemini-blue">MBID ready</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
 
             <div v-else-if="activeCategory === 'system'" class="space-y-4">
               <h2 class="text-xl font-semibold text-gemini-text">System & Hardware</h2>

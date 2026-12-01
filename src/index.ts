@@ -55,6 +55,11 @@ import {
     saveOpenSubsonicConfig,
     updateSubsonicAccount,
 } from './services/opensubsonic'
+import {
+    createMusicEnricher,
+    DEFAULT_MUSIC_EMBED_MODEL,
+    DEFAULT_MUSIC_LLM_MODEL,
+} from './services/musicEnricher'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -2756,6 +2761,58 @@ const openSubsonicApi = createOpenSubsonicApi(db, {
     triggerScan: () => scanScheduler.run(() => scanAllUserDirectories('usr_default')),
 })
 app.route('/rest', openSubsonicApi.app)
+
+// Music AI Enrichment & Library Analysis (Settings -> Music)
+const musicEnricher = createMusicEnricher(db, {
+    userId: 'usr_default',
+    ollamaBaseUrl: OLLAMA_BASE_URL,
+})
+
+app.get('/api/settings/music', async (c) => {
+    const stats = await musicEnricher.getLibraryStats()
+    return c.json({
+        stats,
+        job: musicEnricher.getStatus(),
+        defaults: {
+            llmModel: DEFAULT_MUSIC_LLM_MODEL,
+            embeddingModel: DEFAULT_MUSIC_EMBED_MODEL,
+            ollamaBaseUrl: OLLAMA_BASE_URL,
+        },
+    })
+})
+
+app.post('/api/settings/music/enrich', async (c) => {
+    const body = await c.req.json<{
+        mode?: unknown
+        force?: unknown
+        llmModel?: unknown
+        embeddingModel?: unknown
+    }>().catch(() => ({} as Record<string, unknown>))
+
+    const mode = body.mode === 'tags_only' ? 'tags_only' : 'full'
+    const force = Boolean(body.force)
+    const llmModel = typeof body.llmModel === 'string' && body.llmModel.trim()
+        ? body.llmModel.trim()
+        : DEFAULT_MUSIC_LLM_MODEL
+    const embeddingModel = typeof body.embeddingModel === 'string' && body.embeddingModel.trim()
+        ? body.embeddingModel.trim()
+        : DEFAULT_MUSIC_EMBED_MODEL
+
+    const result = musicEnricher.start({ mode, force, llmModel, embeddingModel })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/enrich/cancel', (c) => {
+    const status = musicEnricher.cancel()
+    return c.json({ status })
+})
+
+app.get('/api/settings/music/missing-art', async (c) => {
+    const limitParam = Number(c.req.query('limit') || 100)
+    const limit = Math.min(Math.max(Number.isFinite(limitParam) ? Math.trunc(limitParam) : 100, 1), 500)
+    const albums = await musicEnricher.getMissingArtAlbums(limit)
+    return c.json({ albums })
+})
 const statusSweepTimer = setInterval(() => {
     try {
         statusApi.sweep()

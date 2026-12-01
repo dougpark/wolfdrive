@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, real, blob, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm'
 import type { MonitoringMode, RunOutcome, ServiceHealth, StatusEventInput, StatusMetrics, StatusProgress } from '../types/status'
 
@@ -276,6 +276,33 @@ export const subsonicAccounts = sqliteTable('subsonic_accounts', {
 }, (table) => [
     uniqueIndex('subsonic_accounts_username_idx').on(table.username),
     index('subsonic_accounts_user_id_idx').on(table.userId),
+])
+
+// 3g. Rich audio profiles for Radio DJ similarity, ReplayGain, cover-art tracking, and future acoustic features
+export const audioProfiles = sqliteTable('audio_profiles', {
+    fileId: text('file_id').primaryKey().references(() => mediaFiles.id, { onDelete: 'cascade' }),
+    genres: text('genres', { mode: 'json' }).$type<string[]>(),
+    mbArtistId: text('mb_artist_id'),
+    mbReleaseId: text('mb_release_id'),
+    hasEmbeddedArt: integer('has_embedded_art', { mode: 'boolean' }),
+    hasFolderArt: integer('has_folder_art', { mode: 'boolean' }),
+    replayGainTrackDb: real('replay_gain_track_db'),
+    replayGainAlbumDb: real('replay_gain_album_db'),
+    replayGainTrackPeak: real('replay_gain_track_peak'),
+    moodSummary: text('mood_summary'),
+    embedding: blob('embedding', { mode: 'buffer' }),
+    embeddingDim: integer('embedding_dim'),
+    llmModel: text('llm_model'),
+    embeddingModel: text('embedding_model'),
+    // Reserved nullable acoustic features (0.0 - 1.0) for Phase 3
+    bpm: real('bpm'),
+    energy: real('energy'),
+    brightness: real('brightness'),
+    danceability: real('danceability'),
+    updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('audio_profiles_mb_artist_idx').on(table.mbArtistId),
+    index('audio_profiles_art_idx').on(table.hasEmbeddedArt, table.hasFolderArt),
 ])
 
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.
