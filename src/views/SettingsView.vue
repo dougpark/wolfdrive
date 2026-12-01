@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Activity, Network } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -231,6 +231,11 @@ interface MusicLibraryStats {
   tracksWithReplayGain: number
   tracksWithGenres: number
   tracksWithMbid: number
+  tracksWithAcoustics: number
+  uniqueMbArtists: number
+  syncedArtists: number
+  artistRelationCount: number
+  libraryConnectedRelations: number
 }
 
 interface MusicEnrichJob {
@@ -249,6 +254,30 @@ interface MusicEnrichJob {
   lastError: string | null
 }
 
+interface AcousticJob {
+  running: boolean
+  phase: 'idle' | 'analyzing' | 'completed' | 'cancelled' | 'error'
+  totalTracks: number
+  processedTracks: number
+  failedTracks: number
+  currentTrack: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
+interface MusicBrainzJob {
+  running: boolean
+  phase: 'idle' | 'syncing' | 'completed' | 'cancelled' | 'error'
+  totalArtists: number
+  processedArtists: number
+  relationsFound: number
+  currentArtist: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
 interface MissingArtAlbum {
   artist: string
   album: string
@@ -260,9 +289,13 @@ interface MissingArtAlbum {
 
 const musicStats = ref<MusicLibraryStats | null>(null)
 const musicJob = ref<MusicEnrichJob | null>(null)
+const acousticJob = ref<AcousticJob | null>(null)
+const mbJob = ref<MusicBrainzJob | null>(null)
 const musicLlmModel = ref('gemma4:12b')
 const musicEmbedModel = ref('bge-m3')
 const musicForceReenrich = ref(false)
+const acousticForce = ref(false)
+const mbForce = ref(false)
 const musicError = ref('')
 const musicNotice = ref('')
 const missingArtAlbums = ref<MissingArtAlbum[]>([])
@@ -291,18 +324,86 @@ async function fetchMusicSettings(syncModelDefaults = true) {
     const data = await res.json() as {
       stats: MusicLibraryStats
       job: MusicEnrichJob
+      acousticJob: AcousticJob
+      mbJob: MusicBrainzJob
       defaults: { llmModel: string; embeddingModel: string }
     }
     musicStats.value = data.stats
     musicJob.value = data.job
+    acousticJob.value = data.acousticJob
+    mbJob.value = data.mbJob
     if (syncModelDefaults) {
       musicLlmModel.value = data.defaults.llmModel || 'gemma4:12b'
       musicEmbedModel.value = data.defaults.embeddingModel || 'bge-m3'
     }
-    if (data.job.running) startMusicPolling()
+    if (data.job.running || data.acousticJob?.running || data.mbJob?.running) startMusicPolling()
     else stopMusicPolling()
   } catch (err) {
     console.error('Failed to load music enrichment settings:', err)
+  }
+}
+
+async function triggerAcousticAnalysis() {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/music/acoustics', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: acousticForce.value }),
+    })
+    const data = await res.json().catch(() => ({})) as { status?: AcousticJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'Acoustic analysis is already running.'
+      return
+    }
+    if (data.status) acousticJob.value = data.status
+    musicNotice.value = 'Started acoustic feature analysis (BPM, Energy, Brightness, Danceability).'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start acoustic analysis'
+  }
+}
+
+async function cancelAcousticAnalysis() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/acoustics/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: AcousticJob }
+    acousticJob.value = data.status
+    musicNotice.value = 'Stopping acoustic analysis...'
+  }
+}
+
+async function triggerMusicBrainzSync() {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/music/musicbrainz', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: mbForce.value }),
+    })
+    const data = await res.json().catch(() => ({})) as { status?: MusicBrainzJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'MusicBrainz artist sync is already running.'
+      return
+    }
+    if (data.status) mbJob.value = data.status
+    musicNotice.value = 'Started MusicBrainz artist relationship sync (1 req/sec rate limit).'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start MusicBrainz sync'
+  }
+}
+
+async function cancelMusicBrainzSync() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/musicbrainz/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: MusicBrainzJob }
+    mbJob.value = data.status
+    musicNotice.value = 'Stopping MusicBrainz sync...'
   }
 }
 
@@ -908,12 +1009,30 @@ onBeforeUnmount(() => clearInterval(storageTimer))
               </p>
 
               <!-- Coverage Stats -->
-              <div v-if="musicStats" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div v-if="musicStats" class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
                   <div class="text-xs font-medium text-gemini-subtext">Radio DJ Embeddings</div>
                   <div class="text-xl font-semibold text-gemini-text">
                     {{ musicStats.embeddedTracks.toLocaleString() }}
                     <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.totalAudioTracks.toLocaleString() }}</span>
+                  </div>
+                </div>
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">Acoustic Features (Phase 3)</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ musicStats.tracksWithAcoustics.toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.totalAudioTracks.toLocaleString() }}</span>
+                  </div>
+                  <div class="text-xs text-gemini-subtext">BPM, energy, brightness, danceability</div>
+                </div>
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">MusicBrainz Artist Graph (Phase 4)</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ musicStats.syncedArtists.toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.uniqueMbArtists.toLocaleString() }} artists</span>
+                  </div>
+                  <div class="text-xs text-gemini-subtext">
+                    {{ musicStats.artistRelationCount.toLocaleString() }} edges ({{ musicStats.libraryConnectedRelations.toLocaleString() }} in library)
                   </div>
                 </div>
                 <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
@@ -934,13 +1053,13 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   </div>
                 </div>
                 <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
-                  <div class="text-xs font-medium text-gemini-subtext">Genres &amp; MusicBrainz</div>
+                  <div class="text-xs font-medium text-gemini-subtext">Genres &amp; MusicBrainz IDs</div>
                   <div class="text-xl font-semibold text-gemini-text">
                     {{ musicStats.tracksWithGenres.toLocaleString() }}
                     <span class="text-xs font-normal text-gemini-subtext">genres</span>
                   </div>
                   <div class="text-xs text-gemini-subtext">
-                    {{ musicStats.tracksWithMbid.toLocaleString() }} with MBID
+                    {{ musicStats.tracksWithMbid.toLocaleString() }} tracks with MBID
                   </div>
                 </div>
               </div>
@@ -1012,6 +1131,114 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   </p>
                   <p v-if="musicJob.lastError" class="text-red-500">
                     Error: {{ musicJob.lastError }}
+                  </p>
+                </div>
+              </section>
+
+              <!-- Phase 3: Acoustic Feature Analysis -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
+                <div class="space-y-1">
+                  <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                    Acoustic Feature Analysis (Phase 3)
+                  </h3>
+                  <p class="text-sm text-gemini-subtext">
+                    Uses <code>ffmpeg</code> + local DSP to measure <strong>BPM</strong>, <strong>RMS Energy</strong>, <strong>Spectral Brightness</strong>, and <strong>Danceability</strong> across CPU cores so slow acoustic tracks don't bleed into high-energy queues.
+                  </p>
+                </div>
+
+                <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                  <input v-model="acousticForce" type="checkbox" :disabled="acousticJob?.running"
+                    class="h-4 w-4 accent-gemini-blue" />
+                  <span>Force re-analyze all tracks (even if already measured)</span>
+                </label>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="acousticJob?.running" @click="triggerAcousticAnalysis">
+                    <Activity class="h-4 w-4" />
+                    <span>Run Acoustic Analysis</span>
+                  </BaseButton>
+                  <BaseButton v-if="acousticJob?.running" variant="secondary" @click="cancelAcousticAnalysis">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="acousticJob && acousticJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ acousticJob.phase }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      {{ acousticJob.processedTracks.toLocaleString() }} / {{ acousticJob.totalTracks.toLocaleString() }} tracks
+                      <template v-if="acousticJob.failedTracks > 0">
+                        &middot; {{ acousticJob.failedTracks }} failed
+                      </template>
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{ width: `${acousticJob.totalTracks > 0 ? Math.min(100, Math.round((acousticJob.processedTracks / acousticJob.totalTracks) * 100)) : 0}%` }">
+                    </div>
+                  </div>
+                  <p v-if="acousticJob.currentTrack" class="truncate text-gemini-subtext">
+                    Analyzing: <span class="text-gemini-text">{{ acousticJob.currentTrack }}</span>
+                  </p>
+                  <p v-if="acousticJob.lastError" class="text-red-500">
+                    Last error: {{ acousticJob.lastError }}
+                  </p>
+                </div>
+              </section>
+
+              <!-- Phase 4: MusicBrainz Artist Relationship Graph -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
+                <div class="space-y-1">
+                  <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                    MusicBrainz Artist Relationship Graph (Phase 4)
+                  </h3>
+                  <p class="text-sm text-gemini-subtext">
+                    Queries MusicBrainz (1 req/sec rate limit) for each unique artist MBID in your library to map band members, collaborations, side projects, and producers for Radio DJ recommendations.
+                  </p>
+                </div>
+
+                <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                  <input v-model="mbForce" type="checkbox" :disabled="mbJob?.running"
+                    class="h-4 w-4 accent-gemini-blue" />
+                  <span>Force re-sync all artists (even if already cached)</span>
+                </label>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="mbJob?.running" @click="triggerMusicBrainzSync">
+                    <Network class="h-4 w-4" />
+                    <span>Sync Artist Relations</span>
+                  </BaseButton>
+                  <BaseButton v-if="mbJob?.running" variant="secondary" @click="cancelMusicBrainzSync">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="mbJob && mbJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ mbJob.phase }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      {{ mbJob.processedArtists.toLocaleString() }} / {{ mbJob.totalArtists.toLocaleString() }} artists
+                      &middot; {{ mbJob.relationsFound.toLocaleString() }} relations found
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{ width: `${mbJob.totalArtists > 0 ? Math.min(100, Math.round((mbJob.processedArtists / mbJob.totalArtists) * 100)) : 0}%` }">
+                    </div>
+                  </div>
+                  <p v-if="mbJob.currentArtist" class="truncate text-gemini-subtext">
+                    Syncing: <span class="text-gemini-text">{{ mbJob.currentArtist }}</span>
+                  </p>
+                  <p v-if="mbJob.lastError" class="text-red-500">
+                    Error: {{ mbJob.lastError }}
                   </p>
                 </div>
               </section>

@@ -9,7 +9,7 @@
 - create AI-generated summaries and tags
 
 # Kindle reader
-- read encrypted Kindle books
+- NOPE read encrypted Kindle books
 
 # Login Account
 
@@ -21,6 +21,10 @@
 
 # Music OpenSubsonic-compatible API
 - DONE implement API endpoints compatible with OpenSubsonic for music management
+
+# Music Analysis Phase 3 and 4
+- 3 Acoustic Features
+- 4 MusicBrainz Artist Relationship Graph
 
 # iphone music player
 - DONE Amperfy iPhone music player

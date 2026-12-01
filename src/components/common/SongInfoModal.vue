@@ -51,6 +51,12 @@ interface SongProfileResponse {
         album: string
         similarity: number
     }[]
+    relatedArtists?: {
+        mbid: string
+        name: string
+        relationType: string
+        weight: number
+    }[]
 }
 
 const props = defineProps<{
@@ -247,6 +253,67 @@ watch(activeFileId, (id) => {
                             Last enriched: {{ formatTimestamp(data.profile.updatedAt) }}
                         </p>
                     </template>
+                </section>
+
+                <!-- Acoustic Features (Phase 3) -->
+                <section v-if="data.profile && data.profile.energy != null"
+                    class="space-y-3 rounded-2xl border border-gemini-border bg-gemini-card p-5">
+                    <div class="flex items-center justify-between gap-2">
+                        <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
+                            Acoustic Profile
+                        </h3>
+                        <span v-if="data.profile.bpm != null"
+                            class="rounded-full bg-gemini-blue/10 px-2.5 py-0.5 font-mono text-xs font-semibold text-gemini-blue">
+                            {{ Math.round(data.profile.bpm) }} BPM
+                        </span>
+                    </div>
+                    <div class="grid gap-3 sm:grid-cols-3 text-xs">
+                        <div class="space-y-1">
+                            <div class="flex justify-between text-gemini-subtext">
+                                <span>Energy</span>
+                                <span class="font-mono text-gemini-text">{{ Math.round((data.profile.energy ?? 0) * 100) }}%</span>
+                            </div>
+                            <div class="h-1.5 overflow-hidden rounded-full bg-gemini-surface">
+                                <div class="h-full rounded-full bg-gemini-blue"
+                                    :style="{ width: `${Math.round((data.profile.energy ?? 0) * 100)}%` }"></div>
+                            </div>
+                        </div>
+                        <div class="space-y-1">
+                            <div class="flex justify-between text-gemini-subtext">
+                                <span>Brightness</span>
+                                <span class="font-mono text-gemini-text">{{ Math.round((data.profile.brightness ?? 0) * 100) }}%</span>
+                            </div>
+                            <div class="h-1.5 overflow-hidden rounded-full bg-gemini-surface">
+                                <div class="h-full rounded-full bg-gemini-blue"
+                                    :style="{ width: `${Math.round((data.profile.brightness ?? 0) * 100)}%` }"></div>
+                            </div>
+                        </div>
+                        <div class="space-y-1">
+                            <div class="flex justify-between text-gemini-subtext">
+                                <span>Danceability</span>
+                                <span class="font-mono text-gemini-text">{{ Math.round((data.profile.danceability ?? 0) * 100) }}%</span>
+                            </div>
+                            <div class="h-1.5 overflow-hidden rounded-full bg-gemini-surface">
+                                <div class="h-full rounded-full bg-gemini-blue"
+                                    :style="{ width: `${Math.round((data.profile.danceability ?? 0) * 100)}%` }"></div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- MusicBrainz Related Artists (Phase 4) -->
+                <section v-if="data.relatedArtists && data.relatedArtists.length > 0"
+                    class="space-y-2.5 rounded-2xl border border-gemini-border bg-gemini-card p-5">
+                    <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
+                        MusicBrainz Artist Connections
+                    </h3>
+                    <div class="flex flex-wrap gap-1.5">
+                        <span v-for="rel in data.relatedArtists" :key="`${rel.mbid}-${rel.relationType}`"
+                            class="inline-flex items-center gap-1.5 rounded-full border border-gemini-border bg-gemini-surface px-2.5 py-1 text-xs text-gemini-text">
+                            <span class="font-medium">{{ rel.name }}</span>
+                            <span class="text-[10px] text-gemini-subtext">({{ rel.relationType }})</span>
+                        </span>
+                    </div>
                 </section>
 
                 <!-- Top Semantic Neighbors -->

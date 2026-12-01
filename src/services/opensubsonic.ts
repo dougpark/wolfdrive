@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { parseFile } from 'music-metadata'
 import {
     appSettings,
+    artistRelations,
     audioProfiles,
     fileTags,
     mediaDirectories,
@@ -28,6 +29,10 @@ import {
     decodeEmbedding,
     sequenceRadioDj,
 } from './musicEnricher'
+import {
+    acousticSimilarityModifier,
+    type AcousticFeatures,
+} from './acousticAnalyzer'
 
 type DbClient = typeof defaultDb
 type AudioRow = typeof mediaFiles.$inferSelect
@@ -90,7 +95,9 @@ interface ResolvedTrack {
     playCount: number
     lastPlayedAt: string | null
     genres: string[]
+    mbArtistId: string | null
     embedding: Float32Array | null
+    acoustics: AcousticFeatures | null
     replayGainTrackDb: number | null
     replayGainAlbumDb: number | null
     replayGainTrackPeak: number | null
@@ -907,7 +914,12 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 .select({
                     fileId: audioProfiles.fileId,
                     genres: audioProfiles.genres,
+                    mbArtistId: audioProfiles.mbArtistId,
                     embedding: audioProfiles.embedding,
+                    bpm: audioProfiles.bpm,
+                    energy: audioProfiles.energy,
+                    brightness: audioProfiles.brightness,
+                    danceability: audioProfiles.danceability,
                     replayGainTrackDb: audioProfiles.replayGainTrackDb,
                     replayGainAlbumDb: audioProfiles.replayGainAlbumDb,
                     replayGainTrackPeak: audioProfiles.replayGainTrackPeak,
@@ -984,6 +996,20 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
 
             const profile = profileByFile.get(row.id)
             const genres = Array.isArray(profile?.genres) ? profile.genres.filter((g): g is string => typeof g === 'string' && g.trim().length > 0) : []
+            const acoustics: AcousticFeatures | null = (
+                profile
+                && typeof profile.bpm === 'number'
+                && typeof profile.energy === 'number'
+                && typeof profile.brightness === 'number'
+                && typeof profile.danceability === 'number'
+            )
+                ? {
+                    bpm: profile.bpm,
+                    energy: profile.energy,
+                    brightness: profile.brightness,
+                    danceability: profile.danceability,
+                }
+                : null
 
             return {
                 row,
@@ -1003,7 +1029,9 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 playCount: playByFile.get(row.id)?.playCount ?? 0,
                 lastPlayedAt: playByFile.get(row.id)?.lastPlayedAt ?? null,
                 genres,
+                mbArtistId: profile?.mbArtistId ?? null,
                 embedding: decodeEmbedding(profile?.embedding),
+                acoustics,
                 replayGainTrackDb: profile?.replayGainTrackDb ?? null,
                 replayGainAlbumDb: profile?.replayGainAlbumDb ?? null,
                 replayGainTrackPeak: profile?.replayGainTrackPeak ?? null,
@@ -1182,11 +1210,13 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         const library = await loadAudioLibrary(activeUserId)
 
         const seedArtistIds = new Set<string>()
+        const seedMbArtistIds = new Set<string>()
         const seedAlbumIds = new Set<string>()
         const seedTags = new Set<string>()
         const seedGenres = new Set<string>()
         const seedYears: number[] = []
         const seedEmbeddings: Float32Array[] = []
+        const seedAcousticList: AcousticFeatures[] = []
         let excludeTrackId: string | null = null
 
         const seedTrack = library.tracksById.get(id)
@@ -1196,9 +1226,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         if (seedTrack) {
             excludeTrackId = seedTrack.row.id
             seedArtistIds.add(seedTrack.artistId)
+            if (seedTrack.mbArtistId) seedMbArtistIds.add(seedTrack.mbArtistId)
             seedAlbumIds.add(seedTrack.albumId)
             if (seedTrack.year) seedYears.push(seedTrack.year)
             if (seedTrack.embedding) seedEmbeddings.push(seedTrack.embedding)
+            if (seedTrack.acoustics) seedAcousticList.push(seedTrack.acoustics)
             for (const tag of seedTrack.customTags) seedTags.add(tag)
             for (const g of seedTrack.genres) seedGenres.add(g.toLowerCase())
         } else if (seedAlbum) {
@@ -1206,7 +1238,9 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             if (seedAlbum.year) seedYears.push(seedAlbum.year)
             for (const t of seedAlbum.tracks) {
                 seedArtistIds.add(t.artistId)
+                if (t.mbArtistId) seedMbArtistIds.add(t.mbArtistId)
                 if (t.embedding) seedEmbeddings.push(t.embedding)
+                if (t.acoustics) seedAcousticList.push(t.acoustics)
                 for (const tag of t.customTags) seedTags.add(tag)
                 for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
@@ -1214,13 +1248,66 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             seedArtistIds.add(seedArtist.id)
             for (const t of seedArtist.tracks) {
                 seedAlbumIds.add(t.albumId)
+                if (t.mbArtistId) seedMbArtistIds.add(t.mbArtistId)
                 if (t.year) seedYears.push(t.year)
                 if (t.embedding) seedEmbeddings.push(t.embedding)
+                if (t.acoustics) seedAcousticList.push(t.acoustics)
                 for (const tag of t.customTags) seedTags.add(tag)
                 for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
         } else {
             return null
+        }
+
+        // Mean acoustic profile across seed tracks
+        const seedAcoustics: AcousticFeatures | null = seedAcousticList.length > 0
+            ? {
+                bpm: seedAcousticList.reduce((s, a) => s + a.bpm, 0) / seedAcousticList.length,
+                energy: seedAcousticList.reduce((s, a) => s + a.energy, 0) / seedAcousticList.length,
+                brightness: seedAcousticList.reduce((s, a) => s + a.brightness, 0) / seedAcousticList.length,
+                danceability: seedAcousticList.reduce((s, a) => s + a.danceability, 0) / seedAcousticList.length,
+            }
+            : null
+
+        // Phase 4: MusicBrainz artist relationship weights (1-hop direct + 2-hop shared bandmates/producers)
+        const mbRelationWeightByMbid = new Map<string, number>()
+        if (seedMbArtistIds.size > 0) {
+            const hop1Rows = await db
+                .select({
+                    sourceMbid: artistRelations.sourceMbid,
+                    targetMbid: artistRelations.targetMbid,
+                    weight: artistRelations.weight,
+                })
+                .from(artistRelations)
+                .where(inArray(artistRelations.sourceMbid, [...seedMbArtistIds]))
+
+            const hop1Neighbors = new Map<string, number>()
+            for (const row of hop1Rows) {
+                if (seedMbArtistIds.has(row.targetMbid)) continue
+                const prev = hop1Neighbors.get(row.targetMbid) ?? 0
+                if (row.weight > prev) hop1Neighbors.set(row.targetMbid, row.weight)
+                const best = mbRelationWeightByMbid.get(row.targetMbid) ?? 0
+                if (row.weight > best) mbRelationWeightByMbid.set(row.targetMbid, row.weight)
+            }
+
+            if (hop1Neighbors.size > 0) {
+                const hop2Rows = await db
+                    .select({
+                        sourceMbid: artistRelations.sourceMbid,
+                        targetMbid: artistRelations.targetMbid,
+                        weight: artistRelations.weight,
+                    })
+                    .from(artistRelations)
+                    .where(inArray(artistRelations.sourceMbid, [...hop1Neighbors.keys()]))
+
+                for (const row of hop2Rows) {
+                    if (seedMbArtistIds.has(row.targetMbid)) continue
+                    const w1 = hop1Neighbors.get(row.sourceMbid) ?? 0
+                    const hop2Weight = 0.4 * Math.min(w1, row.weight)
+                    const best = mbRelationWeightByMbid.get(row.targetMbid) ?? 0
+                    if (hop2Weight > best) mbRelationWeightByMbid.set(row.targetMbid, hop2Weight)
+                }
+            }
         }
 
         // Centroid embedding across seed tracks (handles single song, album, or artist seeds)
@@ -1308,6 +1395,17 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 else if (coArtistIds.has(t.artistId)) score += 25
                 if (seedAlbumIds.has(t.albumId)) score += 5
 
+                // Phase 4: MusicBrainz artist relationship boost (band members, collaborations, producers)
+                if (t.mbArtistId && mbRelationWeightByMbid.has(t.mbArtistId)) {
+                    score += mbRelationWeightByMbid.get(t.mbArtistId)! * 25
+                }
+
+                // Phase 3: Acoustic feature similarity (+20 for close match down to -25 for stark mismatch)
+                const acousticMod = seedAcoustics && t.acoustics
+                    ? acousticSimilarityModifier(seedAcoustics, t.acoustics)
+                    : 0
+                score += acousticMod
+
                 if (seedGenres.size > 0 && t.genres.length > 0) {
                     let genreBonus = 0
                     for (const g of t.genres) {
@@ -1345,6 +1443,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     albumKey: t.albumId,
                     score: finalScore,
                     related: score > 0,
+                    acoustics: t.acoustics,
                 }
             })
 
@@ -1352,6 +1451,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             artistCooldown: 4,
             albumCooldown: 8,
             poolSize: Math.max(200, count * 4),
+            seedAcoustics,
         })
     }
 

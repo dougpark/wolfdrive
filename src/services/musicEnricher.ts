@@ -4,6 +4,7 @@ import { parseFile } from 'music-metadata'
 import { audioProfiles, mediaFiles } from '../db/schema'
 import type { db as defaultDb } from '../db'
 import { parsePathAudioFallback } from './audioMetadata'
+import { acousticDistance, type AcousticFeatures } from './acousticAnalyzer'
 
 type DbClient = typeof defaultDb
 type AudioRow = typeof mediaFiles.$inferSelect
@@ -107,18 +108,25 @@ export interface RadioDjCandidate<T> {
     albumKey: string
     score: number
     related: boolean
+    acoustics?: AcousticFeatures | null
 }
 
 /**
  * Radio DJ sliding-window sequencer:
  * Takes pre-scored candidates (already sorted descending by score) and selects `count` items
  * while enforcing an artist cooldown (default 4 tracks) and album cooldown (default 8 tracks).
- * Gracefully relaxes constraints on small libraries so the queue still fills up to `count`.
+ * When acoustic features are available, lightly favors smoother tempo/energy transitions from
+ * the previous track. Gracefully relaxes constraints on small libraries so the queue still fills.
  */
 export function sequenceRadioDj<T>(
     candidates: RadioDjCandidate<T>[],
     count: number,
-    options: { artistCooldown?: number; albumCooldown?: number; poolSize?: number } = {},
+    options: {
+        artistCooldown?: number
+        albumCooldown?: number
+        poolSize?: number
+        seedAcoustics?: AcousticFeatures | null
+    } = {},
 ): T[] {
     const artistCooldown = options.artistCooldown ?? 4
     const albumCooldown = options.albumCooldown ?? 8
@@ -135,43 +143,48 @@ export function sequenceRadioDj<T>(
     const recentArtists: string[] = []
     const recentAlbums: string[] = []
     const used = new Set<number>()
+    let prevAcoustics: AcousticFeatures | null = options.seedAcoustics ?? null
+
+    function pickBestMatching(predicate: (c: RadioDjCandidate<T>) => boolean): number {
+        let bestIdx = -1
+        let bestEffective = -Infinity
+        let scanned = 0
+        for (let i = 0; i < pool.length; i++) {
+            if (used.has(i)) continue
+            const c = pool[i]!
+            if (!predicate(c)) continue
+            let effective = c.score
+            if (prevAcoustics && c.acoustics) {
+                const dist = acousticDistance(prevAcoustics, c.acoustics)
+                // Gentle transition flow bonus (+8 for seamless match, 0 for distant)
+                effective += Math.max(0, 1 - dist) * 8
+            }
+            if (effective > bestEffective) {
+                bestEffective = effective
+                bestIdx = i
+            }
+            scanned++
+            // Without acoustics, the first match in the sorted pool is already optimal
+            if (!prevAcoustics || scanned >= 20) break
+        }
+        return bestIdx
+    }
 
     while (selected.length < count && used.size < pool.length) {
         const recentArtistSet = new Set(recentArtists.slice(-artistCooldown))
         const recentAlbumSet = new Set(recentAlbums.slice(-albumCooldown))
 
-        let pickIdx = -1
-
         // Pass 1: respect both artist and album cooldowns
-        for (let i = 0; i < pool.length; i++) {
-            if (used.has(i)) continue
-            const c = pool[i]!
-            if (!recentArtistSet.has(c.artistKey) && !recentAlbumSet.has(c.albumKey)) {
-                pickIdx = i
-                break
-            }
-        }
+        let pickIdx = pickBestMatching((c) => !recentArtistSet.has(c.artistKey) && !recentAlbumSet.has(c.albumKey))
 
         // Pass 2: relax album cooldown, keep artist cooldown
         if (pickIdx === -1) {
-            for (let i = 0; i < pool.length; i++) {
-                if (used.has(i)) continue
-                const c = pool[i]!
-                if (!recentArtistSet.has(c.artistKey)) {
-                    pickIdx = i
-                    break
-                }
-            }
+            pickIdx = pickBestMatching((c) => !recentArtistSet.has(c.artistKey))
         }
 
         // Pass 3: small library fallback — take highest remaining
         if (pickIdx === -1) {
-            for (let i = 0; i < pool.length; i++) {
-                if (!used.has(i)) {
-                    pickIdx = i
-                    break
-                }
-            }
+            pickIdx = pickBestMatching(() => true)
         }
 
         if (pickIdx === -1) break
@@ -180,6 +193,7 @@ export function sequenceRadioDj<T>(
         selected.push(chosen.item)
         recentArtists.push(chosen.artistKey)
         recentAlbums.push(chosen.albumKey)
+        if (chosen.acoustics) prevAcoustics = chosen.acoustics
     }
 
     return selected

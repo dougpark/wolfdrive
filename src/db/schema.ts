@@ -294,7 +294,7 @@ export const audioProfiles = sqliteTable('audio_profiles', {
     embeddingDim: integer('embedding_dim'),
     llmModel: text('llm_model'),
     embeddingModel: text('embedding_model'),
-    // Reserved nullable acoustic features (0.0 - 1.0) for Phase 3
+    // Acoustic features for Phase 3 (bpm is raw BPM e.g. 60-180; energy/brightness/danceability are 0.0-1.0)
     bpm: real('bpm'),
     energy: real('energy'),
     brightness: real('brightness'),
@@ -304,6 +304,29 @@ export const audioProfiles = sqliteTable('audio_profiles', {
     index('audio_profiles_mb_artist_idx').on(table.mbArtistId),
     index('audio_profiles_art_idx').on(table.hasEmbeddedArt, table.hasFolderArt),
 ])
+
+// 3h. MusicBrainz artist relationship graph (Phase 4)
+export const artistRelations = sqliteTable('artist_relations', {
+    id: text('id').primaryKey(),
+    sourceMbid: text('source_mbid').notNull(),
+    targetMbid: text('target_mbid').notNull(),
+    targetName: text('target_name'),
+    relationType: text('relation_type').notNull(),
+    weight: real('weight').notNull(),
+    updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('artist_relations_edge_idx').on(table.sourceMbid, table.targetMbid, table.relationType),
+    index('artist_relations_source_idx').on(table.sourceMbid),
+    index('artist_relations_target_idx').on(table.targetMbid),
+])
+
+export const artistMbSync = sqliteTable('artist_mb_sync', {
+    mbArtistId: text('mb_artist_id').primaryKey(),
+    artistName: text('artist_name'),
+    relationCount: integer('relation_count').notNull().default(0),
+    genres: text('genres', { mode: 'json' }).$type<string[]>(),
+    syncedAt: text('synced_at').notNull(),
+})
 
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.
 export const appSettings = sqliteTable('app_settings', {

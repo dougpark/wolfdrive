@@ -14,6 +14,8 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 
+RUN apk add --no-cache ffmpeg
+
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production
 

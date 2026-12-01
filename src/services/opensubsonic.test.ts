@@ -358,5 +358,26 @@ describe('OpenSubsonic API', () => {
         expect(genresRes.genres.genre.map((g: any) => g.value)).toContain('Post-Punk')
         const byGenre = await callJson('getSongsByGenre.view', { genre: 'Jazz' })
         expect(byGenre.songsByGenre.song.map((s: any) => s.id)).toEqual(['file_t3'])
+
+        // Phase 3 & 4: acoustic mismatch penalty + MusicBrainz artist_relations boost
+        sqlite.query(`
+            UPDATE audio_profiles SET mb_artist_id = ?, bpm = ?, energy = ?, brightness = ?, danceability = ?
+            WHERE file_id = ?
+        `).run('mb-a', 128, 0.85, 0.75, 0.8, 'file_t1')
+        sqlite.query(`
+            UPDATE audio_profiles SET mb_artist_id = ?, bpm = ?, energy = ?, brightness = ?, danceability = ?
+            WHERE file_id = ?
+        `).run('mb-b', 126, 0.82, 0.72, 0.78, 'file_t2')
+        sqlite.query(`
+            UPDATE audio_profiles SET mb_artist_id = ?, bpm = ?, energy = ?, brightness = ?, danceability = ?
+            WHERE file_id = ?
+        `).run('mb-c', 65, 0.15, 0.2, 0.1, 'file_t3')
+        sqlite.query(`
+            INSERT INTO artist_relations (id, source_mbid, target_mbid, target_name, relation_type, weight)
+            VALUES ('rel_ab', 'mb-a', 'mb-b', 'Artist B', 'member of band', 1.0)
+        `).run()
+
+        const djSim = await callJson('getSimilarSongs2.view', { id: 'file_t1', count: '10' })
+        expect(djSim.similarSongs2.song[0]?.id).toBe('file_t2')
     })
 })

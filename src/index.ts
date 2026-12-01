@@ -15,6 +15,7 @@ import {
 } from './services/categoryResolver'
 import {
     appSettings,
+    artistRelations,
     audioProfiles,
     categories,
     categoryRules,
@@ -63,6 +64,8 @@ import {
     DEFAULT_MUSIC_EMBED_MODEL,
     DEFAULT_MUSIC_LLM_MODEL,
 } from './services/musicEnricher'
+import { createAcousticAnalyzer } from './services/acousticAnalyzer'
+import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1835,6 +1838,40 @@ app.get('/api/audio/:id/profile', async (c) => {
             .slice(0, 5)
     }
 
+    let relatedArtists: {
+        mbid: string
+        name: string
+        relationType: string
+        weight: number
+    }[] = []
+
+    if (profile?.mbArtistId) {
+        const relRows = await db
+            .select({
+                targetMbid: artistRelations.targetMbid,
+                targetName: artistRelations.targetName,
+                relationType: artistRelations.relationType,
+                weight: artistRelations.weight,
+            })
+            .from(artistRelations)
+            .where(eq(artistRelations.sourceMbid, profile.mbArtistId))
+            .orderBy(desc(artistRelations.weight))
+            .limit(25)
+
+        const seenMbids = new Set<string>()
+        for (const r of relRows) {
+            if (seenMbids.has(r.targetMbid)) continue
+            seenMbids.add(r.targetMbid)
+            relatedArtists.push({
+                mbid: r.targetMbid,
+                name: r.targetName || r.targetMbid,
+                relationType: r.relationType,
+                weight: r.weight,
+            })
+            if (relatedArtists.length >= 10) break
+        }
+    }
+
     return c.json({
         track: {
             id: file.id,
@@ -1876,6 +1913,7 @@ app.get('/api/audio/:id/profile', async (c) => {
             }
             : null,
         nearestNeighbors,
+        relatedArtists,
     })
 })
 
@@ -2886,17 +2924,35 @@ const openSubsonicApi = createOpenSubsonicApi(db, {
 })
 app.route('/rest', openSubsonicApi.app)
 
-// Music AI Enrichment & Library Analysis (Settings -> Music)
+// Music AI Enrichment, Acoustic Analysis (Phase 3), & MusicBrainz Graph (Phase 4)
 const musicEnricher = createMusicEnricher(db, {
     userId: 'usr_default',
     ollamaBaseUrl: OLLAMA_BASE_URL,
 })
 
+const acousticAnalyzer = createAcousticAnalyzer(db, {
+    userId: 'usr_default',
+})
+
+const musicBrainzSyncer = createMusicBrainzSyncer(db, {
+    userId: 'usr_default',
+})
+
 app.get('/api/settings/music', async (c) => {
-    const stats = await musicEnricher.getLibraryStats()
+    const [stats, tracksWithAcoustics, mbStats] = await Promise.all([
+        musicEnricher.getLibraryStats(),
+        acousticAnalyzer.getAnalyzedCount(),
+        musicBrainzSyncer.getGraphStats(),
+    ])
     return c.json({
-        stats,
+        stats: {
+            ...stats,
+            tracksWithAcoustics,
+            ...mbStats,
+        },
         job: musicEnricher.getStatus(),
+        acousticJob: acousticAnalyzer.getStatus(),
+        mbJob: musicBrainzSyncer.getStatus(),
         defaults: {
             llmModel: DEFAULT_MUSIC_LLM_MODEL,
             embeddingModel: DEFAULT_MUSIC_EMBED_MODEL,
@@ -2928,6 +2984,28 @@ app.post('/api/settings/music/enrich', async (c) => {
 
 app.post('/api/settings/music/enrich/cancel', (c) => {
     const status = musicEnricher.cancel()
+    return c.json({ status })
+})
+
+app.post('/api/settings/music/acoustics', async (c) => {
+    const body = await c.req.json<{ force?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    const result = acousticAnalyzer.start({ force: Boolean(body.force) })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/acoustics/cancel', (c) => {
+    const status = acousticAnalyzer.cancel()
+    return c.json({ status })
+})
+
+app.post('/api/settings/music/musicbrainz', async (c) => {
+    const body = await c.req.json<{ force?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    const result = musicBrainzSyncer.start({ force: Boolean(body.force) })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/musicbrainz/cancel', (c) => {
+    const status = musicBrainzSyncer.cancel()
     return c.json({ status })
 })
 

@@ -13,6 +13,13 @@ import {
     encodeEmbedding,
     sequenceRadioDj,
 } from './musicEnricher'
+import {
+    acousticDistance,
+    acousticSimilarityModifier,
+    analyzePcmSamples,
+    createAcousticAnalyzer,
+} from './acousticAnalyzer'
+import { createMusicBrainzSyncer } from './musicBrainzGraph'
 
 let tempDir: string
 let sqlite: Database
@@ -147,5 +154,104 @@ describe('musicEnricher', () => {
         })
         expect(generateCalls).toBe(2)
         expect(embedCalls).toBe(2)
+    })
+
+    test('acousticAnalyzer distinguishes high-energy bright rhythmic pulse from quiet low-frequency tone and persists features', async () => {
+        const sr = 22050
+        const len = sr * 8 // 8 seconds
+
+        // Track A: loud, bright, 120 BPM rhythmic bursts (2 beats/sec)
+        const loudPulse = new Float32Array(len)
+        const beatSamples = Math.round(sr * 0.5)
+        for (let i = 0; i < len; i++) {
+            const posInBeat = i % beatSamples
+            const env = posInBeat < sr * 0.08 ? Math.exp(-posInBeat / (sr * 0.025)) : 0.02
+            loudPulse[i] = env * 0.7 * (Math.sin((2 * Math.PI * 2400 * i) / sr) + 0.5 * Math.sin((2 * Math.PI * 3600 * i) / sr))
+        }
+
+        // Track B: quiet, dark, steady 220 Hz ambient drone
+        const quietAmbient = new Float32Array(len)
+        for (let i = 0; i < len; i++) {
+            quietAmbient[i] = 0.04 * Math.sin((2 * Math.PI * 220 * i) / sr)
+        }
+
+        const featLoud = analyzePcmSamples(loudPulse, sr)
+        const featQuiet = analyzePcmSamples(quietAmbient, sr)
+
+        expect(featLoud.energy).toBeGreaterThan(featQuiet.energy)
+        expect(featLoud.brightness).toBeGreaterThan(featQuiet.brightness)
+        expect(featLoud.danceability).toBeGreaterThan(featQuiet.danceability)
+        expect(Math.abs(featLoud.bpm - 120)).toBeLessThanOrEqual(8)
+        expect(acousticDistance(featLoud, featLoud)).toBe(0)
+        expect(acousticSimilarityModifier(featLoud, featLoud)).toBe(20)
+        expect(acousticSimilarityModifier(featLoud, featQuiet)).toBeLessThan(0)
+
+        // End-to-end resumable analyzer job with stubbed decoder
+        let decodeCalls = 0
+        const analyzer = createAcousticAnalyzer(testDb as any, {
+            userId: 'usr_default',
+            concurrency: 2,
+            decodeFn: async (path) => {
+                decodeCalls++
+                return path.includes('Violator') ? quietAmbient : loudPulse
+            },
+        })
+        await analyzer.runNow({ force: false })
+        expect(analyzer.getStatus().phase).toBe('completed')
+        expect(decodeCalls).toBe(3)
+        expect(await analyzer.getAnalyzedCount()).toBe(3)
+
+        // Second run without force skips already-analyzed tracks
+        await analyzer.runNow({ force: false })
+        expect(decodeCalls).toBe(3)
+    })
+
+    test('musicBrainzSyncer fetches artist relations, stores symmetric edges, and resumes cleanly', async () => {
+        const mbCure = 'mb-cure-001'
+        const mbDepeche = 'mb-depeche-002'
+        sqlite.query('UPDATE audio_profiles SET mb_artist_id = ? WHERE file_id IN (?, ?)').run(mbCure, 'f1', 'f2')
+        sqlite.query('UPDATE audio_profiles SET mb_artist_id = ? WHERE file_id = ?').run(mbDepeche, 'f3')
+
+        let mbCalls = 0
+        const mockMbFetch = (async (url: string | URL) => {
+            mbCalls++
+            const urlStr = String(url)
+            if (urlStr.includes(mbCure)) {
+                return new Response(JSON.stringify({
+                    id: mbCure,
+                    name: 'The Cure',
+                    genres: [{ name: 'Gothic Rock', count: 10 }],
+                    relations: [
+                        { type: 'collaboration', 'target-type': 'artist', artist: { id: mbDepeche, name: 'Depeche Mode' } },
+                    ],
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+            }
+            return new Response(JSON.stringify({
+                id: mbDepeche,
+                name: 'Depeche Mode',
+                genres: [{ name: 'Dark Wave', count: 8 }],
+                relations: [],
+            }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }) as unknown as typeof fetch
+
+        const syncer = createMusicBrainzSyncer(testDb as any, {
+            userId: 'usr_default',
+            rateLimitMs: 0,
+            fetchImpl: mockMbFetch,
+        })
+
+        await syncer.runNow({ force: false })
+        expect(syncer.getStatus().phase).toBe('completed')
+        expect(mbCalls).toBe(2)
+
+        const graphStats = await syncer.getGraphStats()
+        expect(graphStats.uniqueMbArtists).toBe(2)
+        expect(graphStats.syncedArtists).toBe(2)
+        expect(graphStats.artistRelationCount).toBe(2) // symmetric A->B and B->A
+        expect(graphStats.libraryConnectedRelations).toBe(2)
+
+        // Second run skips already-synced MBIDs
+        await syncer.runNow({ force: false })
+        expect(mbCalls).toBe(2)
     })
 })
