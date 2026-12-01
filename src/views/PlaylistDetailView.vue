@@ -7,6 +7,7 @@ import {
     ArrowUp,
     Check,
     Globe,
+    Info,
     ListMusic,
     Lock,
     Music,
@@ -19,6 +20,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import ModalShell from '@/components/ModalShell.vue'
 import StarRating from '@/components/common/StarRating.vue'
+import SongInfoModal from '@/components/common/SongInfoModal.vue'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { usePlaylists } from '@/composables/usePlaylists'
 import type { MediaFile, PlaylistDetail } from '@/types/media'
@@ -34,6 +36,7 @@ const {
 } = usePlaylists()
 
 const playlist = ref<PlaylistDetail | null>(null)
+const songInfoTrack = ref<MediaFile | null>(null)
 const isLoading = ref(true)
 const errorMessage = ref('')
 const statusMessage = ref('')
@@ -327,6 +330,12 @@ onMounted(() => {
 
                             <div class="flex shrink-0 items-center gap-1">
                                 <button type="button"
+                                    class="cursor-pointer rounded-lg p-1.5 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
+                                    :aria-label="`Song Info for ${trackTitle(track)}`" title="Song Info"
+                                    @click="songInfoTrack = track">
+                                    <Info class="h-4 w-4" />
+                                </button>
+                                <button type="button"
                                     class="cursor-pointer rounded-lg p-1.5 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-text disabled:cursor-not-allowed disabled:opacity-30"
                                     :disabled="index === 0" title="Move up" aria-label="Move track up"
                                     @click="moveTrack(index, -1)">
@@ -417,5 +426,9 @@ onMounted(() => {
                 </div>
             </template>
         </ModalShell>
+
+        <SongInfoModal v-if="songInfoTrack"
+            :file="songInfoTrack"
+            @close="songInfoTrack = null" />
     </div>
 </template>

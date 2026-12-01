@@ -19,6 +19,7 @@ import {
 } from 'lucide-vue-next'
 import StarRating from '@/components/common/StarRating.vue'
 import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
+import SongInfoModal from '@/components/common/SongInfoModal.vue'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { useMusicPlayer } from '@/composables/useMusicPlayer'
 import type { MediaFile, PlaylistDetail } from '@/types/media'
@@ -44,6 +45,7 @@ const activePlaylistId = ref<string | null>(null)
 const playlistLabel = ref('')
 const pickerFileIds = ref<string[] | null>(null)
 const pickerSubtitle = ref<string | undefined>(undefined)
+const songInfoTrack = ref<MediaFile | null>(null)
 const errorMessage = ref('')
 const trackMeta = ref<AudioMetadata | null>(null)
 const artFailed = ref(false)
@@ -465,6 +467,12 @@ onBeforeUnmount(() => {
                                 @click="openPlaylistPicker(currentTrack())">
                                 <ListPlus class="h-5 w-5" />
                             </button>
+                            <button type="button"
+                                class="cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-blue"
+                                title="Song Info" aria-label="Song Info"
+                                @click="songInfoTrack = currentTrack()">
+                                <Info class="h-5 w-5" />
+                            </button>
 
                             <div class="ml-auto flex items-center gap-2">
                                 <component :is="volumeIcon" class="h-4 w-4 text-gemini-subtext" />
@@ -572,8 +580,8 @@ onBeforeUnmount(() => {
                         </button>
                         <button type="button"
                             class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
-                            :aria-label="`Show metadata for ${trackLabel(track)}`" title="Track metadata"
-                            @click="openMetadataPanel(index)">
+                            :aria-label="`Song Info for ${trackLabel(track)}`" title="Song Info"
+                            @click="songInfoTrack = track">
                             <Info class="h-4 w-4" />
                         </button>
                     </div>
@@ -701,5 +709,9 @@ onBeforeUnmount(() => {
             :file-ids="pickerFileIds"
             :subtitle="pickerSubtitle"
             @close="pickerFileIds = null" />
+
+        <SongInfoModal v-if="songInfoTrack"
+            :file="songInfoTrack"
+            @close="songInfoTrack = null" />
     </main>
 </template>
