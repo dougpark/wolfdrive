@@ -6,7 +6,9 @@ import { normalizeGenres } from './musicEnricher'
 type DbClient = typeof defaultDb
 
 const MUSICBRAINZ_USER_AGENT = 'WolfDrive/1.0 (https://github.com/dougpark/wolfdrive)'
-const DEFAULT_RATE_LIMIT_MS = 1100
+const DEFAULT_RATE_LIMIT_MS = 3000
+const MAX_RETRY_ATTEMPTS = 5
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504])
 
 const RELATION_WEIGHTS: Record<string, number> = {
     'member of band': 1.0,
@@ -86,11 +88,13 @@ export function createMusicBrainzSyncer(
     options: {
         userId?: string
         rateLimitMs?: number
+        retryBaseMs?: number
         fetchImpl?: typeof fetch
     } = {},
 ) {
     const userId = options.userId ?? 'usr_default'
     const rateLimitMs = options.rateLimitMs ?? DEFAULT_RATE_LIMIT_MS
+    const retryBaseMs = options.retryBaseMs ?? 2000
     const fetchFn = options.fetchImpl ?? fetch
     let abortController: AbortController | null = null
 
@@ -201,30 +205,64 @@ export function createMusicBrainzSyncer(
                     return
                 }
 
-                status.currentArtist = artistNameByMbid.get(mbid) || mbid
+                const displayName = artistNameByMbid.get(mbid) || mbid
+                status.currentArtist = displayName
 
-                // Respect MusicBrainz 1 req/sec rate limit
-                const elapsed = Date.now() - lastRequestAt
-                if (lastRequestAt > 0 && elapsed < rateLimitMs) {
-                    await abortableSleep(rateLimitMs - elapsed, controller.signal)
+                const url = `https://musicbrainz.org/ws/2/artist/${encodeURIComponent(mbid)}?inc=artist-rels+genres+tags&fmt=json`
+                let res: Response | null = null
+
+                for (let attempt = 0; attempt <= MAX_RETRY_ATTEMPTS; attempt++) {
+                    // Respect MusicBrainz 1 req/sec rate limit
+                    const elapsed = Date.now() - lastRequestAt
+                    if (lastRequestAt > 0 && elapsed < rateLimitMs) {
+                        await abortableSleep(rateLimitMs - elapsed, controller.signal)
+                        if (controller.signal.aborted) {
+                            status.phase = 'cancelled'
+                            return
+                        }
+                    }
+                    lastRequestAt = Date.now()
+
+                    try {
+                        res = await fetchFn(url, {
+                            headers: {
+                                'User-Agent': MUSICBRAINZ_USER_AGENT,
+                                Accept: 'application/json',
+                            },
+                            signal: controller.signal,
+                        })
+                    } catch (err) {
+                        if (controller.signal.aborted) {
+                            status.phase = 'cancelled'
+                            return
+                        }
+                        if (attempt === MAX_RETRY_ATTEMPTS) throw err
+                        const backoffMs = retryBaseMs * Math.pow(2, attempt)
+                        status.currentArtist = `${displayName} (retrying after network error...)`
+                        await abortableSleep(backoffMs, controller.signal)
+                        continue
+                    }
+
+                    if (!RETRYABLE_STATUSES.has(res.status) || attempt === MAX_RETRY_ATTEMPTS) {
+                        break
+                    }
+
+                    const retryAfterSec = Number(res.headers.get('retry-after'))
+                    const backoffMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                        ? retryAfterSec * 1000
+                        : retryBaseMs * Math.pow(2, attempt)
+                    status.currentArtist = `${displayName} (HTTP ${res.status}, retrying in ${Math.max(1, Math.round(backoffMs / 1000))}s...)`
+                    await abortableSleep(backoffMs, controller.signal)
                     if (controller.signal.aborted) {
                         status.phase = 'cancelled'
                         return
                     }
                 }
-                lastRequestAt = Date.now()
 
-                const url = `https://musicbrainz.org/ws/2/artist/${encodeURIComponent(mbid)}?inc=artist-rels+genres+tags&fmt=json`
-                const res = await fetchFn(url, {
-                    headers: {
-                        'User-Agent': MUSICBRAINZ_USER_AGENT,
-                        Accept: 'application/json',
-                    },
-                    signal: controller.signal,
-                })
+                if (!res) continue
 
-                if (res.status === 404) {
-                    // Record as synced with 0 relations so we don't keep retrying stale MBIDs
+                if (res.status === 404 || res.status === 400) {
+                    // Record as synced with 0 relations so we don't keep retrying stale/malformed MBIDs
                     await db
                         .insert(artistMbSync)
                         .values({

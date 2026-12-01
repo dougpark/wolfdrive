@@ -213,10 +213,15 @@ describe('musicEnricher', () => {
         sqlite.query('UPDATE audio_profiles SET mb_artist_id = ? WHERE file_id = ?').run(mbDepeche, 'f3')
 
         let mbCalls = 0
+        let returned503Once = false
         const mockMbFetch = (async (url: string | URL) => {
             mbCalls++
             const urlStr = String(url)
             if (urlStr.includes(mbCure)) {
+                if (!returned503Once) {
+                    returned503Once = true
+                    return new Response('Rate limited', { status: 503 })
+                }
                 return new Response(JSON.stringify({
                     id: mbCure,
                     name: 'The Cure',
@@ -237,12 +242,13 @@ describe('musicEnricher', () => {
         const syncer = createMusicBrainzSyncer(testDb as any, {
             userId: 'usr_default',
             rateLimitMs: 0,
+            retryBaseMs: 1,
             fetchImpl: mockMbFetch,
         })
 
         await syncer.runNow({ force: false })
         expect(syncer.getStatus().phase).toBe('completed')
-        expect(mbCalls).toBe(2)
+        expect(mbCalls).toBe(3) // 1 transient 503 + 2 successful artist fetches
 
         const graphStats = await syncer.getGraphStats()
         expect(graphStats.uniqueMbArtists).toBe(2)
@@ -252,6 +258,6 @@ describe('musicEnricher', () => {
 
         // Second run skips already-synced MBIDs
         await syncer.runNow({ force: false })
-        expect(mbCalls).toBe(2)
+        expect(mbCalls).toBe(3)
     })
 })

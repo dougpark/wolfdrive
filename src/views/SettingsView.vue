@@ -390,7 +390,7 @@ async function triggerMusicBrainzSync() {
       return
     }
     if (data.status) mbJob.value = data.status
-    musicNotice.value = 'Started MusicBrainz artist relationship sync (1 req/sec rate limit).'
+    musicNotice.value = 'Started MusicBrainz artist relationship sync (3s polite rate limit).'
     startMusicPolling()
   } catch (err) {
     musicError.value = err instanceof Error ? err.message : 'Failed to start MusicBrainz sync'
@@ -1197,7 +1197,7 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                     MusicBrainz Artist Relationship Graph (Phase 4)
                   </h3>
                   <p class="text-sm text-gemini-subtext">
-                    Queries MusicBrainz (1 req/sec rate limit) for each unique artist MBID in your library to map band members, collaborations, side projects, and producers for Radio DJ recommendations.
+                    Queries MusicBrainz (3s polite delay between requests) for each unique artist MBID in your library to map band members, collaborations, side projects, and producers for Radio DJ recommendations.
                   </p>
                 </div>
 
