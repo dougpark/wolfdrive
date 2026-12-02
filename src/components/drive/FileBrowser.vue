@@ -630,6 +630,8 @@ onBeforeUnmount(() => {
                                             <code class="rounded bg-gemini-surface px-1.5 py-0.5">cat:books</code>
                                             <code class="rounded bg-gemini-surface px-1.5 py-0.5">path:2025</code>
                                             <code class="rounded bg-gemini-surface px-1.5 py-0.5">name:invoice</code>
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">art:ai</code>
+                                            <code class="rounded bg-gemini-surface px-1.5 py-0.5">art:missing</code>
                                         </div>
                                     </div>
                                 </div>

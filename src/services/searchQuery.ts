@@ -1,7 +1,7 @@
 import { and, eq, isNull, not, or, sql, type SQL } from 'drizzle-orm'
-import { categories, fileTags, mediaFiles, tags } from '../db/schema'
+import { categories, entityArtwork, fileTags, mediaFiles, tags } from '../db/schema'
 
-export type SearchField = 'tag' | 'ext' | 'cat' | 'path' | 'name' | 'artist' | 'album'
+export type SearchField = 'tag' | 'ext' | 'cat' | 'path' | 'name' | 'artist' | 'album' | 'art'
 
 export type SearchNode =
     | { type: 'term'; value: string }
@@ -30,6 +30,8 @@ const FIELD_ALIASES: Record<string, SearchField> = {
     name: 'name',
     artist: 'artist',
     album: 'album',
+    art: 'art',
+    cover: 'art',
 }
 
 function readQuoted(input: string, start: number): { value: string; next: number } {
@@ -327,6 +329,50 @@ function compileNode(userId: string, node: SearchNode): SQL {
                 case 'album': {
                     const pattern = likePattern(val)
                     return sql`COALESCE(${mediaFiles.audioAlbum}, '') LIKE ${pattern} ESCAPE '\\'`
+                }
+                case 'art': {
+                    const lower = val.toLowerCase()
+                    if (lower === 'missing' || lower === 'none') {
+                        return sql`NOT EXISTS (
+                            SELECT 1 FROM ${entityArtwork}
+                            WHERE ${entityArtwork.entityType} = 'track'
+                              AND ${entityArtwork.entityId} = ${mediaFiles.id}
+                              AND ${entityArtwork.role} = 'cover'
+                        )`
+                    }
+                    if (lower === 'any' || lower === 'has' || lower === 'present') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${entityArtwork}
+                            WHERE ${entityArtwork.entityType} = 'track'
+                              AND ${entityArtwork.entityId} = ${mediaFiles.id}
+                              AND ${entityArtwork.role} = 'cover'
+                        )`
+                    }
+                    if (lower === 'online' || lower === 'fetched') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${entityArtwork}
+                            WHERE ${entityArtwork.entityType} = 'track'
+                              AND ${entityArtwork.entityId} = ${mediaFiles.id}
+                              AND ${entityArtwork.role} = 'cover'
+                              AND lower(${entityArtwork.source}) IN ('coverartarchive', 'itunes', 'deezer', 'fanart')
+                        )`
+                    }
+                    if (lower === 'local') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${entityArtwork}
+                            WHERE ${entityArtwork.entityType} = 'track'
+                              AND ${entityArtwork.entityId} = ${mediaFiles.id}
+                              AND ${entityArtwork.role} = 'cover'
+                              AND lower(${entityArtwork.source}) IN ('embedded', 'folder')
+                        )`
+                    }
+                    return sql`EXISTS (
+                        SELECT 1 FROM ${entityArtwork}
+                        WHERE ${entityArtwork.entityType} = 'track'
+                          AND ${entityArtwork.entityId} = ${mediaFiles.id}
+                          AND ${entityArtwork.role} = 'cover'
+                          AND lower(${entityArtwork.source}) = ${lower}
+                    )`
                 }
             }
         }

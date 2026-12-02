@@ -24,6 +24,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, Optional
 
+# Reduce CUDA memory fragmentation across long multi-album batches
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from PIL import Image, ImageDraw, ImageFont
@@ -91,7 +94,13 @@ def _load_pipeline():
             dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
         )
         if torch.cuda.is_available():
-            pipe.to("cuda")
+            # Offload inactive sub-models (text encoders / UNet / VAE) to CPU RAM so peak VRAM
+            # stays ~5-6 GB even if Ollama or another host process is holding GPU memory.
+            pipe.enable_model_cpu_offload()
+            if hasattr(pipe, "enable_vae_slicing"):
+                pipe.enable_vae_slicing()
+            if hasattr(pipe, "enable_vae_tiling"):
+                pipe.enable_vae_tiling()
 
     _pipe = pipe
     _pipe_model_id = DEFAULT_MODEL
@@ -383,38 +392,41 @@ def generate(req: GenerateRequest):
 
     with _pipe_lock:
         pipe = _load_pipeline()
-        gen_device = "cuda" if (not _is_flux_model(DEFAULT_MODEL) and torch.cuda.is_available()) else "cpu"
-        generator = torch.Generator(device=gen_device).manual_seed(seed)
+        generator = torch.Generator(device="cpu").manual_seed(seed)
 
-        if _is_flux_model(DEFAULT_MODEL):
-            steps = req.steps if req.steps is not None else 4
-            guidance = req.guidance_scale if req.guidance_scale is not None else 0.0
-            result = pipe(
-                prompt=req.prompt,
-                width=req.width,
-                height=req.height,
-                num_inference_steps=steps,
-                guidance_scale=guidance,
-                max_sequence_length=256,
-                generator=generator,
-            )
-        else:
-            fast = _is_fast_distilled_model(DEFAULT_MODEL)
-            steps = req.steps if req.steps is not None else (6 if fast else 22)
-            guidance = req.guidance_scale if req.guidance_scale is not None else (2.0 if fast else 5.5)
-            kwargs = {
-                "prompt": req.prompt,
-                "width": req.width,
-                "height": req.height,
-                "num_inference_steps": steps,
-                "guidance_scale": guidance,
-                "generator": generator,
-            }
-            if req.negative_prompt:
-                kwargs["negative_prompt"] = req.negative_prompt
-            result = pipe(**kwargs)
+        try:
+            if _is_flux_model(DEFAULT_MODEL):
+                steps = req.steps if req.steps is not None else 4
+                guidance = req.guidance_scale if req.guidance_scale is not None else 0.0
+                result = pipe(
+                    prompt=req.prompt,
+                    width=req.width,
+                    height=req.height,
+                    num_inference_steps=steps,
+                    guidance_scale=guidance,
+                    max_sequence_length=256,
+                    generator=generator,
+                )
+            else:
+                fast = _is_fast_distilled_model(DEFAULT_MODEL)
+                steps = req.steps if req.steps is not None else (6 if fast else 22)
+                guidance = req.guidance_scale if req.guidance_scale is not None else (2.0 if fast else 5.5)
+                kwargs = {
+                    "prompt": req.prompt,
+                    "width": req.width,
+                    "height": req.height,
+                    "num_inference_steps": steps,
+                    "guidance_scale": guidance,
+                    "generator": generator,
+                }
+                if req.negative_prompt:
+                    kwargs["negative_prompt"] = req.negative_prompt
+                result = pipe(**kwargs)
 
-        raw_img: Image.Image = result.images[0]
+            raw_img: Image.Image = result.images[0]
+        finally:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
     composed = compose_cover(
         raw_img,

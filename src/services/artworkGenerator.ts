@@ -104,7 +104,7 @@ export function buildArtDirectorPrompt(ctx: AlbumPromptContext): string {
         '- NEVER include any text, letters, words, numbers, logos, signatures, or typography in the image description.',
         '- Describe a cohesive visual subject, artistic medium (e.g., oil painting, analog 35mm film photography, woodblock print, mid-century geometric collage, textured lithograph), lighting, and color palette tailored to the era and mood.',
         '- Compose the focal point slightly above center so the lower quarter has cleaner negative space.',
-        '- Return ONLY valid JSON with two keys: "prompt" (1-2 rich sentences, max 350 chars) and "style" (one of: "editorial", "vintage", "modern", "minimal", "cinematic").',
+        '- Return ONLY valid JSON with two keys: "prompt" (1 concise, vivid sentence under 55 words / 280 chars so it fits CLIP cleanly) and "style" (one of: "editorial", "vintage", "modern", "minimal", "cinematic").',
         '',
         ...lines,
     ].join('\n')

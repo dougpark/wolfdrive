@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { parseSearchQuery } from './searchQuery'
+import { Database } from 'bun:sqlite'
+import { drizzle } from 'drizzle-orm/bun-sqlite'
+import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as schema from '../db/schema'
+import { buildSearchCondition, parseSearchQuery } from './searchQuery'
 
 describe('parseSearchQuery', () => {
     test('parses implicit AND, explicit AND/OR, NOT/-, quotes, and precedence', () => {
@@ -65,5 +72,58 @@ describe('parseSearchQuery', () => {
                 { type: 'term', value: 'receipt' },
             ],
         })
+    })
+
+    test('parses and executes art: / cover: qualifiers against entity_artwork', async () => {
+        expect(parseSearchQuery('art:ai -cover:missing')).toEqual({
+            type: 'and',
+            children: [
+                { type: 'field', field: 'art', value: 'ai' },
+                { type: 'not', child: { type: 'field', field: 'art', value: 'missing' } },
+            ],
+        })
+
+        const tempDir = mkdtempSync(join(tmpdir(), 'wolfdrive-search-art-'))
+        const sqlite = new Database(join(tempDir, 'test.db'))
+        try {
+            const db = drizzle(sqlite, { schema })
+            migrate(db, { migrationsFolder: new URL('../../drizzle', import.meta.url).pathname })
+
+            sqlite.query("INSERT INTO users (id, name, is_default) VALUES ('usr_default', 'Doug', 1)").run()
+            sqlite.query("INSERT INTO media_directories (id, user_id, path, label, enabled) VALUES ('dir_m', 'usr_default', '/music', 'Music', 1)").run()
+            sqlite.query("INSERT INTO artwork_blobs (hash, mime_type, ext, byte_size, source) VALUES ('h_ai', 'image/jpeg', 'jpg', 100, 'ai'), ('h_emb', 'image/jpeg', 'jpg', 100, 'embedded'), ('h_it', 'image/jpeg', 'jpg', 100, 'itunes')").run()
+
+            const ins = sqlite.query(`
+                INSERT INTO media_files (id, directory_id, user_id, path, relative_path, filename, extension, mime_type, media_category, size_bytes, mtime_ms)
+                VALUES (?, 'dir_m', 'usr_default', ?, ?, ?, 'mp3', 'audio/mpeg', 'audio', 100, 1000)
+            `)
+            ins.run('f_ai', '/music/ai.mp3', 'ai.mp3', 'ai.mp3')
+            ins.run('f_emb', '/music/emb.mp3', 'emb.mp3', 'emb.mp3')
+            ins.run('f_it', '/music/it.mp3', 'it.mp3', 'it.mp3')
+            ins.run('f_none', '/music/none.mp3', 'none.mp3', 'none.mp3')
+
+            sqlite.query(`
+                INSERT INTO entity_artwork (id, entity_type, entity_id, role, blob_hash, source, is_locked)
+                VALUES ('track:f_ai:cover', 'track', 'f_ai', 'cover', 'h_ai', 'ai', 0),
+                       ('track:f_emb:cover', 'track', 'f_emb', 'cover', 'h_emb', 'embedded', 0),
+                       ('track:f_it:cover', 'track', 'f_it', 'cover', 'h_it', 'itunes', 0)
+            `).run()
+
+            const queryIds = async (q: string) => {
+                const cond = buildSearchCondition('usr_default', q)!
+                const rows = await db.select({ id: schema.mediaFiles.id }).from(schema.mediaFiles).where(cond)
+                return rows.map((r) => r.id).sort()
+            }
+
+            expect(await queryIds('art:ai')).toEqual(['f_ai'])
+            expect(await queryIds('-art:ai')).toEqual(['f_emb', 'f_it', 'f_none'])
+            expect(await queryIds('art:missing')).toEqual(['f_none'])
+            expect(await queryIds('art:online')).toEqual(['f_it'])
+            expect(await queryIds('art:local')).toEqual(['f_emb'])
+            expect(await queryIds('art:any')).toEqual(['f_ai', 'f_emb', 'f_it'])
+        } finally {
+            sqlite.close()
+            rmSync(tempDir, { recursive: true, force: true })
+        }
     })
 })
