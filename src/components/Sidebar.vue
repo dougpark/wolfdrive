@@ -104,7 +104,7 @@ onUnmounted(() => {
                             <a href="/settings" @click="isSettingsOpen = false"
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
                                 <SlidersHorizontal class="h-4 w-4 text-gemini-subtext" />
-                                App Settings
+                                Settings
                             </a>
 
                             <a href="/settings/account" @click="isSettingsOpen = false"
@@ -136,7 +136,8 @@ onUnmounted(() => {
             </RouterLink>
 
             <RouterLink to="/projects" aria-label="Projects" title="Projects"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
                     route.path.startsWith('/projects')
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
@@ -146,7 +147,8 @@ onUnmounted(() => {
             </RouterLink>
 
             <RouterLink to="/research" aria-label="Research" title="Research"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
                     route.path.startsWith('/research')
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
@@ -156,7 +158,8 @@ onUnmounted(() => {
             </RouterLink>
 
             <RouterLink to="/files" aria-label="Files" title="Files"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
                     route.path.startsWith('/files')
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
@@ -166,7 +169,8 @@ onUnmounted(() => {
             </RouterLink>
 
             <RouterLink to="/playlists" aria-label="Playlists" title="Playlists"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
                     route.path.startsWith('/playlists')
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
@@ -177,15 +181,15 @@ onUnmounted(() => {
 
             <RouterLink v-for="cat in allCategories" :key="cat.id" :to="`/categories/${cat.slug}`"
                 :aria-label="cat.name" :title="cat.name"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
                     route.path === `/categories/${cat.slug}`
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
                 ]">
                 <component :is="resolveCategoryIcon(cat.icon)" class="h-4 w-4 shrink-0" />
                 <span class="hidden flex-1 truncate md:inline">{{ cat.name }}</span>
-                <span v-if="cat.fileCount > 0"
-                    class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
+                <span v-if="cat.fileCount > 0" class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
                     {{ cat.fileCount >= 1000 ? `${(cat.fileCount / 1000).toFixed(1)}k` : cat.fileCount }}
                 </span>
             </RouterLink>
@@ -193,7 +197,8 @@ onUnmounted(() => {
             <hr class="my-1 border-gemini-border" />
 
             <RouterLink to="/categories" aria-label="Manage Categories" title="Manage Categories"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
                     route.path === '/categories'
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
@@ -203,7 +208,8 @@ onUnmounted(() => {
             </RouterLink>
 
             <RouterLink to="/tags" aria-label="Manage Tags" title="Manage Tags"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5" :class="[
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
                     route.path.startsWith('/tags')
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'

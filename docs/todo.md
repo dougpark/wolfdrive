@@ -29,8 +29,8 @@
 
 # Music Cover Art
 - DONE 5a Setup local cover art storage logic
-- 5b Fetch and store cover art for music albums
-- 5.5 generate AI cover art for unfindable albums
+- DONE 5b Fetch and store cover art for music albums
+- DONE 5.5 generate AI cover art for unfindable albums
 
 # Music complete my album
 - 6 Search Amazon, others sources for mp3 for album completion

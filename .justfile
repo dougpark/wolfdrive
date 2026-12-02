@@ -30,3 +30,9 @@ prod-down:
 # Check container status
 prod-status:
 	docker compose ps
+
+# cover-gen album art image generatorservice commands
+# Useful service commands anytime:
+# systemctl --user status wolfdrive-cover-gen
+# journalctl --user -u wolfdrive-cover-gen -f
+# systemctl --user restart wolfdrive-cover-gen

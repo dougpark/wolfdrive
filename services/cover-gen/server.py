@@ -32,22 +32,28 @@ from fastapi.responses import Response
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
-DEFAULT_MODEL = os.environ.get("COVER_GEN_MODEL", "SG161222/RealVisXL_V5.0_Lightning")
+DEFAULT_MODEL = os.environ.get("COVER_GEN_MODEL", "Tongyi-MAI/Z-Image-Turbo")
 DEFAULT_HOST = os.environ.get("COVER_GEN_HOST", "0.0.0.0")
 DEFAULT_PORT = int(os.environ.get("COVER_GEN_PORT", "7865"))
+IDLE_UNLOAD_SECONDS = int(os.environ.get("COVER_GEN_IDLE_UNLOAD_SECONDS", "300"))
 IPTC_AI_SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
 
-app = FastAPI(title="WolfDrive Cover Art Generator", version="1.0.0")
+app = FastAPI(title="WolfDrive Cover Art Generator", version="1.1.0")
 
 _pipe = None
 _pipe_model_id: Optional[str] = None
 _pipe_lock = threading.Lock()
+_last_used_monotonic: float = 0.0
 
 
 class GenerateRequest(BaseModel):
     prompt: str = Field(..., min_length=3, max_length=2000)
     negative_prompt: Optional[str] = Field(
-        default="text, letters, words, watermark, signature, logo, typography, blurry, low quality, deformed"
+        default=(
+            "text, letters, words, watermark, signature, logo, typography, "
+            "deformed, mutated, extra limbs, duplicate object, broken instrument, "
+            "bad anatomy, fused objects, blurry, low quality"
+        )
     )
     title: str = Field(default="", max_length=200)
     artist: str = Field(default="", max_length=200)
@@ -66,6 +72,10 @@ def _is_flux_model(model_id: str) -> bool:
     return "flux" in model_id.lower()
 
 
+def _is_zimage_model(model_id: str) -> bool:
+    return "z-image" in model_id.lower()
+
+
 def _is_fast_distilled_model(model_id: str) -> bool:
     lower = model_id.lower()
     return any(tok in lower for tok in ("lightning", "turbo", "lcm", "hyper", "schnell"))
@@ -77,9 +87,22 @@ def _load_pipeline():
         return _pipe
 
     import torch
-    from diffusers import AutoPipelineForText2Image
+    from diffusers import AutoPipelineForText2Image, DPMSolverSinglestepScheduler
 
-    if _is_flux_model(DEFAULT_MODEL):
+    if _is_zimage_model(DEFAULT_MODEL):
+        from diffusers import ZImagePipeline
+
+        pipe = ZImagePipeline.from_pretrained(
+            DEFAULT_MODEL,
+            dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+        )
+        if torch.cuda.is_available():
+            pipe.enable_model_cpu_offload()
+            if hasattr(pipe, "enable_vae_slicing"):
+                pipe.enable_vae_slicing()
+            if hasattr(pipe, "enable_vae_tiling"):
+                pipe.enable_vae_tiling()
+    elif _is_flux_model(DEFAULT_MODEL):
         from diffusers import FluxPipeline
 
         pipe = FluxPipeline.from_pretrained(
@@ -93,6 +116,12 @@ def _load_pipeline():
             DEFAULT_MODEL,
             dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
         )
+        if _is_fast_distilled_model(DEFAULT_MODEL) and hasattr(pipe, "scheduler"):
+            # SG161222 recommends DPM++ SDE Karras for RealVisXL Lightning to minimize doubled geometry
+            pipe.scheduler = DPMSolverSinglestepScheduler.from_config(
+                pipe.scheduler.config,
+                use_karras_sigmas=True,
+            )
         if torch.cuda.is_available():
             # Offload inactive sub-models (text encoders / UNet / VAE) to CPU RAM so peak VRAM
             # stays ~5-6 GB even if Ollama or another host process is holding GPU memory.
@@ -380,8 +409,30 @@ def unload():
     return {"unloaded": unloaded}
 
 
+def _idle_watchdog_loop():
+    while True:
+        time.sleep(30)
+        if IDLE_UNLOAD_SECONDS <= 0:
+            continue
+        if _pipe is None or _last_used_monotonic <= 0:
+            continue
+        if (time.monotonic() - _last_used_monotonic) < IDLE_UNLOAD_SECONDS:
+            continue
+        if _pipe_lock.acquire(blocking=False):
+            try:
+                if _pipe is not None and (time.monotonic() - _last_used_monotonic) >= IDLE_UNLOAD_SECONDS:
+                    _unload_pipeline()
+            finally:
+                _pipe_lock.release()
+
+
+_watchdog_thread = threading.Thread(target=_idle_watchdog_loop, daemon=True)
+_watchdog_thread.start()
+
+
 @app.post("/generate")
 def generate(req: GenerateRequest):
+    global _last_used_monotonic
     seed = req.seed if req.seed is not None else random.randint(1, 2_147_483_647)
     started = time.monotonic()
 
@@ -395,7 +446,18 @@ def generate(req: GenerateRequest):
         generator = torch.Generator(device="cpu").manual_seed(seed)
 
         try:
-            if _is_flux_model(DEFAULT_MODEL):
+            if _is_zimage_model(DEFAULT_MODEL):
+                steps = req.steps if req.steps is not None else 9
+                guidance = req.guidance_scale if req.guidance_scale is not None else 0.0
+                result = pipe(
+                    prompt=req.prompt,
+                    width=req.width,
+                    height=req.height,
+                    num_inference_steps=steps,
+                    guidance_scale=guidance,
+                    generator=generator,
+                )
+            elif _is_flux_model(DEFAULT_MODEL):
                 steps = req.steps if req.steps is not None else 4
                 guidance = req.guidance_scale if req.guidance_scale is not None else 0.0
                 result = pipe(
@@ -410,7 +472,7 @@ def generate(req: GenerateRequest):
             else:
                 fast = _is_fast_distilled_model(DEFAULT_MODEL)
                 steps = req.steps if req.steps is not None else (6 if fast else 22)
-                guidance = req.guidance_scale if req.guidance_scale is not None else (2.0 if fast else 5.5)
+                guidance = req.guidance_scale if req.guidance_scale is not None else (1.8 if fast else 5.5)
                 kwargs = {
                     "prompt": req.prompt,
                     "width": req.width,
@@ -425,6 +487,7 @@ def generate(req: GenerateRequest):
 
             raw_img: Image.Image = result.images[0]
         finally:
+            _last_used_monotonic = time.monotonic()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
