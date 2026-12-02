@@ -6,13 +6,16 @@
 - remove token from /dashboard/?token=...
 
 # AI Summary
-- create AI-generated summaries and tags
+- list document types to process
 
 # Kindle reader
 - NOPE read encrypted Kindle books
 
 # Lumin Bookmarks
 - Pull down bookmarks from Lumin on regular basis
+
+# Music AI Summary
+- DONE create AI-generated summaries and tags
 
 # Music Playlist
 - DONE dedicated system for managing music playlists
@@ -25,7 +28,7 @@
 - DONE 4 MusicBrainz Artist Relationship Graph
 
 # Music Cover Art
-- 5a Setup local cover art storage logic
+- DONE 5a Setup local cover art storage logic
 - 5b Fetch and store cover art for music albums
 - 5.5 generate AI cover art for unfindable albums
 

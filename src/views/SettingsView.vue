@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network, Globe } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -303,6 +303,42 @@ interface ArtworkJob {
   lastError: string | null
 }
 
+interface ArtworkLookupStats {
+  albumsFound: number
+  albumsNotFound: number
+  albumsError: number
+  artistsFound: number
+  artistsNotFound: number
+  bySource: {
+    coverartarchive: number
+    itunes: number
+    deezer: number
+  }
+}
+
+interface ArtworkFetchJob {
+  running: boolean
+  phase: 'idle' | 'fetching_albums' | 'fetching_artists' | 'completed' | 'cancelled' | 'error'
+  totalAlbums: number
+  processedAlbums: number
+  foundAlbums: number
+  notFoundAlbums: number
+  failedAlbums: number
+  skippedAlbums: number
+  totalArtists: number
+  processedArtists: number
+  foundArtists: number
+  bySource: {
+    coverartarchive: number
+    itunes: number
+    deezer: number
+  }
+  currentItem: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
 interface MissingArtAlbum {
   artist: string
   album: string
@@ -314,10 +350,12 @@ interface MissingArtAlbum {
 
 const musicStats = ref<MusicLibraryStats | null>(null)
 const artworkStats = ref<ArtworkStats | null>(null)
+const artworkLookupStats = ref<ArtworkLookupStats | null>(null)
 const musicJob = ref<MusicEnrichJob | null>(null)
 const acousticJob = ref<AcousticJob | null>(null)
 const mbJob = ref<MusicBrainzJob | null>(null)
 const artworkJob = ref<ArtworkJob | null>(null)
+const artworkFetchJob = ref<ArtworkFetchJob | null>(null)
 const musicLlmModel = ref('gemma4:12b')
 const musicEmbedModel = ref('bge-m3')
 const musicForceReenrich = ref(false)
@@ -325,6 +363,9 @@ const acousticForce = ref(false)
 const mbForce = ref(false)
 const artworkForce = ref(false)
 const artworkPrewarm = ref(true)
+const artworkFetchForce = ref(false)
+const artworkFetchIncludeArtists = ref(true)
+const fetchingSingleAlbumId = ref<string | null>(null)
 const musicError = ref('')
 const musicNotice = ref('')
 const missingArtAlbums = ref<MissingArtAlbum[]>([])
@@ -353,23 +394,33 @@ async function fetchMusicSettings(syncModelDefaults = true) {
     const data = await res.json() as {
       stats: MusicLibraryStats
       artworkStats?: ArtworkStats
+      artworkLookupStats?: ArtworkLookupStats
       job: MusicEnrichJob
       acousticJob: AcousticJob
       mbJob: MusicBrainzJob
       artworkJob?: ArtworkJob
+      artworkFetchJob?: ArtworkFetchJob
       defaults: { llmModel: string; embeddingModel: string }
     }
     musicStats.value = data.stats
     artworkStats.value = data.artworkStats ?? null
+    artworkLookupStats.value = data.artworkLookupStats ?? null
     musicJob.value = data.job
     acousticJob.value = data.acousticJob
     mbJob.value = data.mbJob
     artworkJob.value = data.artworkJob ?? null
+    artworkFetchJob.value = data.artworkFetchJob ?? null
     if (syncModelDefaults) {
       musicLlmModel.value = data.defaults.llmModel || 'gemma4:12b'
       musicEmbedModel.value = data.defaults.embeddingModel || 'bge-m3'
     }
-    if (data.job.running || data.acousticJob?.running || data.mbJob?.running || data.artworkJob?.running) startMusicPolling()
+    if (
+      data.job.running
+      || data.acousticJob?.running
+      || data.mbJob?.running
+      || data.artworkJob?.running
+      || data.artworkFetchJob?.running
+    ) startMusicPolling()
     else stopMusicPolling()
   } catch (err) {
     console.error('Failed to load music enrichment settings:', err)
@@ -479,6 +530,68 @@ async function cancelArtworkExtraction() {
     const data = await res.json() as { status: ArtworkJob }
     artworkJob.value = data.status
     musicNotice.value = 'Stopping artwork extraction...'
+  }
+}
+
+async function triggerArtworkFetch() {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/music/artwork/fetch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        force: artworkFetchForce.value,
+        includeArtists: artworkFetchIncludeArtists.value,
+        prewarmThumbnails: true,
+      }),
+    })
+    const data = await res.json().catch(() => ({})) as { status?: ArtworkFetchJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'Online artwork fetch is already running.'
+      return
+    }
+    if (data.status) artworkFetchJob.value = data.status
+    musicNotice.value = 'Started online artwork search (Cover Art Archive → iTunes → Deezer → MusicBrainz).'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start online artwork fetch'
+  }
+}
+
+async function cancelArtworkFetch() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/artwork/fetch/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: ArtworkFetchJob }
+    artworkFetchJob.value = data.status
+    musicNotice.value = 'Stopping online artwork fetch...'
+  }
+}
+
+async function fetchSingleMissingAlbum(item: MissingArtAlbum) {
+  musicError.value = ''
+  musicNotice.value = ''
+  fetchingSingleAlbumId.value = item.sampleFileId
+  try {
+    const res = await fetch('/api/settings/music/artwork/fetch-album', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sampleFileId: item.sampleFileId }),
+    })
+    const data = await res.json() as { found?: boolean; source?: string | null; displayName?: string | null }
+    if (data.found) {
+      musicNotice.value = `Found cover art for ${data.displayName || item.album} via ${data.source}.`
+      missingArtAlbums.value = missingArtAlbums.value.filter((a) => a.sampleFileId !== item.sampleFileId)
+      await fetchMusicSettings(false)
+    } else {
+      musicNotice.value = `No online cover art found for ${data.displayName || item.album} (marked for Phase 5.5 AI art).`
+      await fetchMusicSettings(false)
+    }
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to fetch album art'
+  } finally {
+    fetchingSingleAlbumId.value = null
   }
 }
 
@@ -1401,6 +1514,100 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                 </div>
               </section>
 
+              <!-- Phase 5b: Online Artwork Fetcher -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
+                <div class="space-y-1">
+                  <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                    Online Artwork Fetcher (Phase 5b)
+                  </h3>
+                  <p class="text-sm text-gemini-subtext">
+                    Searches <strong>Cover Art Archive</strong> (by MBID &amp; MusicBrainz release-group), <strong>iTunes</strong>, and <strong>Deezer</strong> for albums still missing art — plus optional artist portraits. Unfindable albums are logged for Phase 5.5 AI cover generation.
+                  </p>
+                </div>
+
+                <div v-if="artworkLookupStats" class="grid grid-cols-2 gap-3 sm:grid-cols-5 text-xs">
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Albums Found</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkLookupStats.albumsFound.toLocaleString() }}</div>
+                  </div>
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Cover Art Archive</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkLookupStats.bySource.coverartarchive.toLocaleString() }}</div>
+                  </div>
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">iTunes</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkLookupStats.bySource.itunes.toLocaleString() }}</div>
+                  </div>
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Deezer</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkLookupStats.bySource.deezer.toLocaleString() }}</div>
+                  </div>
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Unfindable (5.5)</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkLookupStats.albumsNotFound.toLocaleString() }}</div>
+                  </div>
+                </div>
+
+                <div class="flex flex-col gap-2">
+                  <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                    <input v-model="artworkFetchIncludeArtists" type="checkbox" :disabled="artworkFetchJob?.running"
+                      class="h-4 w-4 accent-gemini-blue" />
+                    <span>Also fetch artist portraits from Deezer</span>
+                  </label>
+                  <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                    <input v-model="artworkFetchForce" type="checkbox" :disabled="artworkFetchJob?.running"
+                      class="h-4 w-4 accent-gemini-blue" />
+                    <span>Retry previously unfindable albums &amp; artists</span>
+                  </label>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="artworkFetchJob?.running" @click="triggerArtworkFetch">
+                    <Globe class="h-4 w-4" />
+                    <span>Fetch Missing Artwork Online</span>
+                  </BaseButton>
+                  <BaseButton v-if="artworkFetchJob?.running" variant="secondary" @click="cancelArtworkFetch">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="artworkFetchJob && artworkFetchJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ artworkFetchJob.phase.replace('_', ' ') }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      <template v-if="artworkFetchJob.phase === 'fetching_artists'">
+                        {{ artworkFetchJob.processedArtists.toLocaleString() }} / {{ artworkFetchJob.totalArtists.toLocaleString() }} artists
+                        &middot; {{ artworkFetchJob.foundArtists.toLocaleString() }} found
+                      </template>
+                      <template v-else>
+                        {{ artworkFetchJob.processedAlbums.toLocaleString() }} / {{ artworkFetchJob.totalAlbums.toLocaleString() }} albums
+                        &middot; {{ artworkFetchJob.foundAlbums.toLocaleString() }} found
+                        &middot; {{ artworkFetchJob.notFoundAlbums.toLocaleString() }} not found
+                      </template>
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{
+                        width: `${artworkFetchJob.phase === 'fetching_artists'
+                          ? (artworkFetchJob.totalArtists > 0 ? Math.min(100, Math.round((artworkFetchJob.processedArtists / artworkFetchJob.totalArtists) * 100)) : 0)
+                          : (artworkFetchJob.totalAlbums > 0 ? Math.min(100, Math.round((artworkFetchJob.processedAlbums / artworkFetchJob.totalAlbums) * 100)) : 0)}%`,
+                      }">
+                    </div>
+                  </div>
+                  <p v-if="artworkFetchJob.currentItem" class="truncate text-gemini-subtext">
+                    Searching: <span class="text-gemini-text">{{ artworkFetchJob.currentItem }}</span>
+                  </p>
+                  <p v-if="artworkFetchJob.lastError" class="text-red-500">
+                    Error: {{ artworkFetchJob.lastError }}
+                  </p>
+                </div>
+              </section>
+
               <!-- Missing Cover Art Audit -->
               <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3">
@@ -1430,9 +1637,17 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                         <div class="truncate font-medium text-gemini-text">{{ item.artist }} — {{ item.album }}</div>
                         <div class="truncate font-mono text-[11px] text-gemini-subtext">{{ item.folder }}</div>
                       </div>
-                      <div class="shrink-0 text-right font-mono text-gemini-subtext">
-                        <div>{{ item.trackCount }} {{ item.trackCount === 1 ? 'track' : 'tracks' }}</div>
-                        <div v-if="item.mbReleaseId" class="text-[10px] text-gemini-blue">MBID ready</div>
+                      <div class="flex shrink-0 items-center gap-3">
+                        <div class="text-right font-mono text-gemini-subtext">
+                          <div>{{ item.trackCount }} {{ item.trackCount === 1 ? 'track' : 'tracks' }}</div>
+                          <div v-if="item.mbReleaseId" class="text-[10px] text-gemini-blue">MBID ready</div>
+                        </div>
+                        <BaseButton variant="secondary"
+                          :disabled="fetchingSingleAlbumId === item.sampleFileId"
+                          @click="fetchSingleMissingAlbum(item)">
+                          <Globe class="h-3.5 w-3.5" />
+                          <span>{{ fetchingSingleAlbumId === item.sampleFileId ? 'Fetching...' : 'Fetch' }}</span>
+                        </BaseButton>
                       </div>
                     </div>
                   </div>

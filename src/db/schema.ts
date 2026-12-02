@@ -355,6 +355,21 @@ export const entityArtwork = sqliteTable('entity_artwork', {
     index('entity_artwork_type_idx').on(table.entityType),
 ])
 
+// Tracks online artwork lookup attempts so unfindable albums aren't re-queried
+// on every run and can be targeted directly by Phase 5.5 AI cover generation.
+export const artworkLookupLog = sqliteTable('artwork_lookup_log', {
+    id: text('id').primaryKey(), // `${entityType}:${entityId}`
+    entityType: text('entity_type').notNull(), // album | artist
+    entityId: text('entity_id').notNull(),
+    displayName: text('display_name').notNull(),
+    status: text('status').notNull(), // found | not_found | error
+    source: text('source'), // coverartarchive | itunes | deezer | null
+    errorMessage: text('error_message'),
+    attemptedAt: text('attempted_at').notNull(),
+}, (table) => [
+    index('artwork_lookup_status_idx').on(table.entityType, table.status),
+])
+
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.
 export const appSettings = sqliteTable('app_settings', {
     key: text('key').primaryKey(), // e.g., 'ignore_patterns'

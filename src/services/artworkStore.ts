@@ -14,6 +14,7 @@ export type ArtworkSource =
     | 'folder'
     | 'coverartarchive'
     | 'itunes'
+    | 'deezer'
     | 'fanart'
     | 'ai'
     | 'upload'
@@ -870,6 +871,26 @@ export function createArtworkManager(
         return { started: true, status: getStatus() }
     }
 
+    async function prewarmBlobThumbnails(
+        hash: string,
+        ext: string,
+        width: number | null,
+        height: number | null,
+        signal?: AbortSignal,
+    ): Promise<number> {
+        const origPath = origPathFor(hash, ext)
+        if (!existsSync(origPath)) return 0
+        let warmed = 0
+        for (const bucket of PREWARM_BUCKETS) {
+            if (signal?.aborted) break
+            if (width && height && Math.max(width, height) <= bucket) continue
+            if (existsSync(cachePathFor(hash, bucket))) continue
+            const resized = await resizeWithFfmpeg(origPath, hash, bucket)
+            if (resized) warmed += 1
+        }
+        return warmed
+    }
+
     return {
         artworkDir,
         origPathFor,
@@ -880,6 +901,7 @@ export function createArtworkManager(
         serveEntityArt,
         extractLocalArtForTrack,
         serveOrExtractTrackArt,
+        prewarmBlobThumbnails,
         getStats,
         getStatus,
         start,

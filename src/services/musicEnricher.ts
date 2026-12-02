@@ -1,9 +1,10 @@
 import { dirname } from 'node:path'
 import { and, asc, eq, sql } from 'drizzle-orm'
 import { parseFile } from 'music-metadata'
-import { audioProfiles, mediaFiles } from '../db/schema'
+import { audioProfiles, entityArtwork, mediaFiles } from '../db/schema'
 import type { db as defaultDb } from '../db'
 import { parsePathAudioFallback } from './audioMetadata'
+import { computeTrackEntityIds } from './artworkStore'
 import { acousticDistance, type AcousticFeatures } from './acousticAnalyzer'
 
 type DbClient = typeof defaultDb
@@ -477,28 +478,43 @@ export function createMusicEnricher(
     }
 
     async function getMissingArtAlbums(limit = 100): Promise<MissingArtAlbum[]> {
-        const rows = await db
-            .select({
-                id: mediaFiles.id,
-                filename: mediaFiles.filename,
-                relativePath: mediaFiles.relativePath,
-                audioArtist: mediaFiles.audioArtist,
-                audioAlbumArtist: mediaFiles.audioAlbumArtist,
-                audioAlbum: mediaFiles.audioAlbum,
-                mbReleaseId: audioProfiles.mbReleaseId,
-            })
-            .from(audioProfiles)
-            .innerJoin(mediaFiles, eq(mediaFiles.id, audioProfiles.fileId))
-            .where(and(
-                eq(mediaFiles.userId, userId),
-                eq(mediaFiles.mediaCategory, 'audio'),
-                eq(audioProfiles.hasEmbeddedArt, false),
-                eq(audioProfiles.hasFolderArt, false),
-            ))
-            .orderBy(asc(mediaFiles.relativePath))
+        const [rows, cachedEntities] = await Promise.all([
+            db
+                .select({
+                    id: mediaFiles.id,
+                    filename: mediaFiles.filename,
+                    relativePath: mediaFiles.relativePath,
+                    audioArtist: mediaFiles.audioArtist,
+                    audioAlbumArtist: mediaFiles.audioAlbumArtist,
+                    audioAlbum: mediaFiles.audioAlbum,
+                    mbReleaseId: audioProfiles.mbReleaseId,
+                })
+                .from(audioProfiles)
+                .innerJoin(mediaFiles, eq(mediaFiles.id, audioProfiles.fileId))
+                .where(and(
+                    eq(mediaFiles.userId, userId),
+                    eq(mediaFiles.mediaCategory, 'audio'),
+                    eq(audioProfiles.hasEmbeddedArt, false),
+                    eq(audioProfiles.hasFolderArt, false),
+                ))
+                .orderBy(asc(mediaFiles.relativePath)),
+            db
+                .select({
+                    entityType: entityArtwork.entityType,
+                    entityId: entityArtwork.entityId,
+                })
+                .from(entityArtwork)
+                .where(eq(entityArtwork.role, 'cover')),
+        ])
+
+        const cachedTracks = new Set(cachedEntities.filter((e) => e.entityType === 'track').map((e) => e.entityId))
+        const cachedAlbums = new Set(cachedEntities.filter((e) => e.entityType === 'album').map((e) => e.entityId))
 
         const grouped = new Map<string, MissingArtAlbum>()
         for (const row of rows) {
+            if (cachedTracks.has(row.id)) continue
+            const { albumId } = computeTrackEntityIds(row)
+            if (cachedAlbums.has(albumId)) continue
             const { fallbackArtist, fallbackAlbum } = parsePathAudioFallback(row.relativePath, row.filename)
             const artist = row.audioAlbumArtist?.trim() || row.audioArtist?.trim() || fallbackArtist || 'Unknown Artist'
             const album = row.audioAlbum?.trim() || fallbackAlbum || 'Unknown Album'

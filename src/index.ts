@@ -67,6 +67,7 @@ import {
 import { createAcousticAnalyzer } from './services/acousticAnalyzer'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { createArtworkManager } from './services/artworkStore'
+import { createArtworkFetcher } from './services/artworkFetcher'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -2906,6 +2907,10 @@ const artworkManager = createArtworkManager(db, {
     userId: 'usr_default',
 })
 
+const artworkFetcher = createArtworkFetcher(db, artworkManager, {
+    userId: 'usr_default',
+})
+
 const openSubsonicApi = createOpenSubsonicApi(db, {
     userId: 'usr_default',
     envUser: process.env.OPENSUBSONIC_USER,
@@ -2930,11 +2935,12 @@ const musicBrainzSyncer = createMusicBrainzSyncer(db, {
 })
 
 app.get('/api/settings/music', async (c) => {
-    const [stats, tracksWithAcoustics, mbStats, artworkStats] = await Promise.all([
+    const [stats, tracksWithAcoustics, mbStats, artworkStats, artworkLookupStats] = await Promise.all([
         musicEnricher.getLibraryStats(),
         acousticAnalyzer.getAnalyzedCount(),
         musicBrainzSyncer.getGraphStats(),
         artworkManager.getStats(),
+        artworkFetcher.getLookupStats(),
     ])
     return c.json({
         stats: {
@@ -2943,10 +2949,12 @@ app.get('/api/settings/music', async (c) => {
             ...mbStats,
         },
         artworkStats,
+        artworkLookupStats,
         job: musicEnricher.getStatus(),
         acousticJob: acousticAnalyzer.getStatus(),
         mbJob: musicBrainzSyncer.getStatus(),
         artworkJob: artworkManager.getStatus(),
+        artworkFetchJob: artworkFetcher.getStatus(),
         defaults: {
             llmModel: DEFAULT_MUSIC_LLM_MODEL,
             embeddingModel: DEFAULT_MUSIC_EMBED_MODEL,
@@ -3018,6 +3026,41 @@ app.post('/api/settings/music/artwork/extract', async (c) => {
 app.post('/api/settings/music/artwork/cancel', (c) => {
     const status = artworkManager.cancel()
     return c.json({ status })
+})
+
+app.post('/api/settings/music/artwork/fetch', async (c) => {
+    const body = await c.req.json<{
+        force?: unknown
+        includeArtists?: unknown
+        prewarmThumbnails?: unknown
+    }>().catch(() => ({} as Record<string, unknown>))
+    const result = artworkFetcher.start({
+        force: Boolean(body.force),
+        includeArtists: body.includeArtists === undefined ? true : Boolean(body.includeArtists),
+        prewarmThumbnails: body.prewarmThumbnails === undefined ? true : Boolean(body.prewarmThumbnails),
+    })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/artwork/fetch/cancel', (c) => {
+    const status = artworkFetcher.cancel()
+    return c.json({ status })
+})
+
+app.post('/api/settings/music/artwork/fetch-album', async (c) => {
+    const body = await c.req.json<{ sampleFileId?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    if (typeof body.sampleFileId !== 'string' || !body.sampleFileId.trim()) {
+        return c.json({ error: 'sampleFileId is required' }, 400)
+    }
+    const result = await artworkFetcher.fetchSingleAlbumBySampleFile(body.sampleFileId.trim())
+    return c.json(result)
+})
+
+app.get('/api/settings/music/artwork/unfindable', async (c) => {
+    const limitParam = Number(c.req.query('limit') || 100)
+    const limit = Math.min(Math.max(Number.isFinite(limitParam) ? Math.trunc(limitParam) : 100, 1), 500)
+    const albums = await artworkFetcher.getUnfindableAlbums(limit)
+    return c.json({ albums })
 })
 
 app.get('/api/settings/music/missing-art', async (c) => {
