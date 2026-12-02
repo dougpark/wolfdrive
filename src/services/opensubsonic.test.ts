@@ -12,6 +12,7 @@ import {
     deleteSubsonicAccount,
     saveOpenSubsonicConfig,
 } from './opensubsonic'
+import { createArtworkManager } from './artworkStore'
 
 let tempDir: string
 let sqlite: Database
@@ -85,7 +86,11 @@ beforeAll(async () => {
     insertFile.run('file_t2', track2Path, 'Artist B/Soundtrack/02 - Theme.mp3', '02 - Theme.mp3', 'Theme', 'Artist B', null, 'Soundtrack', 2, 2024, 210, 1700000002000)
     insertFile.run('file_t3', track3Path, 'Artist A/Solo/01 - Solo.mp3', '01 - Solo.mp3', 'Solo Song', 'Artist A', 'Artist A', 'Solo', 1, 2022, 240, 1700000003000)
 
-    api = createOpenSubsonicApi(testDb as any, { userId: 'usr_default' })
+    const artworkManager = createArtworkManager(testDb as any, {
+        userId: 'usr_default',
+        artworkDir: join(tempDir, 'artwork'),
+    })
+    api = createOpenSubsonicApi(testDb as any, { userId: 'usr_default', artworkManager })
 })
 
 afterAll(() => {

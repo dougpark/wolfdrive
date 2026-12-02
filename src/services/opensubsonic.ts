@@ -1,8 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { dirname } from 'node:path'
 import { Hono, type Context } from 'hono'
 import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm'
-import { parseFile } from 'music-metadata'
 import {
     appSettings,
     artistRelations,
@@ -33,6 +31,10 @@ import {
     acousticSimilarityModifier,
     type AcousticFeatures,
 } from './acousticAnalyzer'
+import {
+    createArtworkManager,
+    type ArtworkManager,
+} from './artworkStore'
 
 type DbClient = typeof defaultDb
 type AudioRow = typeof mediaFiles.$inferSelect
@@ -70,6 +72,7 @@ export interface OpenSubsonicOptions {
     envUser?: string
     envPassword?: string
     triggerScan?: () => Promise<unknown>
+    artworkManager?: ArtworkManager
 }
 
 interface SubsonicParamBag {
@@ -878,6 +881,7 @@ function toSubsonicAlbumAsDirectory(album: VirtualAlbum) {
 
 export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions = {}) {
     const libraryOwnerId = options.userId ?? 'usr_default'
+    const artwork = options.artworkManager ?? createArtworkManager(db, { userId: libraryOwnerId })
     const app = new Hono()
     let isScanning = false
 
@@ -1455,15 +1459,24 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         })
     }
 
-    async function handleCoverArt(c: Context, account: SubsonicAccountRecord, id: string): Promise<Response> {
-        const library = await loadAudioLibrary(account.userId)
-        let track: ResolvedTrack | undefined = library.tracksById.get(id)
+    async function handleCoverArt(
+        c: Context,
+        account: SubsonicAccountRecord,
+        id: string,
+        size: number | null = null,
+    ): Promise<Response> {
+        const ifNoneMatch = c.req.header('if-none-match') ?? null
+        const serveOpts = { size, ifNoneMatch }
 
-        if (!track && id.startsWith('al_')) {
-            track = library.albumsById.get(id)?.tracks[0]
-        } else if (!track && id.startsWith('ar_')) {
-            track = library.artistsById.get(id)?.tracks[0]
-        } else if (!track && id.startsWith('pl_')) {
+        // Fast path: serve directly from content-addressed /app/data/artwork cache
+        // without loading the full library or parsing audio files on /media.
+        if (id.startsWith('al_')) {
+            const cached = await artwork.serveEntityArt('album', id, serveOpts)
+            if (cached) return cached
+        } else if (id.startsWith('ar_')) {
+            const cached = await artwork.serveEntityArt('artist', id, serveOpts)
+            if (cached) return cached
+        } else if (id.startsWith('pl_')) {
             const [pl] = await db
                 .select({ id: playlists.id })
                 .from(playlists)
@@ -1472,44 +1485,64 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     or(eq(playlists.userId, account.userId), eq(playlists.isPublic, true)),
                 ))
                 .limit(1)
-            if (pl) {
-                const [first] = await db
-                    .select({ fileId: playlistTracks.fileId })
-                    .from(playlistTracks)
-                    .where(eq(playlistTracks.playlistId, pl.id))
-                    .orderBy(asc(playlistTracks.position))
-                    .limit(1)
-                if (first) track = library.tracksById.get(first.fileId)
-            }
+            if (!pl) return new Response('Cover art not found', { status: 404 })
+
+            const cachedPlaylist = await artwork.serveEntityArt('playlist', pl.id, serveOpts)
+            if (cachedPlaylist) return cachedPlaylist
+
+            const [first] = await db
+                .select({ fileId: playlistTracks.fileId })
+                .from(playlistTracks)
+                .where(eq(playlistTracks.playlistId, pl.id))
+                .orderBy(asc(playlistTracks.position))
+                .limit(1)
+            if (!first) return new Response('Cover art not found', { status: 404 })
+
+            const cachedFirstTrack = await artwork.serveEntityArt('track', first.fileId, serveOpts)
+            if (cachedFirstTrack) return cachedFirstTrack
+
+            const [row] = await db
+                .select()
+                .from(mediaFiles)
+                .where(and(
+                    eq(mediaFiles.id, first.fileId),
+                    eq(mediaFiles.userId, libraryOwnerId),
+                    eq(mediaFiles.mediaCategory, 'audio'),
+                ))
+                .limit(1)
+            if (!row) return new Response('Cover art not found', { status: 404 })
+            const extracted = await artwork.serveOrExtractTrackArt(row, serveOpts)
+            return extracted ?? new Response('Cover art not found', { status: 404 })
+        } else {
+            const cachedTrack = await artwork.serveEntityArt('track', id, serveOpts)
+            if (cachedTrack) return cachedTrack
+
+            const [row] = await db
+                .select()
+                .from(mediaFiles)
+                .where(and(
+                    eq(mediaFiles.id, id),
+                    eq(mediaFiles.userId, libraryOwnerId),
+                    eq(mediaFiles.mediaCategory, 'audio'),
+                ))
+                .limit(1)
+            if (!row) return new Response('Cover art not found', { status: 404 })
+            const extracted = await artwork.serveOrExtractTrackArt(row, serveOpts)
+            return extracted ?? new Response('Cover art not found', { status: 404 })
         }
+
+        // Cache-miss fallback for al_* and ar_* IDs: resolve representative track, extract & cache.
+        const library = await loadAudioLibrary(account.userId)
+        const track: ResolvedTrack | undefined = id.startsWith('al_')
+            ? library.albumsById.get(id)?.tracks[0]
+            : library.artistsById.get(id)?.tracks[0]
 
         if (!track) {
             return new Response('Cover art not found', { status: 404 })
         }
 
-        try {
-            const parsed = await parseFile(track.row.path, { duration: false, skipCovers: false })
-            const picture = parsed.common.picture?.[0]
-            if (picture) {
-                return new Response(Buffer.from(picture.data), {
-                    headers: { 'Content-Type': picture.format, 'Cache-Control': 'private, max-age=86400' },
-                })
-            }
-        } catch {
-            // Fall through to folder cover image check
-        }
-
-        const albumDir = dirname(track.row.path)
-        for (const name of ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png']) {
-            const candidate = Bun.file(`${albumDir}/${name}`)
-            if (await candidate.exists()) {
-                return new Response(candidate, {
-                    headers: { 'Content-Type': candidate.type || 'image/jpeg', 'Cache-Control': 'private, max-age=86400' },
-                })
-            }
-        }
-
-        return new Response('Cover art not found', { status: 404 })
+        const extracted = await artwork.serveOrExtractTrackArt(track.row, serveOpts)
+        return extracted ?? new Response('Cover art not found', { status: 404 })
     }
 
     async function dispatch(c: Context) {
@@ -2158,7 +2191,10 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             case 'getCoverArt': {
                 const id = params.get('id')
                 if (!id) return fail(10, 'Required parameter "id" is missing.')
-                return handleCoverArt(c, account, id)
+                const rawSize = params.get('size')
+                const parsedSize = rawSize ? Number.parseInt(rawSize, 10) : null
+                const size = parsedSize !== null && Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : null
+                return handleCoverArt(c, account, id, size)
             }
 
             case 'setRating': {

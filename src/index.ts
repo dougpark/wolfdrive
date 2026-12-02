@@ -66,6 +66,7 @@ import {
 } from './services/musicEnricher'
 import { createAcousticAnalyzer } from './services/acousticAnalyzer'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
+import { createArtworkManager } from './services/artworkStore'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1961,10 +1962,15 @@ app.get('/api/audio/:id/metadata', async (c) => {
     }
 })
 
-// GET /api/audio/:id/art - Embedded cover art (falls back to a folder cover image)
+// GET /api/audio/:id/art - Content-addressed cached cover art (extracts & caches on demand)
 app.get('/api/audio/:id/art', async (c) => {
     const userId = c.get('userId')
     const id = c.req.param('id')
+    const rawSize = c.req.query('size')
+    const parsedSize = rawSize ? Number.parseInt(rawSize, 10) : null
+    const size = parsedSize !== null && Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : null
+    const ifNoneMatch = c.req.header('if-none-match') ?? null
+
     const [file] = await db
         .select()
         .from(mediaFiles)
@@ -1975,28 +1981,8 @@ app.get('/api/audio/:id/art', async (c) => {
         return c.json({ error: 'File not found' }, 404)
     }
 
-    try {
-        const parsed = await getAudioMetadata(file.id, file.path)
-        const picture = parsed.common.picture?.[0]
-        if (picture) {
-            return new Response(Buffer.from(picture.data), {
-                headers: { 'Content-Type': picture.format, 'Cache-Control': 'private, max-age=86400' },
-            })
-        }
-    } catch (error) {
-        console.error(`Failed to read embedded art for ${file.path}:`, error)
-    }
-
-    // Fall back to a cover/folder image sitting alongside the track.
-    const albumDir = dirname(file.path)
-    for (const name of ['cover.jpg', 'cover.png', 'folder.jpg', 'folder.png']) {
-        const candidate = Bun.file(`${albumDir}/${name}`)
-        if (await candidate.exists()) {
-            return new Response(candidate, {
-                headers: { 'Content-Type': candidate.type || 'image/jpeg', 'Cache-Control': 'private, max-age=86400' },
-            })
-        }
-    }
+    const res = await artworkManager.serveOrExtractTrackArt(file, { size, ifNoneMatch })
+    if (res) return res
 
     return c.json({ error: 'No album art available' }, 404)
 })
@@ -2916,15 +2902,20 @@ app.delete('/api/settings/opensubsonic/accounts/:id', async (c) => {
     return c.json({ deleted: true, id })
 })
 
+const artworkManager = createArtworkManager(db, {
+    userId: 'usr_default',
+})
+
 const openSubsonicApi = createOpenSubsonicApi(db, {
     userId: 'usr_default',
     envUser: process.env.OPENSUBSONIC_USER,
     envPassword: process.env.OPENSUBSONIC_PASSWORD,
     triggerScan: () => scanScheduler.run(() => scanAllUserDirectories('usr_default')),
+    artworkManager,
 })
 app.route('/rest', openSubsonicApi.app)
 
-// Music AI Enrichment, Acoustic Analysis (Phase 3), & MusicBrainz Graph (Phase 4)
+// Music AI Enrichment, Acoustic Analysis (Phase 3), MusicBrainz Graph (Phase 4), & Artwork Cache (Phase 5a)
 const musicEnricher = createMusicEnricher(db, {
     userId: 'usr_default',
     ollamaBaseUrl: OLLAMA_BASE_URL,
@@ -2939,10 +2930,11 @@ const musicBrainzSyncer = createMusicBrainzSyncer(db, {
 })
 
 app.get('/api/settings/music', async (c) => {
-    const [stats, tracksWithAcoustics, mbStats] = await Promise.all([
+    const [stats, tracksWithAcoustics, mbStats, artworkStats] = await Promise.all([
         musicEnricher.getLibraryStats(),
         acousticAnalyzer.getAnalyzedCount(),
         musicBrainzSyncer.getGraphStats(),
+        artworkManager.getStats(),
     ])
     return c.json({
         stats: {
@@ -2950,9 +2942,11 @@ app.get('/api/settings/music', async (c) => {
             tracksWithAcoustics,
             ...mbStats,
         },
+        artworkStats,
         job: musicEnricher.getStatus(),
         acousticJob: acousticAnalyzer.getStatus(),
         mbJob: musicBrainzSyncer.getStatus(),
+        artworkJob: artworkManager.getStatus(),
         defaults: {
             llmModel: DEFAULT_MUSIC_LLM_MODEL,
             embeddingModel: DEFAULT_MUSIC_EMBED_MODEL,
@@ -3006,6 +3000,23 @@ app.post('/api/settings/music/musicbrainz', async (c) => {
 
 app.post('/api/settings/music/musicbrainz/cancel', (c) => {
     const status = musicBrainzSyncer.cancel()
+    return c.json({ status })
+})
+
+app.post('/api/settings/music/artwork/extract', async (c) => {
+    const body = await c.req.json<{
+        force?: unknown
+        prewarmThumbnails?: unknown
+    }>().catch(() => ({} as Record<string, unknown>))
+    const result = artworkManager.start({
+        force: Boolean(body.force),
+        prewarmThumbnails: body.prewarmThumbnails === undefined ? true : Boolean(body.prewarmThumbnails),
+    })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/artwork/cancel', (c) => {
+    const status = artworkManager.cancel()
     return c.json({ status })
 })
 

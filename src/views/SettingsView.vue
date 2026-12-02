@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Activity, Network } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -278,6 +278,31 @@ interface MusicBrainzJob {
   lastError: string | null
 }
 
+interface ArtworkStats {
+  uniqueBlobs: number
+  totalBlobBytes: number
+  cachedTracks: number
+  cachedAlbums: number
+  cachedArtists: number
+  cachedPlaylists: number
+}
+
+interface ArtworkJob {
+  running: boolean
+  phase: 'idle' | 'extracting' | 'prewarming' | 'completed' | 'cancelled' | 'error'
+  totalTracks: number
+  processedTracks: number
+  extractedTracks: number
+  skippedTracks: number
+  missingTracks: number
+  uniqueBlobsCreated: number
+  thumbnailsWarmed: number
+  currentTrack: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
 interface MissingArtAlbum {
   artist: string
   album: string
@@ -288,14 +313,18 @@ interface MissingArtAlbum {
 }
 
 const musicStats = ref<MusicLibraryStats | null>(null)
+const artworkStats = ref<ArtworkStats | null>(null)
 const musicJob = ref<MusicEnrichJob | null>(null)
 const acousticJob = ref<AcousticJob | null>(null)
 const mbJob = ref<MusicBrainzJob | null>(null)
+const artworkJob = ref<ArtworkJob | null>(null)
 const musicLlmModel = ref('gemma4:12b')
 const musicEmbedModel = ref('bge-m3')
 const musicForceReenrich = ref(false)
 const acousticForce = ref(false)
 const mbForce = ref(false)
+const artworkForce = ref(false)
+const artworkPrewarm = ref(true)
 const musicError = ref('')
 const musicNotice = ref('')
 const missingArtAlbums = ref<MissingArtAlbum[]>([])
@@ -323,20 +352,24 @@ async function fetchMusicSettings(syncModelDefaults = true) {
     if (!res.ok) return
     const data = await res.json() as {
       stats: MusicLibraryStats
+      artworkStats?: ArtworkStats
       job: MusicEnrichJob
       acousticJob: AcousticJob
       mbJob: MusicBrainzJob
+      artworkJob?: ArtworkJob
       defaults: { llmModel: string; embeddingModel: string }
     }
     musicStats.value = data.stats
+    artworkStats.value = data.artworkStats ?? null
     musicJob.value = data.job
     acousticJob.value = data.acousticJob
     mbJob.value = data.mbJob
+    artworkJob.value = data.artworkJob ?? null
     if (syncModelDefaults) {
       musicLlmModel.value = data.defaults.llmModel || 'gemma4:12b'
       musicEmbedModel.value = data.defaults.embeddingModel || 'bge-m3'
     }
-    if (data.job.running || data.acousticJob?.running || data.mbJob?.running) startMusicPolling()
+    if (data.job.running || data.acousticJob?.running || data.mbJob?.running || data.artworkJob?.running) startMusicPolling()
     else stopMusicPolling()
   } catch (err) {
     console.error('Failed to load music enrichment settings:', err)
@@ -404,6 +437,48 @@ async function cancelMusicBrainzSync() {
     const data = await res.json() as { status: MusicBrainzJob }
     mbJob.value = data.status
     musicNotice.value = 'Stopping MusicBrainz sync...'
+  }
+}
+
+function formatArtworkBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+async function triggerArtworkExtraction() {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/music/artwork/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        force: artworkForce.value,
+        prewarmThumbnails: artworkPrewarm.value,
+      }),
+    })
+    const data = await res.json().catch(() => ({})) as { status?: ArtworkJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'Artwork extraction is already running.'
+      return
+    }
+    if (data.status) artworkJob.value = data.status
+    musicNotice.value = 'Started local artwork extraction & cache warmup.'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start artwork extraction'
+  }
+}
+
+async function cancelArtworkExtraction() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/artwork/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: ArtworkJob }
+    artworkJob.value = data.status
+    musicNotice.value = 'Stopping artwork extraction...'
   }
 }
 
@@ -1239,6 +1314,89 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   </p>
                   <p v-if="mbJob.lastError" class="text-red-500">
                     Error: {{ mbJob.lastError }}
+                  </p>
+                </div>
+              </section>
+
+              <!-- Phase 5a: Local Artwork Cache & Pre-Warm -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
+                <div class="space-y-1">
+                  <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                    Local Artwork Cache (Phase 5a)
+                  </h3>
+                  <p class="text-sm text-gemini-subtext">
+                    Extracts embedded audio art and folder covers into content-addressed storage under <code>/app/data/artwork</code> (keeping <code>/media</code> read-only) and pre-warms resized JPEG thumbnails via <code>ffmpeg</code> for instant Web UI and Amperfy syncing.
+                  </p>
+                </div>
+
+                <div v-if="artworkStats" class="grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Cached Tracks</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkStats.cachedTracks.toLocaleString() }}</div>
+                  </div>
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Cached Albums</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkStats.cachedAlbums.toLocaleString() }}</div>
+                  </div>
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Unique Images</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ artworkStats.uniqueBlobs.toLocaleString() }}</div>
+                  </div>
+                  <div class="rounded-xl border border-gemini-border bg-gemini-card p-3">
+                    <div class="text-gemini-subtext">Original Store</div>
+                    <div class="mt-0.5 text-base font-semibold text-gemini-text">{{ formatArtworkBytes(artworkStats.totalBlobBytes) }}</div>
+                  </div>
+                </div>
+
+                <div class="flex flex-col gap-2">
+                  <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                    <input v-model="artworkPrewarm" type="checkbox" :disabled="artworkJob?.running"
+                      class="h-4 w-4 accent-gemini-blue" />
+                    <span>Pre-warm 256px &amp; 512px JPEG thumbnails with <code>ffmpeg</code> for fast Amperfy sync</span>
+                  </label>
+                  <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                    <input v-model="artworkForce" type="checkbox" :disabled="artworkJob?.running"
+                      class="h-4 w-4 accent-gemini-blue" />
+                    <span>Force re-extract all tracks (preserves locked custom artwork)</span>
+                  </label>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="artworkJob?.running" @click="triggerArtworkExtraction">
+                    <ImageIcon class="h-4 w-4" />
+                    <span>Extract &amp; Cache Local Art</span>
+                  </BaseButton>
+                  <BaseButton v-if="artworkJob?.running" variant="secondary" @click="cancelArtworkExtraction">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="artworkJob && artworkJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ artworkJob.phase }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      {{ artworkJob.processedTracks.toLocaleString() }} / {{ artworkJob.totalTracks.toLocaleString() }} tracks
+                      &middot; {{ artworkJob.extractedTracks.toLocaleString() }} extracted
+                      &middot; {{ artworkJob.uniqueBlobsCreated.toLocaleString() }} new blobs
+                      <template v-if="artworkJob.thumbnailsWarmed > 0">
+                        &middot; {{ artworkJob.thumbnailsWarmed.toLocaleString() }} thumbs
+                      </template>
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{ width: `${artworkJob.totalTracks > 0 ? Math.min(100, Math.round((artworkJob.processedTracks / artworkJob.totalTracks) * 100)) : 0}%` }">
+                    </div>
+                  </div>
+                  <p v-if="artworkJob.currentTrack" class="truncate text-gemini-subtext">
+                    Extracting: <span class="text-gemini-text">{{ artworkJob.currentTrack }}</span>
+                  </p>
+                  <p v-if="artworkJob.lastError" class="text-red-500">
+                    Error: {{ artworkJob.lastError }}
                   </p>
                 </div>
               </section>

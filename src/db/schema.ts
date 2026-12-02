@@ -328,6 +328,33 @@ export const artistMbSync = sqliteTable('artist_mb_sync', {
     syncedAt: text('synced_at').notNull(),
 })
 
+// 3i. Content-addressed artwork store & entity artwork links (Phase 5a+)
+export const artworkBlobs = sqliteTable('artwork_blobs', {
+    hash: text('hash').primaryKey(), // SHA-256 hex of raw image bytes
+    mimeType: text('mime_type').notNull(),
+    ext: text('ext').notNull(), // jpg, png, webp, gif
+    width: integer('width'),
+    height: integer('height'),
+    byteSize: integer('byte_size').notNull(),
+    source: text('source').notNull(), // embedded | folder | coverartarchive | itunes | fanart | ai | upload | mosaic
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+})
+
+export const entityArtwork = sqliteTable('entity_artwork', {
+    id: text('id').primaryKey(), // `${entityType}:${entityId}:${role}`
+    entityType: text('entity_type').notNull(), // track | album | artist | playlist
+    entityId: text('entity_id').notNull(),
+    role: text('role').notNull().default('cover'), // cover | portrait | banner | back | disc
+    blobHash: text('blob_hash').notNull().references(() => artworkBlobs.hash, { onDelete: 'cascade' }),
+    source: text('source').notNull(),
+    isLocked: integer('is_locked', { mode: 'boolean' }).notNull().default(false),
+    updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('entity_artwork_entity_role_idx').on(table.entityType, table.entityId, table.role),
+    index('entity_artwork_blob_idx').on(table.blobHash),
+    index('entity_artwork_type_idx').on(table.entityType),
+])
+
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.
 export const appSettings = sqliteTable('app_settings', {
     key: text('key').primaryKey(), // e.g., 'ignore_patterns'
