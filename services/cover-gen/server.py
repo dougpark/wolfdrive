@@ -29,7 +29,7 @@ from fastapi.responses import Response
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
 
-DEFAULT_MODEL = os.environ.get("COVER_GEN_MODEL", "black-forest-labs/FLUX.1-schnell")
+DEFAULT_MODEL = os.environ.get("COVER_GEN_MODEL", "SG161222/RealVisXL_V5.0_Lightning")
 DEFAULT_HOST = os.environ.get("COVER_GEN_HOST", "0.0.0.0")
 DEFAULT_PORT = int(os.environ.get("COVER_GEN_PORT", "7865"))
 IPTC_AI_SOURCE_TYPE = "http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia"
@@ -63,6 +63,11 @@ def _is_flux_model(model_id: str) -> bool:
     return "flux" in model_id.lower()
 
 
+def _is_fast_distilled_model(model_id: str) -> bool:
+    lower = model_id.lower()
+    return any(tok in lower for tok in ("lightning", "turbo", "lcm", "hyper", "schnell"))
+
+
 def _load_pipeline():
     global _pipe, _pipe_model_id
     if _pipe is not None and _pipe_model_id == DEFAULT_MODEL:
@@ -76,18 +81,17 @@ def _load_pipeline():
 
         pipe = FluxPipeline.from_pretrained(
             DEFAULT_MODEL,
-            torch_dtype=torch.bfloat16,
+            dtype=torch.bfloat16,
         )
         # Model CPU offload keeps peak VRAM well under 16GB on RTX 5060 Ti
         pipe.enable_model_cpu_offload()
     else:
         pipe = AutoPipelineForText2Image.from_pretrained(
             DEFAULT_MODEL,
-            torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-            variant="fp16" if torch.cuda.is_available() else None,
+            dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
         )
         if torch.cuda.is_available():
-            pipe.enable_model_cpu_offload()
+            pipe.to("cuda")
 
     _pipe = pipe
     _pipe_model_id = DEFAULT_MODEL
@@ -379,7 +383,8 @@ def generate(req: GenerateRequest):
 
     with _pipe_lock:
         pipe = _load_pipeline()
-        generator = torch.Generator(device="cpu").manual_seed(seed)
+        gen_device = "cuda" if (not _is_flux_model(DEFAULT_MODEL) and torch.cuda.is_available()) else "cpu"
+        generator = torch.Generator(device=gen_device).manual_seed(seed)
 
         if _is_flux_model(DEFAULT_MODEL):
             steps = req.steps if req.steps is not None else 4
@@ -394,8 +399,9 @@ def generate(req: GenerateRequest):
                 generator=generator,
             )
         else:
-            steps = req.steps if req.steps is not None else 8
-            guidance = req.guidance_scale if req.guidance_scale is not None else 2.5
+            fast = _is_fast_distilled_model(DEFAULT_MODEL)
+            steps = req.steps if req.steps is not None else (6 if fast else 22)
+            guidance = req.guidance_scale if req.guidance_scale is not None else (2.0 if fast else 5.5)
             kwargs = {
                 "prompt": req.prompt,
                 "width": req.width,

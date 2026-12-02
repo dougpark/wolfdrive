@@ -15,6 +15,7 @@ import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus,
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import ModalShell from '@/components/ModalShell.vue'
 import IgnoreReviewModal from '@/components/common/IgnoreReviewModal.vue'
 import { useCategories } from '@/composables/useCategories'
 import type { CategorySummary } from '@/types/media'
@@ -419,6 +420,8 @@ const aiGalleryItems = ref<AiArtGalleryItem[]>([])
 const aiGalleryTotal = ref(0)
 const loadingAiGallery = ref(false)
 const busyAiAlbumId = ref<string | null>(null)
+const selectedAiArtItem = ref<AiArtGalleryItem | null>(null)
+const selectedAiPromptDraft = ref('')
 const fetchingSingleAlbumId = ref<string | null>(null)
 const musicError = ref('')
 const musicNotice = ref('')
@@ -739,7 +742,17 @@ async function toggleAiGallery() {
   }
 }
 
-async function regenerateSingleAiAlbum(item: AiArtGalleryItem) {
+function openAiArtPreview(item: AiArtGalleryItem) {
+  selectedAiArtItem.value = item
+  selectedAiPromptDraft.value = item.prompt || ''
+}
+
+function closeAiArtPreview() {
+  selectedAiArtItem.value = null
+  selectedAiPromptDraft.value = ''
+}
+
+async function regenerateSingleAiAlbum(item: AiArtGalleryItem, customPrompt?: string) {
   musicError.value = ''
   musicNotice.value = ''
   busyAiAlbumId.value = item.albumId
@@ -749,6 +762,7 @@ async function regenerateSingleAiAlbum(item: AiArtGalleryItem) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         albumId: item.albumId,
+        customPrompt: customPrompt?.trim() || undefined,
         llmModel: musicLlmModel.value.trim() || 'gemma4:12b',
         overlayText: aiArtOverlayText.value,
         watermark: aiArtWatermark.value,
@@ -761,6 +775,11 @@ async function regenerateSingleAiAlbum(item: AiArtGalleryItem) {
     }
     musicNotice.value = `Regenerated AI cover for ${item.artist} — ${item.album}.`
     await Promise.all([loadAiGallery(), fetchMusicSettings(false)])
+    if (selectedAiArtItem.value?.albumId === item.albumId) {
+      const updated = aiGalleryItems.value.find((i) => i.albumId === item.albumId) ?? null
+      selectedAiArtItem.value = updated
+      if (updated) selectedAiPromptDraft.value = updated.prompt || ''
+    }
   } catch (err) {
     musicError.value = err instanceof Error ? err.message : 'Failed to regenerate album cover'
   } finally {
@@ -778,6 +797,7 @@ async function removeSingleAiAlbum(item: AiArtGalleryItem) {
     })
     if (res.ok) {
       musicNotice.value = `Removed AI cover for ${item.artist} — ${item.album}.`
+      if (selectedAiArtItem.value?.albumId === item.albumId) closeAiArtPreview()
       await Promise.all([loadAiGallery(), fetchMusicSettings(false)])
     }
   } finally {
@@ -805,6 +825,7 @@ async function uploadReplacementCover(item: AiArtGalleryItem, event: Event) {
       return
     }
     musicNotice.value = `Replaced AI cover with uploaded image (locked) for ${item.artist} — ${item.album}.`
+    if (selectedAiArtItem.value?.albumId === item.albumId) closeAiArtPreview()
     await Promise.all([loadAiGallery(), fetchMusicSettings(false)])
   } finally {
     busyAiAlbumId.value = null
@@ -1961,8 +1982,8 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   </div>
                   <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 max-h-[32rem] overflow-y-auto pr-1">
                     <div v-for="item in aiGalleryItems" :key="item.albumId"
-                      class="flex flex-col gap-2.5 rounded-xl border border-gemini-border bg-gemini-surface/30 p-3">
-                      <div class="flex gap-3">
+                      class="flex flex-col gap-2.5 rounded-xl border border-gemini-border bg-gemini-surface/30 p-3 hover:border-gemini-blue transition-all">
+                      <div class="flex gap-3 cursor-pointer" @click="openAiArtPreview(item)">
                         <div class="relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-gemini-border bg-gemini-card">
                           <img v-if="item.sampleFileId"
                             :src="`/api/audio/${item.sampleFileId}/art?size=256&v=${item.blobHash.slice(0, 8)}`"
@@ -2001,6 +2022,83 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                     </div>
                   </div>
                 </div>
+                <!-- Large Cover Art + Full Prompt Popup -->
+                <ModalShell v-if="selectedAiArtItem" :title="selectedAiArtItem.album" @close="closeAiArtPreview">
+                  <template #header>
+                    <div class="min-w-0">
+                      <h2 class="truncate text-lg font-semibold tracking-tight text-gemini-text">
+                        {{ selectedAiArtItem.album }}
+                      </h2>
+                      <p class="truncate text-sm text-gemini-subtext">
+                        {{ selectedAiArtItem.artist }}
+                      </p>
+                    </div>
+                  </template>
+                  <template #body>
+                    <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+                      <div class="relative aspect-square w-full overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surface">
+                        <img v-if="selectedAiArtItem.sampleFileId"
+                          :src="`/api/audio/${selectedAiArtItem.sampleFileId}/art?v=${selectedAiArtItem.blobHash.slice(0, 8)}`"
+                          :alt="selectedAiArtItem.album"
+                          class="h-full w-full object-cover" />
+                      </div>
+                      <div class="flex flex-col justify-between gap-4 text-xs">
+                        <div class="space-y-3">
+                          <div class="flex flex-wrap gap-1.5 font-mono text-[11px] text-gemini-subtext">
+                            <span v-if="selectedAiArtItem.style" class="rounded-lg bg-gemini-surface px-2.5 py-1 text-gemini-blue">
+                              style: {{ selectedAiArtItem.style }}
+                            </span>
+                            <span v-if="selectedAiArtItem.imageModel" class="rounded-lg bg-gemini-surface px-2.5 py-1">
+                              {{ selectedAiArtItem.imageModel }}
+                            </span>
+                            <span v-if="selectedAiArtItem.llmModel" class="rounded-lg bg-gemini-surface px-2.5 py-1">
+                              LLM: {{ selectedAiArtItem.llmModel }}
+                            </span>
+                            <span v-if="selectedAiArtItem.seed !== null" class="rounded-lg bg-gemini-surface px-2.5 py-1">
+                              seed: {{ selectedAiArtItem.seed }}
+                            </span>
+                          </div>
+
+                          <div class="space-y-1.5">
+                            <label class="block text-xs font-medium text-gemini-text">
+                              Full Scene Prompt (editable for regeneration)
+                            </label>
+                            <textarea v-model="selectedAiPromptDraft" rows="7"
+                              class="w-full rounded-xl border border-gemini-border bg-gemini-surface/40 p-3 text-xs leading-relaxed text-gemini-text focus:border-gemini-blue focus:outline-none"></textarea>
+                          </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2 pt-3 border-t border-gemini-border">
+                          <BaseButton variant="primary"
+                            :disabled="busyAiAlbumId === selectedAiArtItem.albumId"
+                            @click="regenerateSingleAiAlbum(selectedAiArtItem, selectedAiPromptDraft)">
+                            <Wand2 class="h-3.5 w-3.5" />
+                            <span>Regenerate with Prompt</span>
+                          </BaseButton>
+                          <BaseButton variant="secondary"
+                            :disabled="busyAiAlbumId === selectedAiArtItem.albumId"
+                            @click="regenerateSingleAiAlbum(selectedAiArtItem)">
+                            <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': busyAiAlbumId === selectedAiArtItem.albumId }" />
+                            <span>New Ollama Prompt</span>
+                          </BaseButton>
+                          <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs font-medium text-gemini-text hover:border-gemini-blue transition-all">
+                            <Upload class="h-3.5 w-3.5" />
+                            <span>Replace</span>
+                            <input type="file" accept="image/*" class="hidden"
+                              :disabled="busyAiAlbumId === selectedAiArtItem.albumId"
+                              @change="(e) => selectedAiArtItem && uploadReplacementCover(selectedAiArtItem, e)" />
+                          </label>
+                          <BaseButton variant="secondary"
+                            :disabled="busyAiAlbumId === selectedAiArtItem.albumId"
+                            @click="removeSingleAiAlbum(selectedAiArtItem)">
+                            <Trash2 class="h-3.5 w-3.5 text-red-500" />
+                            <span>Remove</span>
+                          </BaseButton>
+                        </div>
+                      </div>
+                    </div>
+                  </template>
+                </ModalShell>
               </section>
 
               <!-- Missing Cover Art Audit -->

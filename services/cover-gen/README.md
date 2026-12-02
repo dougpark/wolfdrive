@@ -18,10 +18,10 @@ chmod +x setup.sh
 ./.venv/bin/python server.py
 ```
 
-Default model is `black-forest-labs/FLUX.1-schnell` (Apache 2.0, ungated, 4 steps, ~3–5s per 1024×1024 cover with `enable_model_cpu_offload()`). You can swap to any SDXL/Flux model via `COVER_GEN_MODEL`:
+Default model is `SG161222/RealVisXL_V5.0_Lightning` (ungated, no HuggingFace token required, 6 steps, native 1024×1024, ~2s per cover on RTX 5060 Ti). You can swap to any SDXL/Flux model via `COVER_GEN_MODEL` (set `HF_TOKEN` if using a gated model like `black-forest-labs/FLUX.1-schnell`):
 
 ```bash
-COVER_GEN_MODEL="stabilityai/sdxl-turbo" ./.venv/bin/python server.py
+COVER_GEN_MODEL="Freepik/flux.1-lite-8B" ./.venv/bin/python server.py
 ```
 
 ## Optional: Run as a systemd user service
