@@ -871,6 +871,23 @@ export function createArtworkManager(
         return { started: true, status: getStatus() }
     }
 
+    async function unlinkEntityArtwork(
+        entityType: ArtworkEntityType,
+        entityId: string,
+        opts: { role?: ArtworkRole; onlySource?: ArtworkSource } = {},
+    ): Promise<void> {
+        const role: ArtworkRole = opts.role ?? 'cover'
+        const conditions = [
+            eq(entityArtwork.entityType, entityType),
+            eq(entityArtwork.entityId, entityId),
+            eq(entityArtwork.role, role),
+        ]
+        if (opts.onlySource) {
+            conditions.push(eq(entityArtwork.source, opts.onlySource))
+        }
+        await db.delete(entityArtwork).where(and(...conditions))
+    }
+
     async function prewarmBlobThumbnails(
         hash: string,
         ext: string,
@@ -897,6 +914,7 @@ export function createArtworkManager(
         cachePathFor,
         storeBlob,
         linkEntityArtwork,
+        unlinkEntityArtwork,
         getEntityBlob,
         serveEntityArt,
         extractLocalArtForTrack,

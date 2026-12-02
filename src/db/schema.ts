@@ -363,11 +363,28 @@ export const artworkLookupLog = sqliteTable('artwork_lookup_log', {
     entityId: text('entity_id').notNull(),
     displayName: text('display_name').notNull(),
     status: text('status').notNull(), // found | not_found | error
-    source: text('source'), // coverartarchive | itunes | deezer | null
+    source: text('source'), // coverartarchive | itunes | deezer | ai | null
     errorMessage: text('error_message'),
     attemptedAt: text('attempted_at').notNull(),
 }, (table) => [
     index('artwork_lookup_status_idx').on(table.entityType, table.status),
+])
+
+// Provenance & search metadata for AI-generated album covers (Phase 5.5)
+export const artworkAiMeta = sqliteTable('artwork_ai_meta', {
+    blobHash: text('blob_hash').primaryKey().references(() => artworkBlobs.hash, { onDelete: 'cascade' }),
+    albumId: text('album_id').notNull(),
+    artist: text('artist').notNull(),
+    album: text('album').notNull(),
+    prompt: text('prompt').notNull(),
+    style: text('style'),
+    llmModel: text('llm_model'),
+    imageModel: text('image_model'),
+    seed: integer('seed'),
+    createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('artwork_ai_meta_album_idx').on(table.albumId),
+    index('artwork_ai_meta_artist_idx').on(table.artist),
 ])
 
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.

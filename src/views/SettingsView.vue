@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network, Globe } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network, Globe, Wand2, Search, Upload } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -339,6 +339,46 @@ interface ArtworkFetchJob {
   lastError: string | null
 }
 
+interface CoverGenHealth {
+  online: boolean
+  url: string
+  model: string | null
+  modelLoaded: boolean
+  cudaAvailable: boolean
+  gpuName: string | null
+  vramTotalMb: number | null
+  error: string | null
+}
+
+interface AiArtJob {
+  running: boolean
+  phase: 'idle' | 'generating_prompts' | 'generating_images' | 'completed' | 'cancelled' | 'error'
+  llmModel: string
+  imageModel: string | null
+  totalAlbums: number
+  promptsGenerated: number
+  imagesGenerated: number
+  failedAlbums: number
+  currentAlbum: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
+interface AiArtGalleryItem {
+  albumId: string
+  artist: string
+  album: string
+  sampleFileId: string | null
+  blobHash: string
+  prompt: string
+  style: string | null
+  llmModel: string | null
+  imageModel: string | null
+  seed: number | null
+  createdAt: string | null
+}
+
 interface MissingArtAlbum {
   artist: string
   album: string
@@ -351,11 +391,15 @@ interface MissingArtAlbum {
 const musicStats = ref<MusicLibraryStats | null>(null)
 const artworkStats = ref<ArtworkStats | null>(null)
 const artworkLookupStats = ref<ArtworkLookupStats | null>(null)
+const aiArtCount = ref(0)
 const musicJob = ref<MusicEnrichJob | null>(null)
 const acousticJob = ref<AcousticJob | null>(null)
 const mbJob = ref<MusicBrainzJob | null>(null)
 const artworkJob = ref<ArtworkJob | null>(null)
 const artworkFetchJob = ref<ArtworkFetchJob | null>(null)
+const aiArtJob = ref<AiArtJob | null>(null)
+const coverGenHealth = ref<CoverGenHealth | null>(null)
+const checkingCoverGenHealth = ref(false)
 const musicLlmModel = ref('gemma4:12b')
 const musicEmbedModel = ref('bge-m3')
 const musicForceReenrich = ref(false)
@@ -365,6 +409,16 @@ const artworkForce = ref(false)
 const artworkPrewarm = ref(true)
 const artworkFetchForce = ref(false)
 const artworkFetchIncludeArtists = ref(true)
+const aiArtLimit = ref('')
+const aiArtForce = ref(false)
+const aiArtOverlayText = ref(true)
+const aiArtWatermark = ref(true)
+const showAiGallery = ref(false)
+const aiGalleryQuery = ref('')
+const aiGalleryItems = ref<AiArtGalleryItem[]>([])
+const aiGalleryTotal = ref(0)
+const loadingAiGallery = ref(false)
+const busyAiAlbumId = ref<string | null>(null)
 const fetchingSingleAlbumId = ref<string | null>(null)
 const musicError = ref('')
 const musicNotice = ref('')
@@ -395,21 +449,25 @@ async function fetchMusicSettings(syncModelDefaults = true) {
       stats: MusicLibraryStats
       artworkStats?: ArtworkStats
       artworkLookupStats?: ArtworkLookupStats
+      aiArtCount?: number
       job: MusicEnrichJob
       acousticJob: AcousticJob
       mbJob: MusicBrainzJob
       artworkJob?: ArtworkJob
       artworkFetchJob?: ArtworkFetchJob
+      aiArtJob?: AiArtJob
       defaults: { llmModel: string; embeddingModel: string }
     }
     musicStats.value = data.stats
     artworkStats.value = data.artworkStats ?? null
     artworkLookupStats.value = data.artworkLookupStats ?? null
+    aiArtCount.value = data.aiArtCount ?? 0
     musicJob.value = data.job
     acousticJob.value = data.acousticJob
     mbJob.value = data.mbJob
     artworkJob.value = data.artworkJob ?? null
     artworkFetchJob.value = data.artworkFetchJob ?? null
+    aiArtJob.value = data.aiArtJob ?? null
     if (syncModelDefaults) {
       musicLlmModel.value = data.defaults.llmModel || 'gemma4:12b'
       musicEmbedModel.value = data.defaults.embeddingModel || 'bge-m3'
@@ -420,6 +478,7 @@ async function fetchMusicSettings(syncModelDefaults = true) {
       || data.mbJob?.running
       || data.artworkJob?.running
       || data.artworkFetchJob?.running
+      || data.aiArtJob?.running
     ) startMusicPolling()
     else stopMusicPolling()
   } catch (err) {
@@ -592,6 +651,164 @@ async function fetchSingleMissingAlbum(item: MissingArtAlbum) {
     musicError.value = err instanceof Error ? err.message : 'Failed to fetch album art'
   } finally {
     fetchingSingleAlbumId.value = null
+  }
+}
+
+async function checkCoverGenHealth() {
+  checkingCoverGenHealth.value = true
+  try {
+    const res = await fetch('/api/settings/music/artwork/ai/health')
+    if (res.ok) {
+      coverGenHealth.value = await res.json() as CoverGenHealth
+    }
+  } catch {
+    coverGenHealth.value = {
+      online: false,
+      url: '',
+      model: null,
+      modelLoaded: false,
+      cudaAvailable: false,
+      gpuName: null,
+      vramTotalMb: null,
+      error: 'Unable to reach WolfDrive API',
+    }
+  } finally {
+    checkingCoverGenHealth.value = false
+  }
+}
+
+async function triggerAiArtGeneration() {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const parsedLimit = Number.parseInt(aiArtLimit.value.trim(), 10)
+    const res = await fetch('/api/settings/music/artwork/ai/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        llmModel: musicLlmModel.value.trim() || 'gemma4:12b',
+        force: aiArtForce.value,
+        limit: Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : undefined,
+        overlayText: aiArtOverlayText.value,
+        watermark: aiArtWatermark.value,
+      }),
+    })
+    const data = await res.json().catch(() => ({})) as { status?: AiArtJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'AI cover generation is already running.'
+      return
+    }
+    if (data.status) aiArtJob.value = data.status
+    musicNotice.value = 'Started Phase 5.5 two-pass AI cover generation (Ollama prompts → Diffusion + Pillow).'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start AI cover generation'
+  }
+}
+
+async function cancelAiArtGeneration() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/artwork/ai/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: AiArtJob }
+    aiArtJob.value = data.status
+    musicNotice.value = 'Stopping AI cover generation...'
+  }
+}
+
+async function loadAiGallery() {
+  loadingAiGallery.value = true
+  try {
+    const params = new URLSearchParams({ limit: '60' })
+    if (aiGalleryQuery.value.trim()) params.set('q', aiGalleryQuery.value.trim())
+    const res = await fetch(`/api/settings/music/artwork/ai?${params.toString()}`)
+    if (res.ok) {
+      const data = await res.json() as { total: number; items: AiArtGalleryItem[] }
+      aiGalleryTotal.value = data.total
+      aiGalleryItems.value = data.items
+    }
+  } finally {
+    loadingAiGallery.value = false
+  }
+}
+
+async function toggleAiGallery() {
+  showAiGallery.value = !showAiGallery.value
+  if (showAiGallery.value) {
+    await loadAiGallery()
+  }
+}
+
+async function regenerateSingleAiAlbum(item: AiArtGalleryItem) {
+  musicError.value = ''
+  musicNotice.value = ''
+  busyAiAlbumId.value = item.albumId
+  try {
+    const res = await fetch('/api/settings/music/artwork/ai/regenerate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        albumId: item.albumId,
+        llmModel: musicLlmModel.value.trim() || 'gemma4:12b',
+        overlayText: aiArtOverlayText.value,
+        watermark: aiArtWatermark.value,
+      }),
+    })
+    const data = await res.json().catch(() => ({})) as { error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'Failed to regenerate album cover'
+      return
+    }
+    musicNotice.value = `Regenerated AI cover for ${item.artist} — ${item.album}.`
+    await Promise.all([loadAiGallery(), fetchMusicSettings(false)])
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to regenerate album cover'
+  } finally {
+    busyAiAlbumId.value = null
+  }
+}
+
+async function removeSingleAiAlbum(item: AiArtGalleryItem) {
+  musicError.value = ''
+  musicNotice.value = ''
+  busyAiAlbumId.value = item.albumId
+  try {
+    const res = await fetch(`/api/settings/music/artwork/ai/${encodeURIComponent(item.albumId)}`, {
+      method: 'DELETE',
+    })
+    if (res.ok) {
+      musicNotice.value = `Removed AI cover for ${item.artist} — ${item.album}.`
+      await Promise.all([loadAiGallery(), fetchMusicSettings(false)])
+    }
+  } finally {
+    busyAiAlbumId.value = null
+  }
+}
+
+async function uploadReplacementCover(item: AiArtGalleryItem, event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  musicError.value = ''
+  musicNotice.value = ''
+  busyAiAlbumId.value = item.albumId
+  try {
+    const form = new FormData()
+    form.append('file', file)
+    const res = await fetch(`/api/settings/music/artwork/ai/${encodeURIComponent(item.albumId)}/upload`, {
+      method: 'POST',
+      body: form,
+    })
+    const data = await res.json().catch(() => ({})) as { error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'Failed to upload replacement cover'
+      return
+    }
+    musicNotice.value = `Replaced AI cover with uploaded image (locked) for ${item.artist} — ${item.album}.`
+    await Promise.all([loadAiGallery(), fetchMusicSettings(false)])
+  } finally {
+    busyAiAlbumId.value = null
+    if (input) input.value = ''
   }
 }
 
@@ -1605,6 +1822,184 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   <p v-if="artworkFetchJob.lastError" class="text-red-500">
                     Error: {{ artworkFetchJob.lastError }}
                   </p>
+                </div>
+              </section>
+
+              <!-- Phase 5.5: Local AI Cover Art Generator & Searchable Gallery -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="space-y-1">
+                    <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                      AI Cover Art Generator (Phase 5.5)
+                    </h3>
+                    <p class="text-sm text-gemini-subtext">
+                      Two-pass VRAM-safe pipeline: <strong>Ollama</strong> writes a textless scene prompt from album metadata, mood, and acoustics, then unloads so your local <strong>Python Diffusers + Pillow</strong> service renders 1024&times;1024 art with crisp typography, a subtle corner <code>✦ AI</code> badge, and embedded EXIF provenance.
+                    </p>
+                  </div>
+                  <BaseButton variant="secondary" :disabled="checkingCoverGenHealth" @click="checkCoverGenHealth">
+                    <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': checkingCoverGenHealth }" />
+                    <span>Check GPU Service</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="coverGenHealth"
+                  class="rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
+                  :class="coverGenHealth.online
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-gemini-text'
+                    : 'border-amber-500/30 bg-amber-500/10 text-gemini-text'">
+                  <div class="flex items-center gap-2">
+                    <span class="h-2 w-2 rounded-full"
+                      :class="coverGenHealth.online ? 'bg-emerald-500' : 'bg-amber-500'"></span>
+                    <span v-if="coverGenHealth.online">
+                      <strong>Connected</strong> &middot; {{ coverGenHealth.gpuName || 'CPU' }}
+                      <template v-if="coverGenHealth.vramTotalMb">
+                        ({{ Math.round(coverGenHealth.vramTotalMb / 1024) }} GB VRAM)
+                      </template>
+                      &middot; <code>{{ coverGenHealth.model }}</code>
+                    </span>
+                    <span v-else>
+                      <strong>Generator offline</strong> ({{ coverGenHealth.error || 'unreachable' }}) — run
+                      <code>services/cover-gen/.venv/bin/python services/cover-gen/server.py</code> on the host.
+                    </span>
+                  </div>
+                  <span class="font-mono text-gemini-subtext">{{ aiArtCount.toLocaleString() }} AI covers stored</span>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div class="space-y-1">
+                    <label class="text-xs font-medium text-gemini-subtext">Batch Limit (optional — leave blank for all unfindable)</label>
+                    <BaseInput v-model="aiArtLimit" placeholder="e.g. 5 for a quick test, or blank for all" />
+                  </div>
+                  <div class="flex flex-col justify-end gap-2 text-xs text-gemini-text">
+                    <label class="inline-flex cursor-pointer items-center gap-2">
+                      <input v-model="aiArtOverlayText" type="checkbox" :disabled="aiArtJob?.running"
+                        class="h-4 w-4 accent-gemini-blue" />
+                      <span>Overlay album title &amp; artist typography (Pillow)</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2">
+                      <input v-model="aiArtWatermark" type="checkbox" :disabled="aiArtJob?.running"
+                        class="h-4 w-4 accent-gemini-blue" />
+                      <span>Stamp subtle bottom-right <code>✦ AI</code> corner badge</span>
+                    </label>
+                    <label class="inline-flex cursor-pointer items-center gap-2">
+                      <input v-model="aiArtForce" type="checkbox" :disabled="aiArtJob?.running"
+                        class="h-4 w-4 accent-gemini-blue" />
+                      <span>Also regenerate existing unlocked AI covers</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="aiArtJob?.running" @click="triggerAiArtGeneration">
+                    <Wand2 class="h-4 w-4" />
+                    <span>Generate Missing AI Covers</span>
+                  </BaseButton>
+                  <BaseButton v-if="aiArtJob?.running" variant="secondary" @click="cancelAiArtGeneration">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                  <BaseButton variant="secondary" @click="toggleAiGallery">
+                    <Search class="h-4 w-4" />
+                    <span>{{ showAiGallery ? 'Hide AI Art Gallery' : `Browse & Search AI Art (${aiArtCount})` }}</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="aiArtJob && aiArtJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ aiArtJob.phase.replace('_', ' ') }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      Prompts {{ aiArtJob.promptsGenerated.toLocaleString() }} / {{ aiArtJob.totalAlbums.toLocaleString() }}
+                      &middot; Images {{ aiArtJob.imagesGenerated.toLocaleString() }} / {{ aiArtJob.totalAlbums.toLocaleString() }}
+                      <template v-if="aiArtJob.failedAlbums > 0">
+                        &middot; {{ aiArtJob.failedAlbums }} failed
+                      </template>
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{
+                        width: `${aiArtJob.totalAlbums > 0
+                          ? Math.min(100, Math.round(((aiArtJob.phase === 'generating_prompts' ? aiArtJob.promptsGenerated : aiArtJob.imagesGenerated) / aiArtJob.totalAlbums) * 100))
+                          : 0}%`,
+                      }">
+                    </div>
+                  </div>
+                  <p v-if="aiArtJob.currentAlbum" class="truncate text-gemini-subtext">
+                    {{ aiArtJob.phase === 'generating_prompts' ? 'Directing prompt' : 'Rendering cover' }}:
+                    <span class="text-gemini-text">{{ aiArtJob.currentAlbum }}</span>
+                  </p>
+                  <p v-if="aiArtJob.lastError" class="text-red-500">
+                    Error: {{ aiArtJob.lastError }}
+                  </p>
+                </div>
+
+                <!-- Searchable AI-Generated Art Gallery -->
+                <div v-if="showAiGallery" class="space-y-3 rounded-2xl border border-gemini-border bg-gemini-card p-4">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <div class="flex-1 min-w-52">
+                      <BaseInput v-model="aiGalleryQuery"
+                        placeholder="Search AI covers by artist, album, style, or prompt..."
+                        @keyup.enter="loadAiGallery" />
+                    </div>
+                    <BaseButton variant="secondary" :disabled="loadingAiGallery" @click="loadAiGallery">
+                      <Search class="h-4 w-4" />
+                      <span>Search</span>
+                    </BaseButton>
+                    <span class="text-xs font-mono text-gemini-subtext">
+                      {{ aiGalleryTotal.toLocaleString() }} {{ aiGalleryTotal === 1 ? 'cover' : 'covers' }}
+                    </span>
+                  </div>
+
+                  <div v-if="loadingAiGallery" class="py-6 text-center text-xs text-gemini-subtext">
+                    Loading AI-generated covers...
+                  </div>
+                  <div v-else-if="aiGalleryItems.length === 0" class="py-6 text-center text-xs text-gemini-subtext">
+                    No AI-generated covers match your search yet.
+                  </div>
+                  <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 max-h-[32rem] overflow-y-auto pr-1">
+                    <div v-for="item in aiGalleryItems" :key="item.albumId"
+                      class="flex flex-col gap-2.5 rounded-xl border border-gemini-border bg-gemini-surface/30 p-3">
+                      <div class="flex gap-3">
+                        <div class="relative h-20 w-20 shrink-0 overflow-hidden rounded-lg border border-gemini-border bg-gemini-card">
+                          <img v-if="item.sampleFileId"
+                            :src="`/api/audio/${item.sampleFileId}/art?size=256&v=${item.blobHash.slice(0, 8)}`"
+                            :alt="item.album" class="h-full w-full object-cover" />
+                          <span class="absolute bottom-1 right-1 rounded-full bg-black/70 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                            AI
+                          </span>
+                        </div>
+                        <div class="min-w-0 flex-1 space-y-0.5">
+                          <div class="truncate text-xs font-semibold text-gemini-text" :title="item.album">{{ item.album }}</div>
+                          <div class="truncate text-[11px] text-gemini-subtext" :title="item.artist">{{ item.artist }}</div>
+                          <div v-if="item.style" class="text-[10px] font-mono text-gemini-blue">{{ item.style }}</div>
+                          <p class="line-clamp-2 text-[11px] text-gemini-subtext" :title="item.prompt">{{ item.prompt }}</p>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-gemini-border/60">
+                        <BaseButton variant="secondary"
+                          :disabled="busyAiAlbumId === item.albumId"
+                          @click="regenerateSingleAiAlbum(item)">
+                          <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': busyAiAlbumId === item.albumId }" />
+                          <span>Regenerate</span>
+                        </BaseButton>
+                        <label class="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-gemini-border bg-gemini-card px-3 py-1.5 text-xs font-medium text-gemini-text hover:border-gemini-blue transition-all">
+                          <Upload class="h-3.5 w-3.5" />
+                          <span>Replace</span>
+                          <input type="file" accept="image/*" class="hidden"
+                            :disabled="busyAiAlbumId === item.albumId"
+                            @change="(e) => uploadReplacementCover(item, e)" />
+                        </label>
+                        <BaseButton variant="secondary"
+                          :disabled="busyAiAlbumId === item.albumId"
+                          @click="removeSingleAiAlbum(item)">
+                          <Trash2 class="h-3.5 w-3.5 text-red-500" />
+                        </BaseButton>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </section>
 

@@ -16,9 +16,11 @@ import {
 import {
     appSettings,
     artistRelations,
+    artworkAiMeta,
     audioProfiles,
     categories,
     categoryRules,
+    entityArtwork,
     fileTags,
     mediaDirectories,
     mediaFiles,
@@ -66,8 +68,9 @@ import {
 } from './services/musicEnricher'
 import { createAcousticAnalyzer } from './services/acousticAnalyzer'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
-import { createArtworkManager } from './services/artworkStore'
+import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
+import { createArtworkGenerator, DEFAULT_COVER_GEN_URL } from './services/artworkGenerator'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1874,7 +1877,48 @@ app.get('/api/audio/:id/profile', async (c) => {
         }
     }
 
+    const { albumId } = computeTrackEntityIds(file)
+    const [trackArtRow, albumArtRow] = await Promise.all([
+        db
+            .select({ source: entityArtwork.source, blobHash: entityArtwork.blobHash })
+            .from(entityArtwork)
+            .where(and(
+                eq(entityArtwork.entityType, 'track'),
+                eq(entityArtwork.entityId, file.id),
+                eq(entityArtwork.role, 'cover'),
+            ))
+            .limit(1),
+        db
+            .select({ source: entityArtwork.source, blobHash: entityArtwork.blobHash })
+            .from(entityArtwork)
+            .where(and(
+                eq(entityArtwork.entityType, 'album'),
+                eq(entityArtwork.entityId, albumId),
+                eq(entityArtwork.role, 'cover'),
+            ))
+            .limit(1),
+    ])
+    const resolvedArt = trackArtRow[0] ?? albumArtRow[0] ?? null
+    let aiArtworkMeta: { prompt: string; style: string | null; llmModel: string | null; imageModel: string | null; seed: number | null } | null = null
+    if (resolvedArt && resolvedArt.source === 'ai') {
+        const [meta] = await db
+            .select({
+                prompt: artworkAiMeta.prompt,
+                style: artworkAiMeta.style,
+                llmModel: artworkAiMeta.llmModel,
+                imageModel: artworkAiMeta.imageModel,
+                seed: artworkAiMeta.seed,
+            })
+            .from(artworkAiMeta)
+            .where(eq(artworkAiMeta.blobHash, resolvedArt.blobHash))
+            .limit(1)
+        aiArtworkMeta = meta ?? null
+    }
+
     return c.json({
+        artwork: resolvedArt
+            ? { source: resolvedArt.source, blobHash: resolvedArt.blobHash, aiMeta: aiArtworkMeta }
+            : null,
         track: {
             id: file.id,
             title: file.audioTitle?.trim() || fallbackTitle,
@@ -2911,6 +2955,12 @@ const artworkFetcher = createArtworkFetcher(db, artworkManager, {
     userId: 'usr_default',
 })
 
+const artworkGenerator = createArtworkGenerator(db, artworkManager, {
+    userId: 'usr_default',
+    ollamaBaseUrl: OLLAMA_BASE_URL,
+    coverGenUrl: DEFAULT_COVER_GEN_URL,
+})
+
 const openSubsonicApi = createOpenSubsonicApi(db, {
     userId: 'usr_default',
     envUser: process.env.OPENSUBSONIC_USER,
@@ -2935,12 +2985,13 @@ const musicBrainzSyncer = createMusicBrainzSyncer(db, {
 })
 
 app.get('/api/settings/music', async (c) => {
-    const [stats, tracksWithAcoustics, mbStats, artworkStats, artworkLookupStats] = await Promise.all([
+    const [stats, tracksWithAcoustics, mbStats, artworkStats, artworkLookupStats, aiArtCount] = await Promise.all([
         musicEnricher.getLibraryStats(),
         acousticAnalyzer.getAnalyzedCount(),
         musicBrainzSyncer.getGraphStats(),
         artworkManager.getStats(),
         artworkFetcher.getLookupStats(),
+        artworkGenerator.getAiArtCount(),
     ])
     return c.json({
         stats: {
@@ -2950,15 +3001,18 @@ app.get('/api/settings/music', async (c) => {
         },
         artworkStats,
         artworkLookupStats,
+        aiArtCount,
         job: musicEnricher.getStatus(),
         acousticJob: acousticAnalyzer.getStatus(),
         mbJob: musicBrainzSyncer.getStatus(),
         artworkJob: artworkManager.getStatus(),
         artworkFetchJob: artworkFetcher.getStatus(),
+        aiArtJob: artworkGenerator.getStatus(),
         defaults: {
             llmModel: DEFAULT_MUSIC_LLM_MODEL,
             embeddingModel: DEFAULT_MUSIC_EMBED_MODEL,
             ollamaBaseUrl: OLLAMA_BASE_URL,
+            coverGenUrl: DEFAULT_COVER_GEN_URL,
         },
     })
 })
@@ -3061,6 +3115,112 @@ app.get('/api/settings/music/artwork/unfindable', async (c) => {
     const limit = Math.min(Math.max(Number.isFinite(limitParam) ? Math.trunc(limitParam) : 100, 1), 500)
     const albums = await artworkFetcher.getUnfindableAlbums(limit)
     return c.json({ albums })
+})
+
+// Phase 5.5: AI Cover Art Generation & Searchable Gallery
+app.get('/api/settings/music/artwork/ai/health', async (c) => {
+    const health = await artworkGenerator.checkHealth()
+    return c.json(health)
+})
+
+app.post('/api/settings/music/artwork/ai/generate', async (c) => {
+    const body = await c.req.json<{
+        llmModel?: unknown
+        force?: unknown
+        limit?: unknown
+        overlayText?: unknown
+        watermark?: unknown
+    }>().catch(() => ({} as Record<string, unknown>))
+
+    const llmModel = typeof body.llmModel === 'string' && body.llmModel.trim()
+        ? body.llmModel.trim()
+        : DEFAULT_MUSIC_LLM_MODEL
+    const parsedLimit = typeof body.limit === 'number' && Number.isFinite(body.limit) && body.limit > 0
+        ? Math.min(Math.trunc(body.limit), 500)
+        : undefined
+
+    const result = artworkGenerator.start({
+        llmModel,
+        force: Boolean(body.force),
+        limit: parsedLimit,
+        overlayText: body.overlayText === undefined ? true : Boolean(body.overlayText),
+        watermark: body.watermark === undefined ? true : Boolean(body.watermark),
+        prewarmThumbnails: true,
+    })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/artwork/ai/cancel', (c) => {
+    const status = artworkGenerator.cancel()
+    return c.json({ status })
+})
+
+app.get('/api/settings/music/artwork/ai', async (c) => {
+    const query = c.req.query('q') || ''
+    const limitParam = Number(c.req.query('limit') || 60)
+    const offsetParam = Number(c.req.query('offset') || 0)
+    const limit = Math.min(Math.max(Number.isFinite(limitParam) ? Math.trunc(limitParam) : 60, 1), 200)
+    const offset = Math.max(Number.isFinite(offsetParam) ? Math.trunc(offsetParam) : 0, 0)
+    const result = await artworkGenerator.listAiArt({ query, limit, offset })
+    return c.json(result)
+})
+
+app.post('/api/settings/music/artwork/ai/regenerate', async (c) => {
+    const body = await c.req.json<{
+        albumId?: unknown
+        customPrompt?: unknown
+        llmModel?: unknown
+        overlayText?: unknown
+        watermark?: unknown
+    }>().catch(() => ({} as Record<string, unknown>))
+
+    if (typeof body.albumId !== 'string' || !body.albumId.trim()) {
+        return c.json({ error: 'albumId is required' }, 400)
+    }
+
+    try {
+        const result = await artworkGenerator.regenerateAlbum({
+            albumId: body.albumId.trim(),
+            customPrompt: typeof body.customPrompt === 'string' ? body.customPrompt : undefined,
+            llmModel: typeof body.llmModel === 'string' ? body.llmModel : undefined,
+            overlayText: body.overlayText === undefined ? true : Boolean(body.overlayText),
+            watermark: body.watermark === undefined ? true : Boolean(body.watermark),
+        })
+        return c.json(result)
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        return c.json({ error: message }, 500)
+    }
+})
+
+app.delete('/api/settings/music/artwork/ai/:albumId', async (c) => {
+    const albumId = c.req.param('albumId')
+    const result = await artworkGenerator.removeAiArt(albumId)
+    return c.json(result)
+})
+
+app.post('/api/settings/music/artwork/ai/:albumId/upload', async (c) => {
+    const albumId = c.req.param('albumId')
+    const formData = await c.req.formData().catch(() => null)
+    const file = formData?.get('file')
+    if (!(file instanceof File) || file.size === 0) {
+        return c.json({ error: 'An image file is required in form field "file"' }, 400)
+    }
+    if (file.size > 15 * 1024 * 1024) {
+        return c.json({ error: 'Image must be 15 MB or smaller' }, 400)
+    }
+    try {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        const result = await artworkGenerator.replaceWithUpload({
+            albumId,
+            bytes,
+            mimeType: file.type || null,
+        })
+        return c.json(result)
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        return c.json({ error: message }, 400)
+    }
 })
 
 app.get('/api/settings/music/missing-art', async (c) => {

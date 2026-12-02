@@ -57,6 +57,11 @@ report.[0-9]_.[0-9]_.[0-9]_.[0-9]_.json
 bun.lockb
 *.log
 
+# Python virtual environments & bytecode (services/cover-gen)
+.venv/
+__pycache__/
+*.pyc
+
 # OS & Editor metadata
 .DS_Store
 Thumbs.db

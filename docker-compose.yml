@@ -18,6 +18,7 @@ services:
       - NODE_ENV=production
       - DB_PATH=/app/data/wolfdrive-prod.db
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - COVER_GEN_URL=${COVER_GEN_URL:-http://host.docker.internal:7865}
       - MEDIA_HOST_PATH=${MEDIA_HOST_PATH:-/mnt/world/Production}
       - MEDIA_CONTAINER_PATH=/media
       - STATUS_ADMIN_TOKEN=${STATUS_ADMIN_TOKEN:-}

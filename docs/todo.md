@@ -35,6 +35,9 @@
 # Music complete my album
 - 6 Search Amazon, others sources for mp3 for album completion
 
+# Music Song Lyrics
+- 7 Fetch and store song lyrics for music tracks
+
 # iphone music player
 - DONE Amperfy iPhone music player and Macos
 

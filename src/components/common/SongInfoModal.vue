@@ -7,6 +7,17 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import type { MediaFile } from '@/types/media'
 
 interface SongProfileResponse {
+    artwork?: {
+        source: string
+        blobHash: string
+        aiMeta: {
+            prompt: string
+            style: string | null
+            llmModel: string | null
+            imageModel: string | null
+            seed: number | null
+        } | null
+    } | null
     track: {
         id: string
         title: string
@@ -179,10 +190,16 @@ watch(activeFileId, (id) => {
             <div v-else-if="data" class="space-y-6 text-sm">
                 <!-- Track Summary Row -->
                 <div class="flex flex-col gap-4 rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 sm:flex-row sm:items-center">
-                    <div class="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gemini-card border border-gemini-border">
+                    <div class="relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gemini-card border border-gemini-border">
                         <img v-if="!artFailed" :src="`/api/audio/${data.track.id}/art`" :alt="data.track.album"
                             class="h-full w-full object-cover" @error="artFailed = true" />
                         <Music v-else class="h-8 w-8 text-gemini-subtext" />
+                        <span v-if="data.artwork?.source === 'ai' && !artFailed"
+                            :title="data.artwork.aiMeta?.prompt ? `AI-generated cover (${data.artwork.aiMeta.imageModel || 'diffusion'}): ${data.artwork.aiMeta.prompt}` : 'AI-generated cover art'"
+                            class="absolute bottom-1 right-1 inline-flex items-center gap-0.5 rounded-full bg-black/65 px-1.5 py-0.5 text-[9px] font-semibold tracking-wide text-white backdrop-blur-xs">
+                            <Sparkles class="h-2.5 w-2.5" />
+                            AI
+                        </span>
                     </div>
                     <div class="min-w-0 flex-1 space-y-1">
                         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gemini-subtext">
