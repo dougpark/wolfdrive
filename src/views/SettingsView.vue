@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network, Globe, Wand2, Search, Upload } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network, Globe, Wand2, Search, Upload, Volume2 } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -267,6 +267,19 @@ interface AcousticJob {
   lastError: string | null
 }
 
+interface ReplayGainJob {
+  running: boolean
+  phase: 'idle' | 'analyzing' | 'computing_albums' | 'completed' | 'cancelled' | 'error'
+  totalTracks: number
+  processedTracks: number
+  failedTracks: number
+  albumsUpdated: number
+  currentTrack: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
 interface MusicBrainzJob {
   running: boolean
   phase: 'idle' | 'syncing' | 'completed' | 'cancelled' | 'error'
@@ -395,6 +408,7 @@ const artworkLookupStats = ref<ArtworkLookupStats | null>(null)
 const aiArtCount = ref(0)
 const musicJob = ref<MusicEnrichJob | null>(null)
 const acousticJob = ref<AcousticJob | null>(null)
+const replayGainJob = ref<ReplayGainJob | null>(null)
 const mbJob = ref<MusicBrainzJob | null>(null)
 const artworkJob = ref<ArtworkJob | null>(null)
 const artworkFetchJob = ref<ArtworkFetchJob | null>(null)
@@ -405,6 +419,7 @@ const musicLlmModel = ref('gemma4:12b')
 const musicEmbedModel = ref('bge-m3')
 const musicForceReenrich = ref(false)
 const acousticForce = ref(false)
+const replayGainForce = ref(false)
 const mbForce = ref(false)
 const artworkForce = ref(false)
 const artworkPrewarm = ref(true)
@@ -455,6 +470,7 @@ async function fetchMusicSettings(syncModelDefaults = true) {
       aiArtCount?: number
       job: MusicEnrichJob
       acousticJob: AcousticJob
+      replayGainJob?: ReplayGainJob
       mbJob: MusicBrainzJob
       artworkJob?: ArtworkJob
       artworkFetchJob?: ArtworkFetchJob
@@ -467,6 +483,7 @@ async function fetchMusicSettings(syncModelDefaults = true) {
     aiArtCount.value = data.aiArtCount ?? 0
     musicJob.value = data.job
     acousticJob.value = data.acousticJob
+    replayGainJob.value = data.replayGainJob ?? null
     mbJob.value = data.mbJob
     artworkJob.value = data.artworkJob ?? null
     artworkFetchJob.value = data.artworkFetchJob ?? null
@@ -478,6 +495,7 @@ async function fetchMusicSettings(syncModelDefaults = true) {
     if (
       data.job.running
       || data.acousticJob?.running
+      || data.replayGainJob?.running
       || data.mbJob?.running
       || data.artworkJob?.running
       || data.artworkFetchJob?.running
@@ -518,6 +536,38 @@ async function cancelAcousticAnalysis() {
     const data = await res.json() as { status: AcousticJob }
     acousticJob.value = data.status
     musicNotice.value = 'Stopping acoustic analysis...'
+  }
+}
+
+async function triggerReplayGainAnalysis() {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/music/replaygain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: replayGainForce.value }),
+    })
+    const data = await res.json().catch(() => ({})) as { status?: ReplayGainJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'ReplayGain analysis is already running.'
+      return
+    }
+    if (data.status) replayGainJob.value = data.status
+    musicNotice.value = 'Started ReplayGain 2.0 (EBU R128) loudness analysis for tracks and albums.'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start ReplayGain analysis'
+  }
+}
+
+async function cancelReplayGainAnalysis() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/replaygain/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: ReplayGainJob }
+    replayGainJob.value = data.status
+    musicNotice.value = 'Stopping ReplayGain analysis...'
   }
 }
 
@@ -1665,6 +1715,64 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   </p>
                   <p v-if="mbJob.lastError" class="text-red-500">
                     Error: {{ mbJob.lastError }}
+                  </p>
+                </div>
+              </section>
+
+              <!-- Phase 4.1: Sound Level / ReplayGain Analysis -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-4">
+                <div class="space-y-1">
+                  <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                    Sound Level &amp; ReplayGain Analysis (Phase 4.1)
+                  </h3>
+                  <p class="text-sm text-gemini-subtext">
+                    Measures full-track <strong>EBU R128 loudness</strong> (ReplayGain 2.0, -18 LUFS reference) and <strong>True Peak</strong> via <code>ffmpeg</code> without modifying audio files, then computes album gain/peak and exposes them through the OpenSubsonic API for Amperfy and the web player.
+                  </p>
+                </div>
+
+                <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                  <input v-model="replayGainForce" type="checkbox" :disabled="replayGainJob?.running"
+                    class="h-4 w-4 accent-gemini-blue" />
+                  <span>Force re-measure all tracks (even if ReplayGain is already stored)</span>
+                </label>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="replayGainJob?.running" @click="triggerReplayGainAnalysis">
+                    <Volume2 class="h-4 w-4" />
+                    <span>Analyze ReplayGain Levels</span>
+                  </BaseButton>
+                  <BaseButton v-if="replayGainJob?.running" variant="secondary" @click="cancelReplayGainAnalysis">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="replayGainJob && replayGainJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ replayGainJob.phase.replace('_', ' ') }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      {{ replayGainJob.processedTracks.toLocaleString() }} / {{ replayGainJob.totalTracks.toLocaleString() }} tracks
+                      <template v-if="replayGainJob.albumsUpdated > 0">
+                        &middot; {{ replayGainJob.albumsUpdated.toLocaleString() }} albums
+                      </template>
+                      <template v-if="replayGainJob.failedTracks > 0">
+                        &middot; {{ replayGainJob.failedTracks }} failed
+                      </template>
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{ width: `${replayGainJob.totalTracks > 0 ? Math.min(100, Math.round((replayGainJob.processedTracks / replayGainJob.totalTracks) * 100)) : 0}%` }">
+                    </div>
+                  </div>
+                  <p v-if="replayGainJob.currentTrack" class="truncate text-gemini-subtext">
+                    Measuring: <span class="text-gemini-text">{{ replayGainJob.currentTrack }}</span>
+                  </p>
+                  <p v-if="replayGainJob.lastError" class="text-red-500">
+                    Last error: {{ replayGainJob.lastError }}
                   </p>
                 </div>
               </section>

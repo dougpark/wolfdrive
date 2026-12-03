@@ -340,13 +340,13 @@ describe('OpenSubsonic API', () => {
         const vecB = encodeEmbedding([0.99, 0.1, 0, 0]) // very close to file_t1
         const vecC = encodeEmbedding([0, 0, 1, 0]) // orthogonal to file_t1
         sqlite.query(`
-            INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, embedding, embedding_dim)
-            VALUES (?, ?, ?, ?, ?, 4)
-        `).run('file_t1', '["Post-Punk"]', -6.5, -5.0, vecA)
+            INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, replay_gain_track_peak, replay_gain_album_peak, embedding, embedding_dim)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 4)
+        `).run('file_t1', '["Post-Punk"]', -6.5, -5.0, 0.98, 0.99, vecA)
         sqlite.query(`
-            INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, embedding, embedding_dim)
-            VALUES (?, ?, ?, ?, ?, 4)
-        `).run('file_t2', '["Post-Punk", "New Wave"]', -4.2, -5.0, vecB)
+            INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, replay_gain_track_peak, replay_gain_album_peak, embedding, embedding_dim)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 4)
+        `).run('file_t2', '["Post-Punk", "New Wave"]', -4.2, -5.0, 0.91, 0.99, vecB)
         sqlite.query(`
             INSERT INTO audio_profiles (file_id, genres, replay_gain_track_db, replay_gain_album_db, embedding, embedding_dim)
             VALUES (?, ?, ?, ?, ?, 4)
@@ -357,6 +357,14 @@ describe('OpenSubsonic API', () => {
         expect(semanticSim.similarSongs2.song[0]?.id).toBe('file_t2')
         expect(semanticSim.similarSongs2.song[0]?.genre).toBe('Post-Punk')
         expect(semanticSim.similarSongs2.song[0]?.replayGain?.trackGain).toBe(-4.2)
+        expect(semanticSim.similarSongs2.song[0]?.replayGain?.albumPeak).toBe(0.99)
+
+        // Verify XML format emits <replayGain .../> child element as expected by Amperfy
+        const xmlRes = await api.app.request(
+            `http://localhost/getSong.view?${authParams({ id: 'file_t1', f: 'xml' })}`,
+        )
+        const xmlText = await xmlRes.text()
+        expect(xmlText).toContain('<replayGain trackGain="-6.5" albumGain="-5" trackPeak="0.98" albumPeak="0.99"/>')
 
         // getGenres & getSongsByGenre work off audio_profiles.genres
         const genresRes = await callJson('getGenres.view')

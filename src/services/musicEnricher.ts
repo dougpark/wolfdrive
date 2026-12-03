@@ -599,6 +599,10 @@ export function createMusicEnricher(
                         ...(extracted.genres ?? []),
                         ...(existing?.genres ?? []),
                     ])
+                    const mergedReplayGainTrackDb = extracted.replayGainTrackDb ?? existing?.replayGainTrackDb ?? null
+                    const mergedReplayGainAlbumDb = extracted.replayGainAlbumDb ?? existing?.replayGainAlbumDb ?? null
+                    const mergedReplayGainTrackPeak = extracted.replayGainTrackPeak ?? existing?.replayGainTrackPeak ?? null
+                    const mergedReplayGainAlbumPeak = existing?.replayGainAlbumPeak ?? null
                     await db
                         .insert(audioProfiles)
                         .values({
@@ -608,9 +612,10 @@ export function createMusicEnricher(
                             mbReleaseId: extracted.mbReleaseId,
                             hasEmbeddedArt: extracted.hasEmbeddedArt,
                             hasFolderArt: extracted.hasFolderArt,
-                            replayGainTrackDb: extracted.replayGainTrackDb,
-                            replayGainAlbumDb: extracted.replayGainAlbumDb,
-                            replayGainTrackPeak: extracted.replayGainTrackPeak,
+                            replayGainTrackDb: mergedReplayGainTrackDb,
+                            replayGainAlbumDb: mergedReplayGainAlbumDb,
+                            replayGainTrackPeak: mergedReplayGainTrackPeak,
+                            replayGainAlbumPeak: mergedReplayGainAlbumPeak,
                             updatedAt: now,
                         })
                         .onConflictDoUpdate({
@@ -621,9 +626,10 @@ export function createMusicEnricher(
                                 mbReleaseId: extracted.mbReleaseId,
                                 hasEmbeddedArt: extracted.hasEmbeddedArt,
                                 hasFolderArt: extracted.hasFolderArt,
-                                replayGainTrackDb: extracted.replayGainTrackDb,
-                                replayGainAlbumDb: extracted.replayGainAlbumDb,
-                                replayGainTrackPeak: extracted.replayGainTrackPeak,
+                                replayGainTrackDb: mergedReplayGainTrackDb,
+                                replayGainAlbumDb: mergedReplayGainAlbumDb,
+                                replayGainTrackPeak: mergedReplayGainTrackPeak,
+                                replayGainAlbumPeak: mergedReplayGainAlbumPeak,
                                 updatedAt: now,
                             },
                         })
@@ -635,9 +641,10 @@ export function createMusicEnricher(
                         mbReleaseId: extracted.mbReleaseId,
                         hasEmbeddedArt: extracted.hasEmbeddedArt,
                         hasFolderArt: extracted.hasFolderArt,
-                        replayGainTrackDb: extracted.replayGainTrackDb,
-                        replayGainAlbumDb: extracted.replayGainAlbumDb,
-                        replayGainTrackPeak: extracted.replayGainTrackPeak,
+                        replayGainTrackDb: mergedReplayGainTrackDb,
+                        replayGainAlbumDb: mergedReplayGainAlbumDb,
+                        replayGainTrackPeak: mergedReplayGainTrackPeak,
+                        replayGainAlbumPeak: mergedReplayGainAlbumPeak,
                         moodSummary: existing?.moodSummary ?? null,
                         embedding: existing?.embedding ?? null,
                         embeddingDim: existing?.embeddingDim ?? null,

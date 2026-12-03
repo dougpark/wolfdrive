@@ -104,6 +104,7 @@ interface ResolvedTrack {
     replayGainTrackDb: number | null
     replayGainAlbumDb: number | null
     replayGainTrackPeak: number | null
+    replayGainAlbumPeak: number | null
     customTags: Set<string>
     folderIndex: number
 }
@@ -835,6 +836,7 @@ function toSubsonicSong(track: ResolvedTrack) {
                     trackGain: track.replayGainTrackDb ?? undefined,
                     albumGain: track.replayGainAlbumDb ?? undefined,
                     trackPeak: track.replayGainTrackPeak ?? undefined,
+                    albumPeak: track.replayGainAlbumPeak ?? undefined,
                 },
             }
             : {}),
@@ -927,6 +929,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     replayGainTrackDb: audioProfiles.replayGainTrackDb,
                     replayGainAlbumDb: audioProfiles.replayGainAlbumDb,
                     replayGainTrackPeak: audioProfiles.replayGainTrackPeak,
+                    replayGainAlbumPeak: audioProfiles.replayGainAlbumPeak,
                 })
                 .from(audioProfiles),
         ])
@@ -1039,6 +1042,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 replayGainTrackDb: profile?.replayGainTrackDb ?? null,
                 replayGainAlbumDb: profile?.replayGainAlbumDb ?? null,
                 replayGainTrackPeak: profile?.replayGainTrackPeak ?? null,
+                replayGainAlbumPeak: profile?.replayGainAlbumPeak ?? null,
                 customTags,
                 folderIndex: folderIndexByDirId.get(row.directoryId) ?? 1,
             }

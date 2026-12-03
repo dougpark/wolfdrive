@@ -26,6 +26,7 @@
 # Music Analysis Phase 3 and 4
 - DONE 3 Acoustic Features
 - DONE 4 MusicBrainz Artist Relationship Graph
+- DONE 4.1 Song sound level gain analysis for Amperfy app
 
 # Music Cover Art
 - DONE 5a Setup local cover art storage logic

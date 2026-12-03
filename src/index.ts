@@ -67,6 +67,7 @@ import {
     DEFAULT_MUSIC_LLM_MODEL,
 } from './services/musicEnricher'
 import { createAcousticAnalyzer } from './services/acousticAnalyzer'
+import { createReplayGainAnalyzer } from './services/replayGainAnalyzer'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
@@ -1947,6 +1948,7 @@ app.get('/api/audio/:id/profile', async (c) => {
                 replayGainTrackDb: profile.replayGainTrackDb ?? null,
                 replayGainAlbumDb: profile.replayGainAlbumDb ?? null,
                 replayGainTrackPeak: profile.replayGainTrackPeak ?? null,
+                replayGainAlbumPeak: profile.replayGainAlbumPeak ?? null,
                 embeddingDim: profile.embeddingDim ?? null,
                 embeddingPreview,
                 llmModel: profile.llmModel ?? null,
@@ -2980,6 +2982,10 @@ const acousticAnalyzer = createAcousticAnalyzer(db, {
     userId: 'usr_default',
 })
 
+const replayGainAnalyzer = createReplayGainAnalyzer(db, {
+    userId: 'usr_default',
+})
+
 const musicBrainzSyncer = createMusicBrainzSyncer(db, {
     userId: 'usr_default',
 })
@@ -3004,6 +3010,7 @@ app.get('/api/settings/music', async (c) => {
         aiArtCount,
         job: musicEnricher.getStatus(),
         acousticJob: acousticAnalyzer.getStatus(),
+        replayGainJob: replayGainAnalyzer.getStatus(),
         mbJob: musicBrainzSyncer.getStatus(),
         artworkJob: artworkManager.getStatus(),
         artworkFetchJob: artworkFetcher.getStatus(),
@@ -3051,6 +3058,17 @@ app.post('/api/settings/music/acoustics', async (c) => {
 
 app.post('/api/settings/music/acoustics/cancel', (c) => {
     const status = acousticAnalyzer.cancel()
+    return c.json({ status })
+})
+
+app.post('/api/settings/music/replaygain', async (c) => {
+    const body = await c.req.json<{ force?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    const result = replayGainAnalyzer.start({ force: Boolean(body.force) })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/replaygain/cancel', (c) => {
+    const status = replayGainAnalyzer.cancel()
     return c.json({ status })
 })
 

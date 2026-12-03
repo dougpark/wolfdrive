@@ -45,6 +45,7 @@ interface SongProfileResponse {
         replayGainTrackDb: number | null
         replayGainAlbumDb: number | null
         replayGainTrackPeak: number | null
+        replayGainAlbumPeak: number | null
         embeddingDim: number | null
         embeddingPreview: number[]
         llmModel: string | null
@@ -377,8 +378,16 @@ watch(activeFileId, (id) => {
                             Track: {{ formatDb(data.profile?.replayGainTrackDb) }} &middot;
                             Album: {{ formatDb(data.profile?.replayGainAlbumDb) }}
                         </div>
-                        <div v-if="data.profile?.replayGainTrackPeak != null" class="font-mono text-[11px] text-gemini-subtext">
-                            Peak: {{ data.profile.replayGainTrackPeak.toFixed(4) }}
+                        <div v-if="data.profile?.replayGainTrackPeak != null || data.profile?.replayGainAlbumPeak != null" class="font-mono text-[11px] text-gemini-subtext">
+                            <template v-if="data.profile?.replayGainTrackPeak != null">
+                                Track Peak: {{ data.profile.replayGainTrackPeak.toFixed(4) }}
+                            </template>
+                            <template v-if="data.profile?.replayGainTrackPeak != null && data.profile?.replayGainAlbumPeak != null">
+                                &middot;
+                            </template>
+                            <template v-if="data.profile?.replayGainAlbumPeak != null">
+                                Album Peak: {{ data.profile.replayGainAlbumPeak.toFixed(4) }}
+                            </template>
                         </div>
                     </div>
 

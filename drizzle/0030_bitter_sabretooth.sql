@@ -1,0 +1,1 @@
+ALTER TABLE `audio_profiles` ADD `replay_gain_album_peak` real;

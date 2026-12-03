@@ -289,6 +289,7 @@ export const audioProfiles = sqliteTable('audio_profiles', {
     replayGainTrackDb: real('replay_gain_track_db'),
     replayGainAlbumDb: real('replay_gain_album_db'),
     replayGainTrackPeak: real('replay_gain_track_peak'),
+    replayGainAlbumPeak: real('replay_gain_album_peak'),
     moodSummary: text('mood_summary'),
     embedding: blob('embedding', { mode: 'buffer' }),
     embeddingDim: integer('embedding_dim'),
