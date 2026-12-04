@@ -300,10 +300,16 @@ export const audioProfiles = sqliteTable('audio_profiles', {
     energy: real('energy'),
     brightness: real('brightness'),
     danceability: real('danceability'),
+    // Vocal / Instrumental classification for Phase 7.1 (vocalScore 0.0=instrumental .. 1.0=vocals)
+    vocalScore: real('vocal_score'),
+    isInstrumental: integer('is_instrumental', { mode: 'boolean' }),
+    vocalModel: text('vocal_model'),
+    vocalAnalyzedAt: text('vocal_analyzed_at'),
     updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
     index('audio_profiles_mb_artist_idx').on(table.mbArtistId),
     index('audio_profiles_art_idx').on(table.hasEmbeddedArt, table.hasFolderArt),
+    index('audio_profiles_instrumental_idx').on(table.isInstrumental),
 ])
 
 // 3h. MusicBrainz artist relationship graph (Phase 4)

@@ -1,7 +1,7 @@
 import { and, eq, isNull, not, or, sql, type SQL } from 'drizzle-orm'
-import { categories, entityArtwork, fileTags, mediaFiles, tags } from '../db/schema'
+import { audioProfiles, categories, entityArtwork, fileTags, mediaFiles, tags } from '../db/schema'
 
-export type SearchField = 'tag' | 'ext' | 'cat' | 'path' | 'name' | 'artist' | 'album' | 'art'
+export type SearchField = 'tag' | 'ext' | 'cat' | 'path' | 'name' | 'artist' | 'album' | 'art' | 'vocals' | 'instrumental'
 
 export type SearchNode =
     | { type: 'term'; value: string }
@@ -32,6 +32,9 @@ const FIELD_ALIASES: Record<string, SearchField> = {
     album: 'album',
     art: 'art',
     cover: 'art',
+    vocals: 'vocals',
+    vocal: 'vocals',
+    instrumental: 'instrumental',
 }
 
 function readQuoted(input: string, start: number): { value: string; next: number } {
@@ -373,6 +376,63 @@ function compileNode(userId: string, node: SearchNode): SQL {
                           AND ${entityArtwork.role} = 'cover'
                           AND lower(${entityArtwork.source}) = ${lower}
                     )`
+                }
+                case 'vocals': {
+                    const lower = val.toLowerCase()
+                    if (lower === 'no' || lower === 'false' || lower === 'none' || lower === 'instrumental' || lower === '0') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${audioProfiles}
+                            WHERE ${audioProfiles.fileId} = ${mediaFiles.id}
+                              AND ${audioProfiles.isInstrumental} = 1
+                        )`
+                    }
+                    if (lower === 'yes' || lower === 'true' || lower === 'vocal' || lower === 'vocals' || lower === '1') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${audioProfiles}
+                            WHERE ${audioProfiles.fileId} = ${mediaFiles.id}
+                              AND ${audioProfiles.isInstrumental} = 0
+                        )`
+                    }
+                    if (lower === 'unknown' || lower === 'unanalyzed' || lower === 'missing') {
+                        return sql`(${mediaFiles.mediaCategory} = 'audio' AND NOT EXISTS (
+                            SELECT 1 FROM ${audioProfiles}
+                            WHERE ${audioProfiles.fileId} = ${mediaFiles.id}
+                              AND ${audioProfiles.isInstrumental} IS NOT NULL
+                        ))`
+                    }
+                    if (lower === 'any' || lower === 'analyzed') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${audioProfiles}
+                            WHERE ${audioProfiles.fileId} = ${mediaFiles.id}
+                              AND ${audioProfiles.isInstrumental} IS NOT NULL
+                        )`
+                    }
+                    return sql`0 = 1`
+                }
+                case 'instrumental': {
+                    const lower = val.toLowerCase()
+                    if (lower === 'yes' || lower === 'true' || lower === '1') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${audioProfiles}
+                            WHERE ${audioProfiles.fileId} = ${mediaFiles.id}
+                              AND ${audioProfiles.isInstrumental} = 1
+                        )`
+                    }
+                    if (lower === 'no' || lower === 'false' || lower === '0') {
+                        return sql`EXISTS (
+                            SELECT 1 FROM ${audioProfiles}
+                            WHERE ${audioProfiles.fileId} = ${mediaFiles.id}
+                              AND ${audioProfiles.isInstrumental} = 0
+                        )`
+                    }
+                    if (lower === 'unknown' || lower === 'unanalyzed' || lower === 'missing') {
+                        return sql`(${mediaFiles.mediaCategory} = 'audio' AND NOT EXISTS (
+                            SELECT 1 FROM ${audioProfiles}
+                            WHERE ${audioProfiles.fileId} = ${mediaFiles.id}
+                              AND ${audioProfiles.isInstrumental} IS NOT NULL
+                        ))`
+                    }
+                    return sql`0 = 1`
                 }
             }
         }

@@ -28,6 +28,7 @@
 - DONE 4 MusicBrainz Artist Relationship Graph
 - DONE 4.1 Song sound level gain analysis for Amperfy app
 
+
 # Music Cover Art
 - DONE 5a Setup local cover art storage logic
 - DONE 5b Fetch and store cover art for music albums
@@ -37,7 +38,8 @@
 - 6 Search Amazon, others sources for mp3 for album completion
 
 # Music Song Lyrics
-- 7 Fetch and store song lyrics for music tracks
+- 7.1 Identify tracks as containing Vocals or instrumental only.
+- 7.2 Fetch and store song lyrics for music tracks
 
 # iphone music player
 - DONE Amperfy iPhone music player and Macos

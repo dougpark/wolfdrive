@@ -105,6 +105,8 @@ interface ResolvedTrack {
     replayGainAlbumDb: number | null
     replayGainTrackPeak: number | null
     replayGainAlbumPeak: number | null
+    vocalScore: number | null
+    isInstrumental: boolean | null
     customTags: Set<string>
     folderIndex: number
 }
@@ -930,6 +932,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     replayGainAlbumDb: audioProfiles.replayGainAlbumDb,
                     replayGainTrackPeak: audioProfiles.replayGainTrackPeak,
                     replayGainAlbumPeak: audioProfiles.replayGainAlbumPeak,
+                    vocalScore: audioProfiles.vocalScore,
+                    isInstrumental: audioProfiles.isInstrumental,
                 })
                 .from(audioProfiles),
         ])
@@ -1043,6 +1047,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 replayGainAlbumDb: profile?.replayGainAlbumDb ?? null,
                 replayGainTrackPeak: profile?.replayGainTrackPeak ?? null,
                 replayGainAlbumPeak: profile?.replayGainAlbumPeak ?? null,
+                vocalScore: profile?.vocalScore ?? null,
+                isInstrumental: profile?.isInstrumental ?? null,
                 customTags,
                 folderIndex: folderIndexByDirId.get(row.directoryId) ?? 1,
             }
@@ -1225,6 +1231,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         const seedYears: number[] = []
         const seedEmbeddings: Float32Array[] = []
         const seedAcousticList: AcousticFeatures[] = []
+        const seedInstrumentalFlags: boolean[] = []
         let excludeTrackId: string | null = null
 
         const seedTrack = library.tracksById.get(id)
@@ -1239,6 +1246,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             if (seedTrack.year) seedYears.push(seedTrack.year)
             if (seedTrack.embedding) seedEmbeddings.push(seedTrack.embedding)
             if (seedTrack.acoustics) seedAcousticList.push(seedTrack.acoustics)
+            if (seedTrack.isInstrumental !== null) seedInstrumentalFlags.push(seedTrack.isInstrumental)
             for (const tag of seedTrack.customTags) seedTags.add(tag)
             for (const g of seedTrack.genres) seedGenres.add(g.toLowerCase())
         } else if (seedAlbum) {
@@ -1249,6 +1257,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 if (t.mbArtistId) seedMbArtistIds.add(t.mbArtistId)
                 if (t.embedding) seedEmbeddings.push(t.embedding)
                 if (t.acoustics) seedAcousticList.push(t.acoustics)
+                if (t.isInstrumental !== null) seedInstrumentalFlags.push(t.isInstrumental)
                 for (const tag of t.customTags) seedTags.add(tag)
                 for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
@@ -1260,12 +1269,17 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 if (t.year) seedYears.push(t.year)
                 if (t.embedding) seedEmbeddings.push(t.embedding)
                 if (t.acoustics) seedAcousticList.push(t.acoustics)
+                if (t.isInstrumental !== null) seedInstrumentalFlags.push(t.isInstrumental)
                 for (const tag of t.customTags) seedTags.add(tag)
                 for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
         } else {
             return null
         }
+
+        // Phase 7.1: If the seed is instrumental-only, strictly restrict recommendations to instrumental tracks.
+        const requireInstrumentalOnly = seedInstrumentalFlags.length > 0 && seedInstrumentalFlags.every((flag) => flag === true)
+        const preferVocalTracks = seedInstrumentalFlags.length > 0 && seedInstrumentalFlags.every((flag) => flag === false)
 
         // Mean acoustic profile across seed tracks
         const seedAcoustics: AcousticFeatures | null = seedAcousticList.length > 0
@@ -1388,7 +1402,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             : null
 
         const candidates = library.tracks
-            .filter((t) => t.row.id !== excludeTrackId)
+            .filter((t) => {
+                if (t.row.id === excludeTrackId) return false
+                if (requireInstrumentalOnly && t.isInstrumental !== true) return false
+                return true
+            })
             .map((t) => {
                 let score = 0
 
@@ -1413,6 +1431,11 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                     ? acousticSimilarityModifier(seedAcoustics, t.acoustics)
                     : 0
                 score += acousticMod
+
+                // Phase 7.1: Gentle vocal affinity when seeded with vocal tracks
+                if (preferVocalTracks && t.isInstrumental === true) {
+                    score -= 15
+                }
 
                 if (seedGenres.size > 0 && t.genres.length > 0) {
                     let genreBonus = 0

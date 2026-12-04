@@ -19,6 +19,7 @@ services:
       - DB_PATH=/app/data/wolfdrive-prod.db
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - COVER_GEN_URL=${COVER_GEN_URL:-http://host.docker.internal:7865}
+      - VOCAL_ANALYZER_URL=${VOCAL_ANALYZER_URL:-http://vocal-analyzer:8090}
       - MEDIA_HOST_PATH=${MEDIA_HOST_PATH:-/mnt/world/Production}
       - MEDIA_CONTAINER_PATH=/media
       - STATUS_ADMIN_TOKEN=${STATUS_ADMIN_TOKEN:-}
@@ -26,4 +27,20 @@ services:
       - STATUS_DASHBOARD_TOKEN=${STATUS_DASHBOARD_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  vocal-analyzer:
+    build:
+      context: ./services/vocal-analyzer
+      dockerfile: Dockerfile
+    container_name: wolfdrive-vocal-analyzer
+    profiles:
+      - vocal-analysis
+    restart: "no"
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ${MEDIA_HOST_PATH:-/mnt/world/Production}:/media:ro
+    environment:
+      - VOCAL_ANALYZER_PORT=8090
+      - VOCAL_THRESHOLD=0.5
       

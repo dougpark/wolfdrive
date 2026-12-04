@@ -126,4 +126,55 @@ describe('parseSearchQuery', () => {
             rmSync(tempDir, { recursive: true, force: true })
         }
     })
+
+    test('parses and executes vocals: / instrumental: qualifiers against audio_profiles', async () => {
+        expect(parseSearchQuery('vocals:no OR instrumental:yes')).toEqual({
+            type: 'or',
+            children: [
+                { type: 'field', field: 'vocals', value: 'no' },
+                { type: 'field', field: 'instrumental', value: 'yes' },
+            ],
+        })
+
+        const tempDir = mkdtempSync(join(tmpdir(), 'wolfdrive-search-vocals-'))
+        const sqlite = new Database(join(tempDir, 'test.db'))
+        try {
+            const db = drizzle(sqlite, { schema })
+            migrate(db, { migrationsFolder: new URL('../../drizzle', import.meta.url).pathname })
+
+            sqlite.query("INSERT INTO users (id, name, is_default) VALUES ('usr_default', 'Doug', 1)").run()
+            sqlite.query("INSERT INTO media_directories (id, user_id, path, label, enabled) VALUES ('dir_m', 'usr_default', '/music', 'Music', 1)").run()
+
+            const ins = sqlite.query(`
+                INSERT INTO media_files (id, directory_id, user_id, path, relative_path, filename, extension, mime_type, media_category, size_bytes, mtime_ms)
+                VALUES (?, 'dir_m', 'usr_default', ?, ?, ?, 'mp3', 'audio/mpeg', 'audio', 100, 1000)
+            `)
+            ins.run('f_vocal', '/music/vocal.mp3', 'vocal.mp3', 'vocal.mp3')
+            ins.run('f_inst', '/music/inst.mp3', 'inst.mp3', 'inst.mp3')
+            ins.run('f_unanalyzed', '/music/unknown.mp3', 'unknown.mp3', 'unknown.mp3')
+
+            sqlite.query(`
+                INSERT INTO audio_profiles (file_id, vocal_score, is_instrumental)
+                VALUES ('f_vocal', 0.92, 0),
+                       ('f_inst', 0.05, 1)
+            `).run()
+
+            const queryIds = async (q: string) => {
+                const cond = buildSearchCondition('usr_default', q)!
+                const rows = await db.select({ id: schema.mediaFiles.id }).from(schema.mediaFiles).where(cond)
+                return rows.map((r) => r.id).sort()
+            }
+
+            expect(await queryIds('vocals:yes')).toEqual(['f_vocal'])
+            expect(await queryIds('vocals:no')).toEqual(['f_inst'])
+            expect(await queryIds('vocals:instrumental')).toEqual(['f_inst'])
+            expect(await queryIds('instrumental:yes')).toEqual(['f_inst'])
+            expect(await queryIds('instrumental:no')).toEqual(['f_vocal'])
+            expect(await queryIds('vocals:unknown')).toEqual(['f_unanalyzed'])
+            expect(await queryIds('vocals:any')).toEqual(['f_inst', 'f_vocal'])
+        } finally {
+            sqlite.close()
+            rmSync(tempDir, { recursive: true, force: true })
+        }
+    })
 })

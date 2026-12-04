@@ -72,6 +72,7 @@ import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
 import { createArtworkGenerator, DEFAULT_COVER_GEN_URL } from './services/artworkGenerator'
+import { createVocalAnalyzer, DEFAULT_VOCAL_ANALYZER_URL } from './services/vocalAnalyzer'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1957,6 +1958,10 @@ app.get('/api/audio/:id/profile', async (c) => {
                 energy: profile.energy ?? null,
                 brightness: profile.brightness ?? null,
                 danceability: profile.danceability ?? null,
+                vocalScore: profile.vocalScore ?? null,
+                isInstrumental: profile.isInstrumental ?? null,
+                vocalModel: profile.vocalModel ?? null,
+                vocalAnalyzedAt: profile.vocalAnalyzedAt ?? null,
                 updatedAt: profile.updatedAt ?? null,
             }
             : null,
@@ -2383,6 +2388,11 @@ app.post('/api/playlists/instant', async (c) => {
 
     const rawCount = typeof body.count === 'number' ? Math.trunc(body.count) : 25
     const count = Math.min(Math.max(Number.isFinite(rawCount) ? rawCount : 25, 1), 100)
+    const [seedProfile] = await db
+        .select({ isInstrumental: audioProfiles.isInstrumental })
+        .from(audioProfiles)
+        .where(eq(audioProfiles.fileId, seedFile.id))
+        .limit(1)
     const similar = await openSubsonicApi.findSimilarTracks(userId, seedFile.id, count) ?? []
 
     const trackIds: string[] = [seedFile.id]
@@ -2400,6 +2410,9 @@ app.post('/api/playlists/instant', async (c) => {
     const dd = String(nowDate.getDate()).padStart(2, '0')
     const songTitle = seedFile.audioTitle?.trim() || seedFile.filename.replace(/\.[^.]+$/, '')
     const name = `${songTitle} ${yyyy}-${mm}-${dd}`
+    const description = seedProfile?.isInstrumental === true
+        ? `Instant instrumental playlist based on ${songTitle}`
+        : `Instant playlist based on ${songTitle}`
     const now = nowDate.toISOString()
     const id = `pl_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`
 
@@ -2408,7 +2421,7 @@ app.post('/api/playlists/instant', async (c) => {
             id,
             userId,
             name,
-            description: `Instant playlist based on ${songTitle}`,
+            description,
             isPublic: false,
             createdAt: now,
             updatedAt: now,
@@ -2990,20 +3003,26 @@ const musicBrainzSyncer = createMusicBrainzSyncer(db, {
     userId: 'usr_default',
 })
 
+const vocalAnalyzer = createVocalAnalyzer(db, {
+    userId: 'usr_default',
+})
+
 app.get('/api/settings/music', async (c) => {
-    const [stats, tracksWithAcoustics, mbStats, artworkStats, artworkLookupStats, aiArtCount] = await Promise.all([
+    const [stats, tracksWithAcoustics, mbStats, artworkStats, artworkLookupStats, aiArtCount, vocalStats] = await Promise.all([
         musicEnricher.getLibraryStats(),
         acousticAnalyzer.getAnalyzedCount(),
         musicBrainzSyncer.getGraphStats(),
         artworkManager.getStats(),
         artworkFetcher.getLookupStats(),
         artworkGenerator.getAiArtCount(),
+        vocalAnalyzer.getStats(),
     ])
     return c.json({
         stats: {
             ...stats,
             tracksWithAcoustics,
             ...mbStats,
+            ...vocalStats,
         },
         artworkStats,
         artworkLookupStats,
@@ -3015,11 +3034,13 @@ app.get('/api/settings/music', async (c) => {
         artworkJob: artworkManager.getStatus(),
         artworkFetchJob: artworkFetcher.getStatus(),
         aiArtJob: artworkGenerator.getStatus(),
+        vocalJob: vocalAnalyzer.getStatus(),
         defaults: {
             llmModel: DEFAULT_MUSIC_LLM_MODEL,
             embeddingModel: DEFAULT_MUSIC_EMBED_MODEL,
             ollamaBaseUrl: OLLAMA_BASE_URL,
             coverGenUrl: DEFAULT_COVER_GEN_URL,
+            vocalAnalyzerUrl: DEFAULT_VOCAL_ANALYZER_URL,
         },
     })
 })
@@ -3069,6 +3090,23 @@ app.post('/api/settings/music/replaygain', async (c) => {
 
 app.post('/api/settings/music/replaygain/cancel', (c) => {
     const status = replayGainAnalyzer.cancel()
+    return c.json({ status })
+})
+
+app.get('/api/settings/music/vocals/health', async (c) => {
+    const health = await vocalAnalyzer.checkHealth()
+    return c.json(health)
+})
+
+app.post('/api/settings/music/vocals', async (c) => {
+    const body = await c.req.json<{ force?: unknown; threshold?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    const threshold = typeof body.threshold === 'number' ? body.threshold : undefined
+    const result = vocalAnalyzer.start({ force: Boolean(body.force), threshold })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/settings/music/vocals/cancel', (c) => {
+    const status = vocalAnalyzer.cancel()
     return c.json({ status })
 })
 

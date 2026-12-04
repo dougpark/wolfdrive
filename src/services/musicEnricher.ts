@@ -654,6 +654,10 @@ export function createMusicEnricher(
                         energy: existing?.energy ?? null,
                         brightness: existing?.brightness ?? null,
                         danceability: existing?.danceability ?? null,
+                        vocalScore: existing?.vocalScore ?? null,
+                        isInstrumental: existing?.isInstrumental ?? null,
+                        vocalModel: existing?.vocalModel ?? null,
+                        vocalAnalyzedAt: existing?.vocalAnalyzedAt ?? null,
                         updatedAt: now,
                     })
                 }

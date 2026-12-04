@@ -54,6 +54,10 @@ interface SongProfileResponse {
         energy: number | null
         brightness: number | null
         danceability: number | null
+        vocalScore: number | null
+        isInstrumental: boolean | null
+        vocalModel: string | null
+        vocalAnalyzedAt: string | null
         updatedAt: string | null
     } | null
     nearestNeighbors: {
@@ -241,14 +245,24 @@ watch(activeFileId, (id) => {
                     </div>
 
                     <template v-else>
-                        <!-- Genres -->
-                        <div v-if="data.profile.genres.length > 0" class="flex flex-wrap gap-1.5">
+                        <!-- Vocal / Instrumental Classification + Genres -->
+                        <div class="flex flex-wrap items-center gap-1.5">
+                            <span v-if="data.profile.isInstrumental !== null"
+                                :title="data.profile.vocalScore !== null ? `Vocal probability: ${Math.round(data.profile.vocalScore * 100)}% (${data.profile.vocalModel || 'Essentia'})` : undefined"
+                                class="rounded-full border border-gemini-border bg-gemini-surface px-2.5 py-0.5 text-xs font-semibold text-gemini-text">
+                                {{ data.profile.isInstrumental ? 'Instrumental' : 'Vocals' }}
+                                <span v-if="data.profile.vocalScore !== null" class="ml-1 font-normal text-gemini-subtext">
+                                    ({{ Math.round((data.profile.isInstrumental ? 1 - data.profile.vocalScore : data.profile.vocalScore) * 100) }}%)
+                                </span>
+                            </span>
                             <span v-for="genre in data.profile.genres" :key="genre"
                                 class="rounded-full bg-gemini-blue/10 px-2.5 py-0.5 text-xs font-medium text-gemini-blue">
                                 {{ genre }}
                             </span>
+                            <span v-if="data.profile.genres.length === 0 && data.profile.isInstrumental === null" class="text-xs text-gemini-subtext">
+                                No genres recorded yet.
+                            </span>
                         </div>
-                        <p v-else class="text-xs text-gemini-subtext">No genres recorded yet.</p>
 
                         <!-- Mood Summary -->
                         <div class="rounded-xl bg-gemini-surface p-3.5 text-sm leading-relaxed text-gemini-text">

@@ -392,5 +392,14 @@ describe('OpenSubsonic API', () => {
 
         const djSim = await callJson('getSimilarSongs2.view', { id: 'file_t1', count: '10' })
         expect(djSim.similarSongs2.song[0]?.id).toBe('file_t2')
+
+        // Phase 7.1: When seeded with an instrumental track, findSimilarTracks (and Instant Playlist)
+        // strictly returns only instrumental tracks — excluding vocal tracks even if they have higher similarity.
+        sqlite.query('UPDATE audio_profiles SET vocal_score = 0.05, is_instrumental = 1 WHERE file_id = ?').run('file_t1')
+        sqlite.query('UPDATE audio_profiles SET vocal_score = 0.95, is_instrumental = 0 WHERE file_id = ?').run('file_t2')
+        sqlite.query('UPDATE audio_profiles SET vocal_score = 0.08, is_instrumental = 1 WHERE file_id = ?').run('file_t3')
+
+        const instSim = await api.findSimilarTracks('usr_default', 'file_t1', 10)
+        expect(instSim?.map((t) => t.row.id)).toEqual(['file_t3'])
     })
 })

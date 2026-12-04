@@ -11,7 +11,7 @@ import {
   Monitor,
   Check
 } from 'lucide-vue-next'
-import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network, Globe, Wand2, Search, Upload, Volume2 } from 'lucide-vue-next'
+import { FolderPlus, Trash2, Folder, RefreshCw, KeyRound, Eye, EyeOff, UserPlus, Shield, Pencil, X, Music, Sparkles, Square, ImageOff, Image as ImageIcon, Activity, Network, Globe, Wand2, Search, Upload, Volume2, Mic } from 'lucide-vue-next'
 import { FileCode, Save } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -237,6 +237,9 @@ interface MusicLibraryStats {
   syncedArtists: number
   artistRelationCount: number
   libraryConnectedRelations: number
+  tracksWithVocalAnalysis?: number
+  vocalTracks?: number
+  instrumentalTracks?: number
 }
 
 interface MusicEnrichJob {
@@ -379,6 +382,29 @@ interface AiArtJob {
   lastError: string | null
 }
 
+interface VocalAnalyzerHealth {
+  online: boolean
+  url: string
+  model: string | null
+  modelsLoaded: boolean
+  threshold: number | null
+  error: string | null
+}
+
+interface VocalJob {
+  running: boolean
+  phase: 'idle' | 'checking_sidecar' | 'analyzing' | 'completed' | 'cancelled' | 'error'
+  totalTracks: number
+  processedTracks: number
+  failedTracks: number
+  vocalCount: number
+  instrumentalCount: number
+  currentTrack: string | null
+  startedAt: string | null
+  finishedAt: string | null
+  lastError: string | null
+}
+
 interface AiArtGalleryItem {
   albumId: string
   artist: string
@@ -415,6 +441,10 @@ const artworkFetchJob = ref<ArtworkFetchJob | null>(null)
 const aiArtJob = ref<AiArtJob | null>(null)
 const coverGenHealth = ref<CoverGenHealth | null>(null)
 const checkingCoverGenHealth = ref(false)
+const vocalJob = ref<VocalJob | null>(null)
+const vocalHealth = ref<VocalAnalyzerHealth | null>(null)
+const checkingVocalHealth = ref(false)
+const vocalForce = ref(false)
 const musicLlmModel = ref('gemma4:12b')
 const musicEmbedModel = ref('bge-m3')
 const musicForceReenrich = ref(false)
@@ -475,6 +505,7 @@ async function fetchMusicSettings(syncModelDefaults = true) {
       artworkJob?: ArtworkJob
       artworkFetchJob?: ArtworkFetchJob
       aiArtJob?: AiArtJob
+      vocalJob?: VocalJob
       defaults: { llmModel: string; embeddingModel: string }
     }
     musicStats.value = data.stats
@@ -488,6 +519,7 @@ async function fetchMusicSettings(syncModelDefaults = true) {
     artworkJob.value = data.artworkJob ?? null
     artworkFetchJob.value = data.artworkFetchJob ?? null
     aiArtJob.value = data.aiArtJob ?? null
+    vocalJob.value = data.vocalJob ?? null
     if (syncModelDefaults) {
       musicLlmModel.value = data.defaults.llmModel || 'gemma4:12b'
       musicEmbedModel.value = data.defaults.embeddingModel || 'bge-m3'
@@ -500,6 +532,7 @@ async function fetchMusicSettings(syncModelDefaults = true) {
       || data.artworkJob?.running
       || data.artworkFetchJob?.running
       || data.aiArtJob?.running
+      || data.vocalJob?.running
     ) startMusicPolling()
     else stopMusicPolling()
   } catch (err) {
@@ -568,6 +601,50 @@ async function cancelReplayGainAnalysis() {
     const data = await res.json() as { status: ReplayGainJob }
     replayGainJob.value = data.status
     musicNotice.value = 'Stopping ReplayGain analysis...'
+  }
+}
+
+async function checkVocalSidecarHealth() {
+  checkingVocalHealth.value = true
+  try {
+    const res = await fetch('/api/settings/music/vocals/health')
+    if (res.ok) {
+      vocalHealth.value = await res.json() as VocalAnalyzerHealth
+    }
+  } finally {
+    checkingVocalHealth.value = false
+  }
+}
+
+async function triggerVocalAnalysis() {
+  musicError.value = ''
+  musicNotice.value = ''
+  try {
+    const res = await fetch('/api/settings/music/vocals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ force: vocalForce.value }),
+    })
+    const data = await res.json().catch(() => ({})) as { status?: VocalJob; error?: string }
+    if (!res.ok) {
+      musicError.value = data.error || 'Vocal / instrumental analysis is already running.'
+      return
+    }
+    if (data.status) vocalJob.value = data.status
+    musicNotice.value = 'Started Phase 7.1 vocal vs. instrumental classification via Essentia sidecar.'
+    startMusicPolling()
+  } catch (err) {
+    musicError.value = err instanceof Error ? err.message : 'Failed to start vocal / instrumental analysis'
+  }
+}
+
+async function cancelVocalAnalysis() {
+  musicError.value = ''
+  const res = await fetch('/api/settings/music/vocals/cancel', { method: 'POST' })
+  if (res.ok) {
+    const data = await res.json() as { status: VocalJob }
+    vocalJob.value = data.status
+    musicNotice.value = 'Stopping vocal / instrumental analysis...'
   }
 }
 
@@ -1538,6 +1615,16 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                     {{ musicStats.tracksWithMbid.toLocaleString() }} tracks with MBID
                   </div>
                 </div>
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">Vocals / Instrumental (Phase 7.1)</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ (musicStats.tracksWithVocalAnalysis ?? 0).toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.totalAudioTracks.toLocaleString() }}</span>
+                  </div>
+                  <div class="text-xs text-gemini-subtext">
+                    {{ (musicStats.vocalTracks ?? 0).toLocaleString() }} vocals &middot; {{ (musicStats.instrumentalTracks ?? 0).toLocaleString() }} instrumental
+                  </div>
+                </div>
               </div>
 
               <!-- AI Enrichment Runner -->
@@ -2207,6 +2294,92 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                     </div>
                   </template>
                 </ModalShell>
+              </section>
+
+              <!-- Phase 7.1: Vocal / Instrumental Detection (Essentia Sidecar) -->
+              <section class="rounded-3xl border border-gemini-border bg-gemini-surface/40 p-6 space-y-5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                  <div class="space-y-1">
+                    <h3 class="text-base font-semibold tracking-tight text-gemini-text flex items-center gap-2">
+                      <Mic class="h-4 w-4 text-gemini-blue" />
+                      Vocal / Instrumental Detection (Phase 7.1)
+                    </h3>
+                    <p class="text-sm text-gemini-subtext">
+                      Classifies each track as <strong>Vocals</strong> or <strong>Instrumental</strong> using the on-demand <strong>Essentia</strong> Docker sidecar (<code>voice_instrumental-discogs-effnet-1</code>). Powers <code>vocals:no</code> / <code>vocals:yes</code> search and keeps Instant Playlists seeded from instrumental tracks strictly instrumental.
+                    </p>
+                  </div>
+                  <BaseButton variant="secondary" :disabled="checkingVocalHealth" @click="checkVocalSidecarHealth">
+                    <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': checkingVocalHealth }" />
+                    <span>Check Sidecar</span>
+                  </BaseButton>
+                </div>
+
+                <!-- Sidecar Health Banner -->
+                <div v-if="vocalHealth"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card px-4 py-3 text-xs space-y-1.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                      <span class="h-2.5 w-2.5 rounded-full" :class="vocalHealth.online ? 'bg-green-500' : 'bg-red-500'"></span>
+                      <span class="font-semibold text-gemini-text">
+                        {{ vocalHealth.online ? 'Sidecar Online' : 'Sidecar Offline' }}
+                      </span>
+                      <span v-if="vocalHealth.model" class="font-mono text-gemini-subtext">
+                        {{ vocalHealth.model }}
+                      </span>
+                    </div>
+                    <span class="font-mono text-gemini-subtext">{{ vocalHealth.url }}</span>
+                  </div>
+                  <p v-if="!vocalHealth.online" class="text-gemini-subtext">
+                    Start on demand with:
+                    <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-gemini-text">docker compose --profile vocal-analysis up -d</code>
+                    (stop afterwards with <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-gemini-text">docker compose --profile vocal-analysis stop vocal-analyzer</code>).
+                  </p>
+                </div>
+
+                <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-gemini-text">
+                  <input v-model="vocalForce" type="checkbox" :disabled="vocalJob?.running"
+                    class="h-4 w-4 accent-gemini-blue" />
+                  <span>Force re-analyze all tracks (even if already classified)</span>
+                </label>
+
+                <div class="flex flex-wrap items-center gap-3">
+                  <BaseButton variant="primary" :disabled="vocalJob?.running" @click="triggerVocalAnalysis">
+                    <Mic class="h-4 w-4" />
+                    <span>Analyze Vocals / Instrumental</span>
+                  </BaseButton>
+                  <BaseButton v-if="vocalJob?.running" variant="secondary" @click="cancelVocalAnalysis">
+                    <Square class="h-4 w-4 text-red-500" />
+                    <span>Stop</span>
+                  </BaseButton>
+                </div>
+
+                <div v-if="vocalJob && vocalJob.phase !== 'idle'"
+                  class="rounded-2xl border border-gemini-border bg-gemini-card p-4 space-y-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-semibold text-gemini-text capitalize">
+                      Status: {{ vocalJob.phase.replace('_', ' ') }}
+                    </span>
+                    <span class="font-mono text-gemini-subtext">
+                      {{ vocalJob.processedTracks.toLocaleString() }} / {{ vocalJob.totalTracks.toLocaleString() }} tracks
+                      &middot; {{ vocalJob.vocalCount.toLocaleString() }} vocals
+                      &middot; {{ vocalJob.instrumentalCount.toLocaleString() }} instrumental
+                      <template v-if="vocalJob.failedTracks > 0">
+                        &middot; {{ vocalJob.failedTracks }} failed
+                      </template>
+                    </span>
+                  </div>
+                  <div class="h-2 w-full overflow-hidden rounded-full bg-gemini-surface">
+                    <div class="h-full rounded-full bg-gemini-blue transition-all duration-300"
+                      :style="{ width: `${vocalJob.totalTracks > 0 ? Math.min(100, Math.round((vocalJob.processedTracks / vocalJob.totalTracks) * 100)) : 0}%` }">
+                    </div>
+                  </div>
+                  <p v-if="vocalJob.currentTrack" class="truncate text-gemini-subtext">
+                    Analyzing: <span class="text-gemini-text">{{ vocalJob.currentTrack }}</span>
+                  </p>
+                  <p v-if="vocalJob.lastError" class="text-red-500">
+                    {{ vocalJob.lastError }}
+                  </p>
+                </div>
               </section>
 
               <!-- Missing Cover Art Audit -->
