@@ -7,6 +7,7 @@ import {
     ChevronRight,
     Info,
     ListPlus,
+    Minimize2,
     Music,
     Pause,
     Play,
@@ -20,6 +21,7 @@ import {
 import StarRating from '@/components/common/StarRating.vue'
 import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
 import SongInfoModal from '@/components/common/SongInfoModal.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { useMusicPlayer } from '@/composables/useMusicPlayer'
 import type { MediaFile, PlaylistDetail } from '@/types/media'
@@ -40,9 +42,6 @@ const originalTitle = document.title
 
 const isLoading = ref(true)
 const isSwitchingPlaylist = ref(false)
-const playlistMode = ref<'album' | 'artist' | 'playlist'>('album')
-const activePlaylistId = ref<string | null>(null)
-const playlistLabel = ref('')
 const pickerFileIds = ref<string[] | null>(null)
 const pickerSubtitle = ref<string | undefined>(undefined)
 const songInfoTrack = ref<MediaFile | null>(null)
@@ -54,25 +53,14 @@ const metadataPanelMeta = ref<AudioMetadata | null>(null)
 const metadataPanelLoading = ref(false)
 const metadataPanelError = ref('')
 let metadataRequestId = 0
-
-async function scrobbleTrack(track: MediaFile) {
-    try {
-        const res = await fetch(`/api/audio/${encodeURIComponent(track.id)}/scrobble`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ source: 'web' }),
-        })
-        if (!res.ok) return
-        const data = await res.json() as { playCount: number; lastPlayedAt: string }
-        track.playCount = data.playCount
-        track.lastPlayedAt = data.lastPlayedAt
-    } catch (error) {
-        console.error('Failed to record play:', error)
-    }
-}
+let trackMetaRequestId = 0
+let playlistRequestId = 0
 
 const {
     playlist,
+    playlistMode,
+    activePlaylistId,
+    playlistLabel,
     currentIndex,
     isPlaying,
     position,
@@ -88,7 +76,7 @@ const {
     previous,
     seek,
     setVolume,
-} = useMusicPlayer({ onScrobble: scrobbleTrack })
+} = useMusicPlayer()
 
 const hasMultipleArtists = computed(() => {
     const distinct = new Set(
@@ -128,17 +116,20 @@ function formatTime(seconds: number) {
 }
 
 async function fetchTrackMeta(fileId: string) {
+    const requestId = ++trackMetaRequestId
     artFailed.value = false
     try {
         const res = await fetch(`/api/audio/${fileId}/metadata`)
         if (!res.ok) throw new Error(`Metadata request failed: ${res.status}`)
-        trackMeta.value = await res.json()
+        const data = await res.json() as AudioMetadata
+        if (requestId !== trackMetaRequestId) return
+        trackMeta.value = data
         if (trackMeta.value) {
             document.title = `${trackMeta.value.artist} \u2013 ${trackMeta.value.title}`
         }
     } catch (error) {
         console.error('Failed to load track metadata:', error)
-        trackMeta.value = null
+        if (requestId === trackMetaRequestId) trackMeta.value = null
     }
 }
 
@@ -164,26 +155,25 @@ async function fetchMetadataPanelMeta(fileId: string) {
 
 watch(() => currentTrack()?.id, (trackId) => {
     if (trackId) fetchTrackMeta(trackId)
-})
+}, { immediate: true })
 
 watch(metadataPanelTrack, (track) => {
     if (track) fetchMetadataPanelMeta(track.id)
 })
 
-async function loadInitialPlayback() {
+async function loadInitialPlayback(playlistId: string, id: string, requestedTrackId: string, isCurrent: () => boolean) {
     isLoading.value = true
     errorMessage.value = ''
     try {
-        const playlistId = typeof route.params.playlistId === 'string' ? route.params.playlistId : ''
         if (playlistId) {
             const res = await fetch(`/api/playlists/${encodeURIComponent(playlistId)}`)
             if (!res.ok) throw new Error(`Playlist request failed: ${res.status}`)
             const detail = await res.json() as PlaylistDetail
+            if (!isCurrent()) return
             if (!detail.tracks.length) {
                 errorMessage.value = `Playlist "${detail.name}" has no songs yet.`
                 return
             }
-            const requestedTrackId = typeof route.query.track === 'string' ? route.query.track : ''
             const startIndex = requestedTrackId
                 ? Math.max(detail.tracks.findIndex((t) => t.id === requestedTrackId), 0)
                 : 0
@@ -192,11 +182,10 @@ async function loadInitialPlayback() {
             playlistMode.value = 'playlist'
             playlistLabel.value = detail.name
             load(detail.tracks, startIndex)
-            await fetchTrackMeta(detail.tracks[startIndex]!.id)
+            window.history.replaceState({ ...window.history.state, wolfdriveMusicLoaded: true }, '')
             return
         }
 
-        const id = String(route.params.id || '')
         const [fileRes, albumRes] = await Promise.all([
             fetch(`/api/files/${encodeURIComponent(id)}`),
             fetch(`/api/audio/${encodeURIComponent(id)}/album`),
@@ -206,28 +195,54 @@ async function loadInitialPlayback() {
 
         const file = await fileRes.json() as MediaFile
         const tracks = await albumRes.json() as MediaFile[]
+        if (!isCurrent()) return
         const startIndex = Math.max(tracks.findIndex((t) => t.id === file.id), 0)
 
         activePlaylistId.value = null
         playlistMode.value = 'album'
         load(tracks.length ? tracks : [file], startIndex)
-        await fetchTrackMeta((tracks[startIndex] ?? file).id)
-        playlistLabel.value = trackMeta.value?.album || (tracks[startIndex] ?? file).audioAlbum || 'Album'
+        playlistLabel.value = (tracks[startIndex] ?? file).audioAlbum || 'Album'
+        window.history.replaceState({ ...window.history.state, wolfdriveMusicLoaded: true }, '')
     } catch (error) {
+        if (!isCurrent()) return
         console.error('Failed to load audio for playback:', error)
         errorMessage.value = 'Unable to load audio for playback.'
     } finally {
-        isLoading.value = false
+        if (isCurrent()) isLoading.value = false
     }
 }
 
+watch(() => route.fullPath, (_path, _previous, onCleanup) => {
+    let current = true
+    onCleanup(() => { current = false })
+    playlistRequestId++
+    isSwitchingPlaylist.value = false
+    // Returning to a played history entry should show the live queue, not restart it.
+    if (route.name === 'music-now-playing' || (
+        (route.name === 'music-play' || route.name === 'music-playlist') &&
+        window.history.state?.wolfdriveMusicLoaded && currentTrack()
+    )) {
+        isLoading.value = false
+        errorMessage.value = currentTrack() ? '' : 'No music is playing. Choose a song or playlist to start playback.'
+    } else if (route.name === 'music-play' || route.name === 'music-playlist') {
+        void loadInitialPlayback(
+            typeof route.params.playlistId === 'string' ? route.params.playlistId : '',
+            typeof route.params.id === 'string' ? route.params.id : '',
+            typeof route.query.track === 'string' ? route.query.track : '',
+            () => current,
+        )
+    }
+}, { immediate: true })
+
 async function switchBackToSavedPlaylist() {
     if (!activePlaylistId.value || isSwitchingPlaylist.value) return
+    const requestId = ++playlistRequestId
     isSwitchingPlaylist.value = true
     try {
         const res = await fetch(`/api/playlists/${encodeURIComponent(activePlaylistId.value)}`)
         if (!res.ok) throw new Error(`Playlist request failed: ${res.status}`)
         const detail = await res.json() as PlaylistDetail
+        if (requestId !== playlistRequestId) return
         if (!detail.tracks.length) return
 
         const activeId = currentTrack()?.id
@@ -241,7 +256,7 @@ async function switchBackToSavedPlaylist() {
     } catch (error) {
         console.error('Failed to reload playlist:', error)
     } finally {
-        isSwitchingPlaylist.value = false
+        if (requestId === playlistRequestId) isSwitchingPlaylist.value = false
     }
 }
 
@@ -254,11 +269,13 @@ function openPlaylistPicker(track: MediaFile | null) {
 async function switchToAlbum(seedTrack?: MediaFile) {
     const target = seedTrack ?? currentTrack()
     if (!target || isSwitchingPlaylist.value) return
+    const requestId = ++playlistRequestId
     isSwitchingPlaylist.value = true
     try {
         const res = await fetch(`/api/audio/${encodeURIComponent(target.id)}/album`)
         if (!res.ok) throw new Error(`Album request failed: ${res.status}`)
         const tracks = await res.json() as MediaFile[]
+        if (requestId !== playlistRequestId) return
         if (!tracks.length) return
 
         const activeId = currentTrack()?.id
@@ -272,19 +289,21 @@ async function switchToAlbum(seedTrack?: MediaFile) {
     } catch (error) {
         console.error('Failed to switch to album playlist:', error)
     } finally {
-        isSwitchingPlaylist.value = false
+        if (requestId === playlistRequestId) isSwitchingPlaylist.value = false
     }
 }
 
 async function switchToArtist(artistName?: string, seedTrack?: MediaFile) {
     const target = seedTrack ?? currentTrack()
     if (!target || isSwitchingPlaylist.value) return
+    const requestId = ++playlistRequestId
     isSwitchingPlaylist.value = true
     try {
         const query = artistName ? `?artist=${encodeURIComponent(artistName)}` : ''
         const res = await fetch(`/api/audio/${encodeURIComponent(target.id)}/artist${query}`)
         if (!res.ok) throw new Error(`Artist request failed: ${res.status}`)
         const tracks = await res.json() as MediaFile[]
+        if (requestId !== playlistRequestId) return
         if (!tracks.length) return
 
         const activeId = currentTrack()?.id
@@ -298,7 +317,7 @@ async function switchToArtist(artistName?: string, seedTrack?: MediaFile) {
     } catch (error) {
         console.error('Failed to switch to artist playlist:', error)
     } finally {
-        isSwitchingPlaylist.value = false
+        if (requestId === playlistRequestId) isSwitchingPlaylist.value = false
     }
 }
 
@@ -373,11 +392,12 @@ function onMetadataPanelKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
-    loadInitialPlayback()
     document.addEventListener('keydown', onMetadataPanelKeydown)
 })
 
 onBeforeUnmount(() => {
+    trackMetaRequestId++
+    playlistRequestId++
     document.removeEventListener('keydown', onMetadataPanelKeydown)
     document.title = originalTitle
 })
@@ -393,12 +413,17 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else class="mx-auto flex max-w-5xl flex-col gap-6">
-            <button type="button"
-                class="flex w-fit cursor-pointer items-center gap-2 text-sm font-medium text-gemini-subtext transition-colors hover:text-gemini-text"
-                @click="goBack">
-                <ArrowLeft class="h-4 w-4" />
-                Back
-            </button>
+            <div class="flex items-center justify-between gap-4">
+                <BaseButton @click="goBack">
+                    <ArrowLeft class="h-4 w-4" />
+                    Back
+                </BaseButton>
+                <BaseButton aria-label="Minimize music player" title="Minimize music player"
+                    @click="router.push('/files')">
+                    <Minimize2 class="h-4 w-4" />
+                    Mini-player
+                </BaseButton>
+            </div>
 
             <div v-if="loadError"
                 class="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-600">

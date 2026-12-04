@@ -35,7 +35,8 @@
 - DONE 5.5 generate AI cover art for unfindable albums
 
 # Music complete my album
-- 6 Search Amazon, others sources for mp3 for album completion
+- 6 Search sources for album completion recommendations.
+- 6.1 link to albums on online shopping like Amazon mp3 to purchase non-DRM songs
 
 # Music Song Lyrics
 - 7.1 Identify tracks as containing Vocals or instrumental only.

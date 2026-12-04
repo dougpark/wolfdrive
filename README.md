@@ -10,6 +10,7 @@ A lightweight, high-performance local media and file management server built wit
 - **Type-Safe Database:** Managed via Drizzle ORM over Bun's native SQLite execution engine (`bun:sqlite`).
 - **Seamless Dev Workflow:** Parallel execution setup using Vite for Hot Module Replacement (HMR).
 - **Homelab Status:** Track scheduled jobs, one-off runs, logs, and service heartbeats through a scoped HTTP reporting API and dashboard. See [setup and reporting examples](docs/status_server.md#running-the-implemented-version).
+- **Music playback:** Albums and playlists continue while navigating WolfDrive. Use Mini-player on the music page to return to files, and expand the floating player to see the current queue. Playback stops when the browser tab is closed or reloaded.
 
 ## Tech Stack
 

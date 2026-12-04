@@ -96,30 +96,30 @@ onUnmounted(() => {
                                 Preferences
                             </div>
 
-                            <a href="/about" @click="isSettingsOpen = false"
+                            <RouterLink to="/about" @click="isSettingsOpen = false"
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
                                 <Info class="h-4 w-4 text-gemini-subtext" />
                                 About WolfDrive
-                            </a>
-                            <a href="/settings" @click="isSettingsOpen = false"
+                            </RouterLink>
+                            <RouterLink to="/settings" @click="isSettingsOpen = false"
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
                                 <SlidersHorizontal class="h-4 w-4 text-gemini-subtext" />
                                 Settings
-                            </a>
+                            </RouterLink>
 
-                            <a href="/settings/account" @click="isSettingsOpen = false"
+                            <RouterLink to="/settings/account" @click="isSettingsOpen = false"
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
                                 <User class="h-4 w-4 text-gemini-subtext" />
                                 Account
-                            </a>
+                            </RouterLink>
 
                             <hr class="my-1 border-gemini-border" />
 
-                            <a href="/settings/admin" @click="isSettingsOpen = false"
+                            <RouterLink to="/settings/admin" @click="isSettingsOpen = false"
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
                                 <Shield class="h-4 w-4 text-gemini-subtext" />
                                 Server Admin
-                            </a>
+                            </RouterLink>
                         </div>
                     </Transition>
                 </div>

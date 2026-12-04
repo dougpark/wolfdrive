@@ -3,9 +3,12 @@ import { onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from './composables/useTheme'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import MiniMusicPlayer from '@/components/common/MiniMusicPlayer.vue'
+import { provideMusicPlayer } from '@/composables/useMusicPlayer'
 
 const { initTheme } = useTheme()
 const route = useRoute()
+provideMusicPlayer()
 
 // Library browse views keep their search/filter/scroll state when navigating
 // away (e.g. to the music player) and back, instead of remounting from scratch.
@@ -31,4 +34,5 @@ watch(() => route.meta.theme, initRouteTheme)
       </keep-alive>
     </router-view>
   </AppLayout>
+  <MiniMusicPlayer />
 </template>

@@ -1,10 +1,13 @@
-import { onBeforeUnmount, ref, shallowRef } from 'vue'
+import { inject, onBeforeUnmount, provide, ref, shallowRef, type InjectionKey } from 'vue'
 import { Howl } from 'howler'
 import type { MediaFile } from '@/types/media'
 
-/** Drives album playback: builds a Howler instance per track and auto-advances the playlist. */
-export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => void } = {}) {
+/** Owns playback for the lifetime of the app, rather than a particular route. */
+export function provideMusicPlayer() {
     const playlist = ref<MediaFile[]>([])
+    const playlistMode = ref<'album' | 'artist' | 'playlist'>('album')
+    const activePlaylistId = ref<string | null>(null)
+    const playlistLabel = ref('')
     const currentIndex = ref(-1)
     const isPlaying = ref(false)
     const position = ref(0)
@@ -16,15 +19,31 @@ export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => voi
     let rafId: number | null = null
     let scrobbledForCurrentPlay = false
 
+    async function scrobbleTrack(track: MediaFile) {
+        try {
+            const res = await fetch(`/api/audio/${encodeURIComponent(track.id)}/scrobble`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ source: 'web' }),
+            })
+            if (!res.ok) throw new Error(`Scrobble request failed: ${res.status}`)
+            const data = await res.json() as { playCount: number; lastPlayedAt: string }
+            track.playCount = data.playCount
+            track.lastPlayedAt = data.lastPlayedAt
+        } catch (error) {
+            console.error('Failed to record play:', error)
+        }
+    }
+
     const currentTrack = () =>
         currentIndex.value >= 0 ? playlist.value[currentIndex.value] ?? null : null
 
     function maybeScrobble(track: MediaFile | null, currentPos: number, totalDur: number) {
-        if (scrobbledForCurrentPlay || !track || !options.onScrobble) return
+        if (scrobbledForCurrentPlay || !track) return
         const threshold = totalDur > 0 ? Math.min(totalDur * 0.5, 30) : 30
         if (currentPos >= threshold) {
             scrobbledForCurrentPlay = true
-            options.onScrobble(track)
+            void scrobbleTrack(track)
         }
     }
 
@@ -99,9 +118,9 @@ export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => voi
             onplay: () => { isPlaying.value = true; startProgressLoop() },
             onpause: () => { isPlaying.value = false; stopProgressLoop() },
             onend: () => {
-                if (!scrobbledForCurrentPlay && track && options.onScrobble) {
+                if (!scrobbledForCurrentPlay && track) {
                     scrobbledForCurrentPlay = true
-                    options.onScrobble(track)
+                    void scrobbleTrack(track)
                 }
                 isPlaying.value = false
                 stopProgressLoop()
@@ -161,8 +180,11 @@ export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => voi
 
     onBeforeUnmount(teardownHowl)
 
-    return {
+    const player = {
         playlist,
+        playlistMode,
+        activePlaylistId,
+        playlistLabel,
         currentIndex,
         isPlaying,
         position,
@@ -179,4 +201,15 @@ export function useMusicPlayer(options: { onScrobble?: (track: MediaFile) => voi
         seek,
         setVolume,
     }
+    provide(musicPlayerKey, player)
+    return player
+}
+
+type MusicPlayer = ReturnType<typeof provideMusicPlayer>
+const musicPlayerKey: InjectionKey<MusicPlayer> = Symbol('music-player')
+
+export function useMusicPlayer() {
+    const player = inject(musicPlayerKey)
+    if (!player) throw new Error('Music player provider is missing')
+    return player
 }
