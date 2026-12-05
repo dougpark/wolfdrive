@@ -23,9 +23,11 @@ import StarRating from '@/components/common/StarRating.vue'
 import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
 import SongInfoModal from '@/components/common/SongInfoModal.vue'
 import SongSleevePanel from '@/components/common/SongSleevePanel.vue'
+import SongActionsMenu from '@/components/common/SongActionsMenu.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { useMusicPlayer } from '@/composables/useMusicPlayer'
+import { usePlaylists } from '@/composables/usePlaylists'
 import type { MediaFile, PlaylistDetail } from '@/types/media'
 
 interface AudioMetadata {
@@ -44,10 +46,13 @@ const originalTitle = document.title
 
 const isLoading = ref(true)
 const isSwitchingPlaylist = ref(false)
+const isCreatingInstant = ref(false)
+const instantNotice = ref<{ text: string; playlistId?: string; isError?: boolean } | null>(null)
 const pickerFileIds = ref<string[] | null>(null)
 const pickerSubtitle = ref<string | undefined>(undefined)
 const songInfoTrack = ref<MediaFile | null>(null)
 const showSleevePanel = ref(false)
+const { createInstantPlaylist, getPlaylist } = usePlaylists()
 const errorMessage = ref('')
 const trackMeta = ref<AudioMetadata | null>(null)
 const artFailed = ref(false)
@@ -269,6 +274,53 @@ function openPlaylistPicker(track: MediaFile | null) {
     pickerSubtitle.value = trackLabel(track)
 }
 
+async function handleInstantPlaylist(seedTrack: MediaFile | null) {
+    if (!seedTrack || isCreatingInstant.value) return
+    const requestId = ++playlistRequestId
+    isCreatingInstant.value = true
+    instantNotice.value = null
+    try {
+        const res = await createInstantPlaylist(seedTrack.id)
+        if (requestId !== playlistRequestId) return
+        if (res.error || !res.playlist) {
+            instantNotice.value = {
+                text: res.error || 'Unable to create instant playlist.',
+                isError: true,
+            }
+            return
+        }
+
+        const detail = await getPlaylist(res.playlist.id)
+        if (requestId !== playlistRequestId) return
+        if (!detail || !detail.tracks.length) {
+            instantNotice.value = {
+                text: `Created "${res.playlist.name}", but no playable tracks were returned.`,
+                playlistId: res.playlist.id,
+            }
+            return
+        }
+
+        activePlaylistId.value = detail.id
+        playlistMode.value = 'playlist'
+        playlistLabel.value = detail.name
+        metadataPanelIndex.value = null
+        replacePlaylist(detail.tracks, 0)
+        instantNotice.value = {
+            text: `Created Instant Playlist "${detail.name}" (${detail.tracks.length} tracks).`,
+            playlistId: detail.id,
+        }
+    } catch (error) {
+        if (requestId !== playlistRequestId) return
+        console.error('Failed to create instant playlist:', error)
+        instantNotice.value = {
+            text: 'Unable to create instant playlist.',
+            isError: true,
+        }
+    } finally {
+        if (requestId === playlistRequestId) isCreatingInstant.value = false
+    }
+}
+
 async function switchToAlbum(seedTrack?: MediaFile) {
     const target = seedTrack ?? currentTrack()
     if (!target || isSwitchingPlaylist.value) return
@@ -434,6 +486,24 @@ onBeforeUnmount(() => {
                 {{ loadError }}
             </div>
 
+            <div v-if="instantNotice" role="status"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-sm"
+                :class="instantNotice.isError
+                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-600'
+                    : 'border-gemini-border bg-gemini-surface text-gemini-text'">
+                <span>{{ instantNotice.text }}</span>
+                <div class="flex items-center gap-2">
+                    <BaseButton v-if="instantNotice.playlistId" class="px-3 py-1 text-xs"
+                        @click="router.push(`/playlists/${instantNotice.playlistId}`)">
+                        View playlist
+                    </BaseButton>
+                    <BaseButton aria-label="Dismiss notice" class="px-2 py-1 text-xs"
+                        @click="instantNotice = null">
+                        <X class="h-3.5 w-3.5" />
+                    </BaseButton>
+                </div>
+            </div>
+
             <div class="grid grid-cols-1 items-start gap-6" :class="showSleevePanel ? 'lg:grid-cols-12' : ''">
                 <div class="flex min-w-0 flex-col gap-6" :class="showSleevePanel ? 'lg:col-span-7' : ''">
             <div class="rounded-3xl border border-gemini-border bg-gemini-card p-8 shadow-sm">
@@ -475,7 +545,7 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <div class="mt-4 flex items-center gap-4">
+                        <div class="mt-4 flex flex-wrap items-center gap-3">
                             <button type="button"
                                 class="cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text disabled:cursor-not-allowed disabled:opacity-40"
                                 :disabled="currentIndex <= 0" title="Previous track" @click="previous">
@@ -512,12 +582,25 @@ onBeforeUnmount(() => {
                                 @click="showSleevePanel = !showSleevePanel">
                                 <BookOpenText class="h-5 w-5" />
                             </button>
+                            <SongActionsMenu
+                                v-if="currentTrack()"
+                                :track="currentTrack()!"
+                                align="left"
+                                size="md"
+                                :creating-instant="isCreatingInstant"
+                                @instant-playlist="handleInstantPlaylist"
+                                @add-to-playlist="openPlaylistPicker"
+                                @play-album="(t) => switchToAlbum(t)"
+                                @play-artist="(t) => switchToArtist(t.audioArtist || undefined, t)"
+                                @show-song-info="(t) => { songInfoTrack = t }"
+                            />
+                        </div>
 
-                            <div class="ml-auto flex items-center gap-2">
-                                <component :is="volumeIcon" class="h-4 w-4 text-gemini-subtext" />
-                                <input type="range" min="0" max="1" step="0.05" :value="volume"
-                                    class="w-24 accent-gemini-blue" @input="onVolumeInput" />
-                            </div>
+                        <div class="mt-4 flex items-center gap-3">
+                            <component :is="volumeIcon" class="h-4 w-4 shrink-0 text-gemini-subtext" />
+                            <input type="range" min="0" max="1" step="0.05" :value="volume"
+                                aria-label="Volume"
+                                class="w-full max-w-44 accent-gemini-blue" @input="onVolumeInput" />
                         </div>
                     </div>
                 </div>
@@ -623,6 +706,17 @@ onBeforeUnmount(() => {
                             @click="songInfoTrack = track">
                             <Info class="h-4 w-4" />
                         </button>
+                        <SongActionsMenu
+                            :track="track"
+                            align="right"
+                            size="sm"
+                            :creating-instant="isCreatingInstant"
+                            @instant-playlist="handleInstantPlaylist"
+                            @add-to-playlist="openPlaylistPicker"
+                            @play-album="(t) => switchToAlbum(t)"
+                            @play-artist="(t) => switchToArtist(t.audioArtist || undefined, t)"
+                            @show-song-info="(t) => { songInfoTrack = t }"
+                        />
                     </div>
                 </div>
             </div>
