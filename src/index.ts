@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { serveStatic } from 'hono/bun'
-import { dirname } from 'node:path'
+import { basename, dirname } from 'node:path'
 import { parseFile } from 'music-metadata'
 import { db } from './db'
 import { eq, and, like, or, sql, inArray, asc, desc, isNull, type SQL } from 'drizzle-orm'
@@ -74,7 +74,7 @@ import { createArtworkFetcher } from './services/artworkFetcher'
 import { createArtworkGenerator, DEFAULT_COVER_GEN_URL } from './services/artworkGenerator'
 import { createVocalAnalyzer, DEFAULT_VOCAL_ANALYZER_URL } from './services/vocalAnalyzer'
 import { createLyricsFetcher } from './services/lyricsFetcher'
-import { getImageMimeType, resolveMarkdownImagePath } from './services/markdownAssetResolver'
+import { getAssetMimeType, isDownloadOnlyAsset, resolveMarkdownAssetPath } from './services/markdownAssetResolver'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1015,16 +1015,7 @@ app.get('/api/files/:id', async (c) => {
     return c.json({ ...file, category })
 })
 
-// GET /api/files/:id/asset?ref=... - Resolve & serve local images embedded in Markdown/Obsidian notes
-app.get('/api/files/:id/asset', async (c) => {
-    const userId = c.get('userId')
-    const id = c.req.param('id')
-    const ref = c.req.query('ref') || ''
-
-    if (!ref.trim()) {
-        return c.json({ error: 'Missing asset reference' }, 400)
-    }
-
+async function resolveMarkdownAttachmentForFile(userId: string, fileId: string, ref: string) {
     const [row] = await db
         .select({
             filePath: mediaFiles.path,
@@ -1033,26 +1024,30 @@ app.get('/api/files/:id/asset', async (c) => {
         })
         .from(mediaFiles)
         .innerJoin(mediaDirectories, eq(mediaDirectories.id, mediaFiles.directoryId))
-        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+        .where(and(eq(mediaFiles.id, fileId), eq(mediaFiles.userId, userId)))
         .limit(1)
 
-    if (!row) {
-        return c.json({ error: 'File not found' }, 404)
-    }
+    if (!row) return null
 
-    let resolvedPath = resolveMarkdownImagePath(row.filePath, row.dirPath, ref)
+    let resolvedPath = resolveMarkdownAssetPath(row.filePath, row.dirPath, ref)
+    let indexedFileId: string | null = null
 
-    // Fallback: if not in the same folder or Attachments/, look for an indexed image with the same filename in the same scan directory
-    if (!resolvedPath) {
+    if (resolvedPath) {
+        const [matched] = await db
+            .select({ id: mediaFiles.id })
+            .from(mediaFiles)
+            .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.path, resolvedPath)))
+            .limit(1)
+        indexedFileId = matched?.id ?? null
+    } else {
         const targetFilename = ref.replace(/\\/g, '/').split('/').pop()?.trim()
         if (targetFilename) {
             const [indexed] = await db
-                .select({ path: mediaFiles.path })
+                .select({ id: mediaFiles.id, path: mediaFiles.path })
                 .from(mediaFiles)
                 .where(and(
                     eq(mediaFiles.userId, userId),
                     eq(mediaFiles.directoryId, row.directoryId),
-                    eq(mediaFiles.mediaCategory, 'image'),
                     sql`lower(${mediaFiles.filename}) = ${targetFilename.toLowerCase()}`,
                 ))
                 .limit(1)
@@ -1060,26 +1055,75 @@ app.get('/api/files/:id/asset', async (c) => {
                 const bunFile = Bun.file(indexed.path)
                 if (await bunFile.exists()) {
                     resolvedPath = indexed.path
+                    indexedFileId = indexed.id
                 }
             }
         }
     }
 
-    if (!resolvedPath) {
-        return c.json({ error: 'Image asset not found' }, 404)
+    return { resolvedPath, indexedFileId }
+}
+
+// GET /api/files/:id/asset?ref=... - Resolve & serve local images/documents embedded in Markdown/Obsidian notes
+app.get('/api/files/:id/asset', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const ref = c.req.query('ref') || ''
+    const forceDownload = c.req.query('download') === '1' || c.req.query('download') === 'true'
+
+    if (!ref.trim()) {
+        return c.json({ error: 'Missing asset reference' }, 400)
     }
 
-    const assetFile = Bun.file(resolvedPath)
+    const resolved = await resolveMarkdownAttachmentForFile(userId, id, ref)
+    if (!resolved) {
+        return c.json({ error: 'File not found' }, 404)
+    }
+    if (!resolved.resolvedPath) {
+        return c.json({ error: 'Attachment not found' }, 404)
+    }
+
+    const assetFile = Bun.file(resolved.resolvedPath)
     if (!(await assetFile.exists())) {
-        return c.json({ error: 'Image asset not found' }, 404)
+        return c.json({ error: 'Attachment not found' }, 404)
     }
 
-    return new Response(assetFile, {
-        headers: {
-            'Content-Type': getImageMimeType(resolvedPath),
-            'Cache-Control': 'private, max-age=3600',
-        },
-    })
+    const filename = basename(resolved.resolvedPath).replace(/["\r\n]/g, '')
+    const headers: Record<string, string> = {
+        'Content-Type': getAssetMimeType(resolved.resolvedPath),
+        'Cache-Control': 'private, max-age=3600',
+    }
+    if (forceDownload || isDownloadOnlyAsset(resolved.resolvedPath)) {
+        headers['Content-Disposition'] = `attachment; filename="${filename}"`
+    }
+
+    return new Response(assetFile, { headers })
+})
+
+// GET /api/files/:id/open-attachment?ref=... - Open a linked PDF/document in WolfDrive's viewer
+app.get('/api/files/:id/open-attachment', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const ref = c.req.query('ref') || ''
+
+    if (!ref.trim()) {
+        return c.json({ error: 'Missing asset reference' }, 400)
+    }
+
+    const resolved = await resolveMarkdownAttachmentForFile(userId, id, ref)
+    if (!resolved || !resolved.resolvedPath) {
+        return c.json({ error: 'Attachment not found' }, 404)
+    }
+
+    if (isDownloadOnlyAsset(resolved.resolvedPath)) {
+        return c.redirect(`/api/files/${encodeURIComponent(id)}/asset?ref=${encodeURIComponent(ref)}&download=1`)
+    }
+
+    if (resolved.indexedFileId) {
+        return c.redirect(`/preview/${encodeURIComponent(resolved.indexedFileId)}`)
+    }
+
+    return c.redirect(`/preview/attachment?sourceId=${encodeURIComponent(id)}&ref=${encodeURIComponent(ref)}`)
 })
 
 // PUT /api/files/:id/category - Set, clear, or reset to auto a single file's category

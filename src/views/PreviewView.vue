@@ -12,6 +12,9 @@ const { isDark } = useTheme()
 const isLoading = ref(true)
 const errorMessage = ref('')
 const originalTitle = document.title
+const customStreamUrl = ref<string | undefined>(undefined)
+const attachmentText = ref('')
+const isAttachmentTextLoading = ref(false)
 const {
     previewFile,
     hasPrevious,
@@ -24,11 +27,61 @@ const {
     close: closePreview,
 } = useFilePreview()
 
+function inferCategoryFromExt(ext: string): MediaFile['mediaCategory'] {
+    const lower = ext.toLowerCase()
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico'].includes(lower)) return 'image'
+    if (lower === 'pdf') return 'pdf'
+    if (lower === 'epub') return 'epub'
+    if (['md', 'markdown', 'txt', 'srt', 'vtt'].includes(lower)) return 'document'
+    return 'other'
+}
+
 async function loadPreview() {
     isLoading.value = true
     errorMessage.value = ''
+    customStreamUrl.value = undefined
+    attachmentText.value = ''
 
     try {
+        if (route.path === '/preview/attachment') {
+            const sourceId = typeof route.query.sourceId === 'string' ? route.query.sourceId : ''
+            const refParam = typeof route.query.ref === 'string' ? route.query.ref : ''
+            if (!sourceId || !refParam) throw new Error('Missing attachment parameters')
+
+            const filename = refParam.replace(/\\/g, '/').split('/').pop() || refParam
+            const dotIdx = filename.lastIndexOf('.')
+            const extension = dotIdx >= 0 ? filename.slice(dotIdx + 1).toLowerCase() : ''
+            const assetUrl = `/api/files/${encodeURIComponent(sourceId)}/asset?ref=${encodeURIComponent(refParam)}`
+
+            const headRes = await fetch(assetUrl, { method: 'HEAD' })
+            if (!headRes.ok) throw new Error(`Attachment not found: ${headRes.status}`)
+
+            const syntheticFile: MediaFile = {
+                id: sourceId,
+                filename,
+                relativePath: refParam,
+                extension,
+                mimeType: headRes.headers.get('content-type') || 'application/octet-stream',
+                mediaCategory: inferCategoryFromExt(extension),
+                sizeBytes: Number(headRes.headers.get('content-length') || 0),
+                mtimeMs: Date.now(),
+            }
+            customStreamUrl.value = assetUrl
+            document.title = filename
+            openPreview(syntheticFile, [syntheticFile])
+
+            if (['md', 'markdown', 'txt', 'srt', 'vtt'].includes(extension)) {
+                isAttachmentTextLoading.value = true
+                try {
+                    const textRes = await fetch(assetUrl)
+                    if (textRes.ok) attachmentText.value = await textRes.text()
+                } finally {
+                    isAttachmentTextLoading.value = false
+                }
+            }
+            return
+        }
+
         const id = String(route.params.id || '')
         const response = await fetch(`/api/files/${encodeURIComponent(id)}`)
         if (!response.ok) throw new Error(`Preview metadata request failed: ${response.status}`)
@@ -68,7 +121,9 @@ onBeforeUnmount(() => {
         </div>
 
         <FilePreviewOverlay v-if="previewFile" :file="previewFile" :is-dark="isDark" :is-markdown="isMarkdownPreview"
-            :is-text="isTextPreview" :is-text-loading="isTextPreviewLoading" :text-content="textContent"
+            :is-text="isTextPreview" :is-text-loading="customStreamUrl ? isAttachmentTextLoading : isTextPreviewLoading"
+            :text-content="customStreamUrl ? attachmentText : textContent"
+            :stream-url="customStreamUrl"
             :has-previous="hasPrevious" :has-next="hasNext" @close="closePreviewTab" />
     </main>
 </template>

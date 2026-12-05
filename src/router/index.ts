@@ -31,6 +31,7 @@ export const router = createRouter({
         { path: '/swatches', component: SwatchesView },
         { path: '/settings', component: SettingsView },
         { path: '/about', component: AboutView },
+        { path: '/preview/attachment', component: PreviewView },
         { path: '/preview/:id', component: PreviewView },
         { path: '/tags', component: TagsView },
         { path: '/projects', component: ProjectsView },

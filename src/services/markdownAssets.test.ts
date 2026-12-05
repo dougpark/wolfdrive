@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { rewriteMarkdownImageLinks } from './markdownAssets'
-import { resolveMarkdownImagePath } from './markdownAssetResolver'
+import { isDownloadOnlyAsset, resolveMarkdownAssetPath, resolveMarkdownImagePath } from './markdownAssetResolver'
 
 let tempDir: string
 
@@ -16,9 +16,13 @@ beforeAll(() => {
     writeFileSync(join(tempDir, 'vault', 'Notes', 'my-note.md'), '# Note')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'local.png'), 'png')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Pasted image 1.png'), 'png')
+    writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Manual.pdf'), '%PDF-1.4')
+    writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Slides.key'), 'keynote')
+    writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Budget.numbers'), 'numbers')
     writeFileSync(join(tempDir, 'vault', 'Attachments', 'root-att.jpg'), 'jpg')
     writeFileSync(join(tempDir, 'outside', 'secret.png'), 'nope')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'secret.txt'), 'not-an-image')
+    writeFileSync(join(tempDir, 'vault', 'Notes', 'script.sh'), '#!/bin/sh')
 })
 
 afterAll(() => {
@@ -51,9 +55,29 @@ describe('rewriteMarkdownImageLinks', () => {
         expect(out).toContain('Inline `![[code-ignore.png]]` stays untouched.')
         expect(out).toContain('![[fenced-ignore.png]]')
     })
+    test('rewrites PDF links to WolfDrive viewer and Keynote/Numbers links to download while leaving web links untouched', () => {
+        const md = [
+            '![[Manual.pdf]]',
+            '[[Manual.pdf|Owner Manual]]',
+            '[Read PDF](Attachments/Manual.pdf)',
+            '[[Slides.key]]',
+            '[[Budget.numbers|2026 Budget]]',
+            '[Spreadsheet](Attachments/Budget.numbers)',
+            '[Website](https://example.com/docs/Manual.pdf)',
+        ].join('\n')
+
+        const out = rewriteMarkdownImageLinks(md, 'file_99')
+        expect(out).toContain('[Manual.pdf](/api/files/file_99/open-attachment?ref=Manual.pdf)')
+        expect(out).toContain('[Owner Manual](/api/files/file_99/open-attachment?ref=Manual.pdf)')
+        expect(out).toContain('[Read PDF](/api/files/file_99/open-attachment?ref=Attachments%2FManual.pdf)')
+        expect(out).toContain('[Slides.key](/api/files/file_99/asset?ref=Slides.key&download=1)')
+        expect(out).toContain('[2026 Budget](/api/files/file_99/asset?ref=Budget.numbers&download=1)')
+        expect(out).toContain('[Spreadsheet](/api/files/file_99/asset?ref=Attachments%2FBudget.numbers&download=1)')
+        expect(out).toContain('[Website](https://example.com/docs/Manual.pdf)')
+    })
 })
 
-describe('resolveMarkdownImagePath', () => {
+describe('resolveMarkdownImagePath & resolveMarkdownAssetPath', () => {
     test('checks same folder first, then sibling Attachments/, then root Attachments/, and blocks traversal', () => {
         const vaultRoot = join(tempDir, 'vault')
         const mdPath = join(vaultRoot, 'Notes', 'my-note.md')
@@ -67,8 +91,20 @@ describe('resolveMarkdownImagePath', () => {
         expect(resolveMarkdownImagePath(mdPath, vaultRoot, 'root-att.jpg'))
             .toBe(join(vaultRoot, 'Attachments', 'root-att.jpg'))
 
-        // Blocks traversal outside scan directory and non-image files
+        expect(resolveMarkdownAssetPath(mdPath, vaultRoot, 'Manual.pdf'))
+            .toBe(join(vaultRoot, 'Notes', 'Attachments', 'Manual.pdf'))
+        expect(resolveMarkdownAssetPath(mdPath, vaultRoot, 'Slides.key'))
+            .toBe(join(vaultRoot, 'Notes', 'Attachments', 'Slides.key'))
+        expect(resolveMarkdownAssetPath(mdPath, vaultRoot, 'Budget.numbers'))
+            .toBe(join(vaultRoot, 'Notes', 'Attachments', 'Budget.numbers'))
+
+        expect(isDownloadOnlyAsset('Manual.pdf')).toBe(false)
+        expect(isDownloadOnlyAsset('Slides.key')).toBe(true)
+        expect(isDownloadOnlyAsset('Budget.numbers')).toBe(true)
+
+        // Blocks traversal outside scan directory and disallowed extensions
         expect(resolveMarkdownImagePath(mdPath, vaultRoot, '../../outside/secret.png')).toBeNull()
         expect(resolveMarkdownImagePath(mdPath, vaultRoot, 'secret.txt')).toBeNull()
+        expect(resolveMarkdownAssetPath(mdPath, vaultRoot, 'script.sh')).toBeNull()
     })
 })

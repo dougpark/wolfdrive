@@ -23,6 +23,7 @@ const props = defineProps<{
     textContent: string
     hasPrevious: boolean
     hasNext: boolean
+    streamUrl?: string
 }>()
 
 const emit = defineEmits<{
@@ -38,6 +39,7 @@ const markdownViewMode = ref<'preview' | 'raw'>('preview')
 const markdownCopied = ref(false)
 const isKindleDrmFile = computed(() => KINDLE_DRM_EXTENSIONS.has(props.file.extension.toLowerCase()))
 const isSubtitleFile = computed(() => SUBTITLE_EXTENSIONS.has(props.file.extension.toLowerCase()))
+const effectiveStreamUrl = computed(() => props.streamUrl || `/api/stream/${props.file.id}`)
 const renderedMarkdown = computed(() =>
     props.isMarkdown ? rewriteMarkdownImageLinks(props.textContent, props.file.id) : props.textContent,
 )
@@ -100,11 +102,11 @@ onMounted(() => {
             </button>
 
             <div class="h-full w-full p-4">
-                <img v-if="props.file.mediaCategory === 'image'" :src="`/api/stream/${props.file.id}`"
+                <img v-if="props.file.mediaCategory === 'image'" :src="effectiveStreamUrl"
                     :alt="props.file.filename" class="h-full w-full object-contain" />
-                <video v-else-if="props.file.mediaCategory === 'video'" :src="`/api/stream/${props.file.id}`" controls
+                <video v-else-if="props.file.mediaCategory === 'video'" :src="effectiveStreamUrl" controls
                     class="h-full w-full"></video>
-                <audio v-else-if="props.file.mediaCategory === 'audio'" :src="`/api/stream/${props.file.id}`" controls
+                <audio v-else-if="props.file.mediaCategory === 'audio'" :src="effectiveStreamUrl" controls
                     class="h-full w-full"></audio>
                 <div v-else-if="props.isMarkdown"
                     class="flex h-full flex-col overflow-hidden rounded-xl border border-gemini-border bg-gemini-card shadow-sm">
@@ -152,7 +154,7 @@ onMounted(() => {
                     :is-loading="props.isTextLoading" />
                 <pre v-else-if="props.isText"
                     class="h-full overflow-auto overscroll-contain rounded-xl bg-gemini-surface p-4 font-mono text-sm text-gemini-text whitespace-pre-wrap">{{ props.isTextLoading ? 'Loading preview...' : props.textContent }}</pre>
-                <EpubPreview v-else-if="props.file.mediaCategory === 'epub'" :url="`/api/stream/${props.file.id}`"
+                <EpubPreview v-else-if="props.file.mediaCategory === 'epub'" :url="effectiveStreamUrl"
                     :file-id="props.file.id" :isDark="props.isDark" @progress="(p) => emit('progress', p)" />
                 <div v-else-if="isKindleDrmFile"
                     class="flex h-full w-full items-center justify-center rounded-xl border border-gemini-border bg-gemini-card p-8">
@@ -169,7 +171,7 @@ onMounted(() => {
                         </p>
                     </div>
                 </div>
-                <iframe v-else :src="`/api/stream/${props.file.id}`" :title="props.file.filename"
+                <iframe v-else :src="effectiveStreamUrl" :title="props.file.filename"
                     class="h-full w-full rounded-xl border border-gemini-border bg-gemini-card"
                     style="color-scheme: light"></iframe>
             </div>
