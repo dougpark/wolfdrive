@@ -6,6 +6,7 @@ import { Check, ChevronLeft, ChevronRight, Copy, Eye, FileCode2, Lock, X } from 
 import FileActionsMenu from '@/components/common/FileActionsMenu.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import SubtitlePreview from '@/components/viewers/SubtitlePreview.vue'
+import { rewriteMarkdownImageLinks } from '@/services/markdownAssets'
 import type { MediaFile } from '@/types/media'
 
 const EpubPreview = defineAsyncComponent(() => import('@/components/viewers/EpubPreview.vue'))
@@ -37,6 +38,9 @@ const markdownViewMode = ref<'preview' | 'raw'>('preview')
 const markdownCopied = ref(false)
 const isKindleDrmFile = computed(() => KINDLE_DRM_EXTENSIONS.has(props.file.extension.toLowerCase()))
 const isSubtitleFile = computed(() => SUBTITLE_EXTENSIONS.has(props.file.extension.toLowerCase()))
+const renderedMarkdown = computed(() =>
+    props.isMarkdown ? rewriteMarkdownImageLinks(props.textContent, props.file.id) : props.textContent,
+)
 
 watch(() => props.file.id, () => {
     markdownViewMode.value = 'preview'
@@ -140,7 +144,7 @@ onMounted(() => {
                         class="min-h-0 flex-1 overflow-auto overscroll-contain p-6 font-mono text-sm leading-relaxed text-gemini-text whitespace-pre-wrap">{{ props.textContent }}</pre>
                     <div v-else
                         class="markdown-preview-shell min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8">
-                        <MdPreview :modelValue="props.textContent" previewTheme="github"
+                        <MdPreview :modelValue="renderedMarkdown" previewTheme="github"
                             :theme="props.isDark ? 'dark' : 'light'" />
                     </div>
                 </div>

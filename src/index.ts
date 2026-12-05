@@ -74,6 +74,7 @@ import { createArtworkFetcher } from './services/artworkFetcher'
 import { createArtworkGenerator, DEFAULT_COVER_GEN_URL } from './services/artworkGenerator'
 import { createVocalAnalyzer, DEFAULT_VOCAL_ANALYZER_URL } from './services/vocalAnalyzer'
 import { createLyricsFetcher } from './services/lyricsFetcher'
+import { getImageMimeType, resolveMarkdownImagePath } from './services/markdownAssetResolver'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1012,6 +1013,73 @@ app.get('/api/files/:id', async (c) => {
     }
 
     return c.json({ ...file, category })
+})
+
+// GET /api/files/:id/asset?ref=... - Resolve & serve local images embedded in Markdown/Obsidian notes
+app.get('/api/files/:id/asset', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const ref = c.req.query('ref') || ''
+
+    if (!ref.trim()) {
+        return c.json({ error: 'Missing asset reference' }, 400)
+    }
+
+    const [row] = await db
+        .select({
+            filePath: mediaFiles.path,
+            directoryId: mediaFiles.directoryId,
+            dirPath: mediaDirectories.path,
+        })
+        .from(mediaFiles)
+        .innerJoin(mediaDirectories, eq(mediaDirectories.id, mediaFiles.directoryId))
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+        .limit(1)
+
+    if (!row) {
+        return c.json({ error: 'File not found' }, 404)
+    }
+
+    let resolvedPath = resolveMarkdownImagePath(row.filePath, row.dirPath, ref)
+
+    // Fallback: if not in the same folder or Attachments/, look for an indexed image with the same filename in the same scan directory
+    if (!resolvedPath) {
+        const targetFilename = ref.replace(/\\/g, '/').split('/').pop()?.trim()
+        if (targetFilename) {
+            const [indexed] = await db
+                .select({ path: mediaFiles.path })
+                .from(mediaFiles)
+                .where(and(
+                    eq(mediaFiles.userId, userId),
+                    eq(mediaFiles.directoryId, row.directoryId),
+                    eq(mediaFiles.mediaCategory, 'image'),
+                    sql`lower(${mediaFiles.filename}) = ${targetFilename.toLowerCase()}`,
+                ))
+                .limit(1)
+            if (indexed?.path) {
+                const bunFile = Bun.file(indexed.path)
+                if (await bunFile.exists()) {
+                    resolvedPath = indexed.path
+                }
+            }
+        }
+    }
+
+    if (!resolvedPath) {
+        return c.json({ error: 'Image asset not found' }, 404)
+    }
+
+    const assetFile = Bun.file(resolvedPath)
+    if (!(await assetFile.exists())) {
+        return c.json({ error: 'Image asset not found' }, 404)
+    }
+
+    return new Response(assetFile, {
+        headers: {
+            'Content-Type': getImageMimeType(resolvedPath),
+            'Cache-Control': 'private, max-age=3600',
+        },
+    })
 })
 
 // PUT /api/files/:id/category - Set, clear, or reset to auto a single file's category
