@@ -25,6 +25,7 @@ import SongInfoModal from '@/components/common/SongInfoModal.vue'
 import SongSleevePanel from '@/components/common/SongSleevePanel.vue'
 import SongActionsMenu from '@/components/common/SongActionsMenu.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
+import { useCategories } from '@/composables/useCategories'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { useMusicPlayer } from '@/composables/useMusicPlayer'
 import { usePlaylists } from '@/composables/usePlaylists'
@@ -52,6 +53,7 @@ const pickerFileIds = ref<string[] | null>(null)
 const pickerSubtitle = ref<string | undefined>(undefined)
 const songInfoTrack = ref<MediaFile | null>(null)
 const showSleevePanel = ref(false)
+const { allCategories, fetchCategories } = useCategories()
 const { createInstantPlaylist, getPlaylist } = usePlaylists()
 const errorMessage = ref('')
 const trackMeta = ref<AudioMetadata | null>(null)
@@ -380,6 +382,19 @@ function goBack() {
     router.back()
 }
 
+async function minimizeToMusicList() {
+    if (!allCategories.value.length) {
+        await fetchCategories()
+    }
+    const trackCatId = currentTrack()?.categoryId
+    const musicCategory =
+        (trackCatId ? allCategories.value.find((c) => c.id === trackCatId) : undefined) ??
+        allCategories.value.find((c) => c.slug.toLowerCase() === 'music' || c.name.toLowerCase() === 'music') ??
+        allCategories.value.find((c) => c.icon === 'music')
+
+    router.push(musicCategory ? `/categories/${musicCategory.slug}` : '/files')
+}
+
 function onSeekInput(event: Event) {
     seek(Number((event.target as HTMLInputElement).value))
 }
@@ -475,7 +490,7 @@ onBeforeUnmount(() => {
                     Back
                 </BaseButton>
                 <BaseButton aria-label="Minimize music player" title="Minimize music player"
-                    @click="router.push('/files')">
+                    @click="minimizeToMusicList">
                     <Minimize2 class="h-4 w-4" />
                     Mini-player
                 </BaseButton>
