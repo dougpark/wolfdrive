@@ -3005,6 +3005,7 @@ const openSubsonicApi = createOpenSubsonicApi(db, {
     envPassword: process.env.OPENSUBSONIC_PASSWORD,
     triggerScan: () => scanScheduler.run(() => scanAllUserDirectories('usr_default')),
     artworkManager,
+    lyricsFetcher,
 })
 app.route('/rest', openSubsonicApi.app)
 
@@ -3031,7 +3032,7 @@ const vocalAnalyzer = createVocalAnalyzer(db, {
 })
 
 app.get('/api/settings/music', async (c) => {
-    const [stats, tracksWithAcoustics, mbStats, artworkStats, artworkLookupStats, aiArtCount, vocalStats] = await Promise.all([
+    const [stats, tracksWithAcoustics, mbStats, artworkStats, artworkLookupStats, aiArtCount, vocalStats, lyricsStats] = await Promise.all([
         musicEnricher.getLibraryStats(),
         acousticAnalyzer.getAnalyzedCount(),
         musicBrainzSyncer.getGraphStats(),
@@ -3039,6 +3040,7 @@ app.get('/api/settings/music', async (c) => {
         artworkFetcher.getLookupStats(),
         artworkGenerator.getAiArtCount(),
         vocalAnalyzer.getStats(),
+        lyricsFetcher.getStats('usr_default'),
     ])
     return c.json({
         stats: {
@@ -3046,6 +3048,7 @@ app.get('/api/settings/music', async (c) => {
             tracksWithAcoustics,
             ...mbStats,
             ...vocalStats,
+            ...lyricsStats,
         },
         artworkStats,
         artworkLookupStats,

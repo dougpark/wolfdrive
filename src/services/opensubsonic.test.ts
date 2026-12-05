@@ -13,6 +13,7 @@ import {
     saveOpenSubsonicConfig,
 } from './opensubsonic'
 import { createArtworkManager } from './artworkStore'
+import { createLyricsFetcher } from './lyricsFetcher'
 
 let tempDir: string
 let sqlite: Database
@@ -90,7 +91,35 @@ beforeAll(async () => {
         userId: 'usr_default',
         artworkDir: join(tempDir, 'artwork'),
     })
-    api = createOpenSubsonicApi(testDb as any, { userId: 'usr_default', artworkManager })
+    const lyricsFetcher = createLyricsFetcher(testDb as any, {
+        fetchFn: (async (input: string | URL | Request) => {
+            const url = String(input)
+            if (url.includes('track_name=Intro')) {
+                return new Response(JSON.stringify({
+                    id: 901,
+                    trackName: 'Intro',
+                    artistName: 'Artist A',
+                    duration: 180,
+                    instrumental: false,
+                    syncedLyrics: '[00:05.50]Welcome to the intro\n[00:12.00]Second line',
+                    plainLyrics: 'Welcome to the intro\nSecond line',
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+            }
+            if (url.includes('track_name=Theme')) {
+                return new Response(JSON.stringify({
+                    id: 902,
+                    trackName: 'Theme',
+                    artistName: 'Artist B',
+                    duration: 210,
+                    instrumental: false,
+                    syncedLyrics: null,
+                    plainLyrics: 'Plain line one\nPlain line two',
+                }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+            }
+            return new Response('Not found', { status: 404 })
+        }) as unknown as typeof fetch,
+    })
+    api = createOpenSubsonicApi(testDb as any, { userId: 'usr_default', artworkManager, lyricsFetcher })
 })
 
 afterAll(() => {
@@ -401,5 +430,60 @@ describe('OpenSubsonic API', () => {
 
         const instSim = await api.findSimilarTracks('usr_default', 'file_t1', 10)
         expect(instSim?.map((t) => t.row.id)).toEqual(['file_t3'])
+    })
+
+    test('exposes synced and plain lyrics via getLyricsBySongId and getLyrics (JSON and XML)', async () => {
+        const ext = await callJson('getOpenSubsonicExtensions.view')
+        expect(ext.openSubsonicExtensions.map((e: any) => e.name)).toContain('songLyrics')
+
+        // Synced lyrics via getLyricsBySongId (JSON)
+        const synced = await callJson('getLyricsBySongId.view', { id: 'file_t1' })
+        expect(synced.lyricsList.structuredLyrics).toHaveLength(1)
+        expect(synced.lyricsList.structuredLyrics[0]).toMatchObject({
+            displayArtist: 'Artist A',
+            displayTitle: 'Intro',
+            lang: 'und',
+            synced: true,
+            line: [
+                { start: 5500, value: 'Welcome to the intro' },
+                { start: 12000, value: 'Second line' },
+            ],
+        })
+
+        // Synced lyrics XML uses element text content rather than value="..." attribute
+        const syncedXmlRes = await api.app.request(
+            `http://localhost/getLyricsBySongId.view?${authParams({ id: 'file_t1', f: 'xml' })}`,
+        )
+        const syncedXml = await syncedXmlRes.text()
+        expect(syncedXml).toContain('<line start="5500">Welcome to the intro</line>')
+        expect(syncedXml).toContain('<line start="12000">Second line</line>')
+
+        // Plain-only lyrics via getLyricsBySongId
+        const plain = await callJson('getLyricsBySongId.view', { id: 'file_t2' })
+        expect(plain.lyricsList.structuredLyrics[0]).toMatchObject({
+            synced: false,
+            line: [
+                { value: 'Plain line one' },
+                { value: 'Plain line two' },
+            ],
+        })
+
+        // Not-found track returns empty structuredLyrics array
+        const missing = await callJson('getLyricsBySongId.view', { id: 'file_t3' })
+        expect(missing.lyricsList.structuredLyrics).toEqual([])
+
+        // Legacy getLyrics endpoint (JSON + XML)
+        const legacy = await callJson('getLyrics.view', { artist: 'Artist A', title: 'Intro' })
+        expect(legacy.lyrics).toEqual({
+            artist: 'Artist A',
+            title: 'Intro',
+            value: 'Welcome to the intro\nSecond line',
+        })
+
+        const legacyXmlRes = await api.app.request(
+            `http://localhost/getLyrics.view?${authParams({ artist: 'Artist A', title: 'Intro', f: 'xml' })}`,
+        )
+        const legacyXml = await legacyXmlRes.text()
+        expect(legacyXml).toContain('<lyrics artist="Artist A" title="Intro">Welcome to the intro\nSecond line</lyrics>')
     })
 })

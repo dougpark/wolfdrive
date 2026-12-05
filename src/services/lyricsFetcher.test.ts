@@ -277,5 +277,14 @@ describe('createLyricsFetcher', () => {
         expect(recovered.status).toBe('found')
         expect(recovered.plainLyrics).toBe('Recovered lyrics')
         expect(errAttempts).toBe(2)
+
+        // Stats reflect all cached tracks so far: 3 synced (sidecar, exact, search), 1 plain (flaky), 1 instrumental, 1 not_found
+        const stats = await fetcher.getStats('usr_default')
+        expect(stats).toEqual({
+            tracksWithLyrics: 4,
+            syncedLyricsTracks: 3,
+            plainLyricsTracks: 1,
+            lyricsCheckedTracks: 6,
+        })
     })
 })

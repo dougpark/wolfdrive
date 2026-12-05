@@ -240,6 +240,10 @@ interface MusicLibraryStats {
   tracksWithVocalAnalysis?: number
   vocalTracks?: number
   instrumentalTracks?: number
+  tracksWithLyrics?: number
+  syncedLyricsTracks?: number
+  plainLyricsTracks?: number
+  lyricsCheckedTracks?: number
 }
 
 interface MusicEnrichJob {
@@ -1623,6 +1627,16 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   </div>
                   <div class="text-xs text-gemini-subtext">
                     {{ (musicStats.vocalTracks ?? 0).toLocaleString() }} vocals &middot; {{ (musicStats.instrumentalTracks ?? 0).toLocaleString() }} instrumental
+                  </div>
+                </div>
+                <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">
+                  <div class="text-xs font-medium text-gemini-subtext">Song Lyrics (LRCLIB)</div>
+                  <div class="text-xl font-semibold text-gemini-text">
+                    {{ (musicStats.tracksWithLyrics ?? 0).toLocaleString() }}
+                    <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.totalAudioTracks.toLocaleString() }}</span>
+                  </div>
+                  <div class="text-xs text-gemini-subtext">
+                    {{ (musicStats.syncedLyricsTracks ?? 0).toLocaleString() }} synced &middot; {{ (musicStats.plainLyricsTracks ?? 0).toLocaleString() }} plain &middot; {{ (musicStats.lyricsCheckedTracks ?? 0).toLocaleString() }} checked
                   </div>
                 </div>
               </div>

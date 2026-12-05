@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { parseFile } from 'music-metadata'
-import { trackLyrics, type LyricsSource, type LyricsStatus, type mediaFiles } from '../db/schema'
+import { mediaFiles, trackLyrics, type LyricsSource, type LyricsStatus } from '../db/schema'
 import type { db as defaultDb } from '../db'
 import { parsePathAudioFallback } from './audioMetadata'
 import { parseLrc, stripLrcTimestamps } from './lrc'
@@ -35,6 +35,13 @@ export interface LrclibApiRecord {
     instrumental?: boolean
     plainLyrics?: string | null
     syncedLyrics?: string | null
+}
+
+export interface LyricsStats {
+    tracksWithLyrics: number
+    syncedLyricsTracks: number
+    plainLyricsTracks: number
+    lyricsCheckedTracks: number
 }
 
 export interface LyricsFetcherOptions {
@@ -477,7 +484,41 @@ export function createLyricsFetcher(db: DbClient, options: LyricsFetcherOptions 
         }
     }
 
+    async function getStats(userId = 'usr_default'): Promise<LyricsStats> {
+        const rows = await db
+            .select({
+                status: trackLyrics.status,
+                syncedLyrics: trackLyrics.syncedLyrics,
+                plainLyrics: trackLyrics.plainLyrics,
+            })
+            .from(trackLyrics)
+            .innerJoin(mediaFiles, eq(mediaFiles.id, trackLyrics.fileId))
+            .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+
+        let tracksWithLyrics = 0
+        let syncedLyricsTracks = 0
+        let plainLyricsTracks = 0
+        let lyricsCheckedTracks = 0
+
+        for (const row of rows) {
+            if (row.status !== 'error') lyricsCheckedTracks++
+            if (row.status === 'found') {
+                tracksWithLyrics++
+                if (row.syncedLyrics?.trim()) syncedLyricsTracks++
+                else if (row.plainLyrics?.trim()) plainLyricsTracks++
+            }
+        }
+
+        return {
+            tracksWithLyrics,
+            syncedLyricsTracks,
+            plainLyricsTracks,
+            lyricsCheckedTracks,
+        }
+    }
+
     return {
         getLyricsForTrack,
+        getStats,
     }
 }

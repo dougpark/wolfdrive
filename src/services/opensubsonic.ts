@@ -35,6 +35,11 @@ import {
     createArtworkManager,
     type ArtworkManager,
 } from './artworkStore'
+import {
+    createLyricsFetcher,
+    normalizeLyricsMatch,
+} from './lyricsFetcher'
+import { parseLrc, stripLrcTimestamps } from './lrc'
 
 type DbClient = typeof defaultDb
 type AudioRow = typeof mediaFiles.$inferSelect
@@ -73,6 +78,7 @@ export interface OpenSubsonicOptions {
     envPassword?: string
     triggerScan?: () => Promise<unknown>
     artworkManager?: ArtworkManager
+    lyricsFetcher?: ReturnType<typeof createLyricsFetcher>
 }
 
 interface SubsonicParamBag {
@@ -170,9 +176,12 @@ function serializeXmlElement(tagName: string, value: unknown): string {
 
     const attrs: string[] = []
     const children: string[] = []
+    let textContent: string | null = null
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
         if (entry === null || entry === undefined) continue
-        if (typeof entry === 'object') {
+        if (key === 'value' && typeof entry !== 'object') {
+            textContent = escapeXml(String(entry))
+        } else if (typeof entry === 'object') {
             children.push(serializeXmlElement(key, entry))
         } else {
             attrs.push(`${key}="${escapeXml(String(entry))}"`)
@@ -180,8 +189,8 @@ function serializeXmlElement(tagName: string, value: unknown): string {
     }
 
     const attrStr = attrs.length ? ` ${attrs.join(' ')}` : ''
-    if (children.length === 0) return `<${tagName}${attrStr}/>`
-    return `<${tagName}${attrStr}>${children.join('')}</${tagName}>`
+    if (children.length === 0 && textContent === null) return `<${tagName}${attrStr}/>`
+    return `<${tagName}${attrStr}>${textContent ?? ''}${children.join('')}</${tagName}>`
 }
 
 export function formatSubsonicResponse(
@@ -886,6 +895,7 @@ function toSubsonicAlbumAsDirectory(album: VirtualAlbum) {
 export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions = {}) {
     const libraryOwnerId = options.userId ?? 'usr_default'
     const artwork = options.artworkManager ?? createArtworkManager(db, { userId: libraryOwnerId })
+    const lyricsFetcher = options.lyricsFetcher ?? createLyricsFetcher(db)
     const app = new Hono()
     let isScanning = false
 
@@ -1610,6 +1620,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 return ok({
                     openSubsonicExtensions: [
                         { name: 'formPost', versions: [1] },
+                        { name: 'songLyrics', versions: [1] },
                     ],
                 })
 
@@ -1756,6 +1767,107 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 const track = library.tracksById.get(id)
                 if (!track) return fail(70, 'Song not found.')
                 return ok({ song: toSubsonicSong(track) })
+            }
+
+            case 'getLyricsBySongId': {
+                const id = params.get('id')
+                if (!id) return fail(10, 'Required parameter "id" is missing.')
+                const library = await loadAudioLibrary(activeUserId)
+                const track = library.tracksById.get(id)
+                if (!track) return fail(70, 'Song not found.')
+
+                const result = await lyricsFetcher.getLyricsForTrack(track.row)
+                if (result.status !== 'found') {
+                    return ok({ lyricsList: { structuredLyrics: [] } })
+                }
+
+                const parsedSynced = parseLrc(result.syncedLyrics)
+                if (parsedSynced.length > 0) {
+                    return ok({
+                        lyricsList: {
+                            structuredLyrics: [
+                                {
+                                    displayArtist: track.artist,
+                                    displayTitle: track.title,
+                                    lang: 'und',
+                                    offset: 0,
+                                    synced: true,
+                                    line: parsedSynced.map((entry) => ({
+                                        start: Math.round(entry.timeSec * 1000),
+                                        value: entry.text,
+                                    })),
+                                },
+                            ],
+                        },
+                    })
+                }
+
+                const plain = result.plainLyrics?.trim()
+                if (!plain) {
+                    return ok({ lyricsList: { structuredLyrics: [] } })
+                }
+
+                return ok({
+                    lyricsList: {
+                        structuredLyrics: [
+                            {
+                                displayArtist: track.artist,
+                                displayTitle: track.title,
+                                lang: 'und',
+                                synced: false,
+                                line: plain.split(/\r?\n/).map((lineText) => ({
+                                    value: lineText,
+                                })),
+                            },
+                        ],
+                    },
+                })
+            }
+
+            case 'getLyrics': {
+                const reqArtist = (params.get('artist') || '').trim()
+                const reqTitle = (params.get('title') || '').trim()
+                if (!reqTitle && !reqArtist) {
+                    return ok({ lyrics: {} })
+                }
+
+                const normArtist = normalizeLyricsMatch(reqArtist)
+                const normTitle = normalizeLyricsMatch(reqTitle)
+                const library = await loadAudioLibrary(activeUserId)
+
+                const matched = library.tracks.find((t) => {
+                    const titleOk = !normTitle || normalizeLyricsMatch(t.title) === normTitle
+                    const artistOk = !normArtist || normalizeLyricsMatch(t.artist) === normArtist
+                    return titleOk && artistOk
+                }) ?? library.tracks.find((t) => {
+                    const tTitle = normalizeLyricsMatch(t.title)
+                    const tArtist = normalizeLyricsMatch(t.artist)
+                    const titleOk = !normTitle || tTitle.includes(normTitle) || normTitle.includes(tTitle)
+                    const artistOk = !normArtist || tArtist.includes(normArtist) || normArtist.includes(tArtist)
+                    return titleOk && artistOk
+                })
+
+                if (!matched) {
+                    return ok({
+                        lyrics: {
+                            ...(reqArtist ? { artist: reqArtist } : {}),
+                            ...(reqTitle ? { title: reqTitle } : {}),
+                        },
+                    })
+                }
+
+                const result = await lyricsFetcher.getLyricsForTrack(matched.row)
+                const plain = result.status === 'found'
+                    ? (result.plainLyrics?.trim() || (result.syncedLyrics ? stripLrcTimestamps(result.syncedLyrics) : ''))
+                    : ''
+
+                return ok({
+                    lyrics: {
+                        artist: matched.artist,
+                        title: matched.title,
+                        ...(plain ? { value: plain } : {}),
+                    },
+                })
             }
 
             case 'getAlbumList':
