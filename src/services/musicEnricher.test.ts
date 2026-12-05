@@ -138,12 +138,31 @@ describe('musicEnricher', () => {
         expect(stats.totalAudioTracks).toBe(3)
         expect(stats.embeddedTracks).toBe(3)
         expect(stats.tracksWithArt).toBe(2)
+        expect(stats.tracksWithFolderArt).toBe(2)
+        expect(stats.tracksWithEmbeddedArt).toBe(0)
+        expect(stats.tracksWithOnlineArt).toBe(0)
+        expect(stats.tracksWithAiArt).toBe(0)
         expect(stats.tracksMissingArt).toBe(1)
         expect(stats.tracksWithGenres).toBe(3)
 
         const missingArt = await enricher.getMissingArtAlbums()
         expect(missingArt).toHaveLength(1)
         expect(missingArt[0]?.album).toBe('Violator')
+
+        // Linking cached artwork by source (embedded, online, AI) updates Cover Art Coverage counts
+        sqlite.query("INSERT INTO artwork_blobs (hash, mime_type, ext, byte_size, source) VALUES ('h_emb', 'image/jpeg', 'jpg', 100, 'embedded')").run()
+        sqlite.query("INSERT INTO artwork_blobs (hash, mime_type, ext, byte_size, source) VALUES ('h_web', 'image/jpeg', 'jpg', 100, 'itunes')").run()
+        sqlite.query("INSERT INTO artwork_blobs (hash, mime_type, ext, byte_size, source) VALUES ('h_ai', 'image/png', 'png', 100, 'ai')").run()
+        sqlite.query("INSERT INTO entity_artwork (id, entity_type, entity_id, role, blob_hash, source) VALUES ('track:f1:cover', 'track', 'f1', 'cover', 'h_emb', 'embedded')").run()
+        sqlite.query("INSERT INTO entity_artwork (id, entity_type, entity_id, role, blob_hash, source) VALUES ('track:f2:cover', 'track', 'f2', 'cover', 'h_web', 'itunes')").run()
+        sqlite.query("INSERT INTO entity_artwork (id, entity_type, entity_id, role, blob_hash, source) VALUES ('track:f3:cover', 'track', 'f3', 'cover', 'h_ai', 'ai')").run()
+
+        const artStats = await enricher.getLibraryStats()
+        expect(artStats.tracksWithArt).toBe(3)
+        expect(artStats.tracksWithEmbeddedArt).toBe(1)
+        expect(artStats.tracksWithOnlineArt).toBe(1)
+        expect(artStats.tracksWithAiArt).toBe(1)
+        expect(artStats.tracksMissingArt).toBe(0)
 
         // Second run without force resumes and makes 0 Ollama calls
         await enricher.runNow({

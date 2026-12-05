@@ -228,6 +228,10 @@ interface MusicLibraryStats {
   scannedTagProfiles: number
   embeddedTracks: number
   tracksWithArt: number
+  tracksWithEmbeddedArt?: number
+  tracksWithFolderArt?: number
+  tracksWithOnlineArt?: number
+  tracksWithAiArt?: number
   tracksMissingArt: number
   tracksWithReplayGain: number
   tracksWithGenres: number
@@ -1596,10 +1600,10 @@ onBeforeUnmount(() => clearInterval(storageTimer))
                   <div class="text-xs font-medium text-gemini-subtext">Cover Art Coverage</div>
                   <div class="text-xl font-semibold text-gemini-text">
                     {{ musicStats.tracksWithArt.toLocaleString() }}
-                    <span class="text-xs font-normal text-gemini-subtext">with art</span>
+                    <span class="text-xs font-normal text-gemini-subtext">/ {{ musicStats.totalAudioTracks.toLocaleString() }}</span>
                   </div>
                   <div class="text-xs text-gemini-subtext">
-                    {{ musicStats.tracksMissingArt.toLocaleString() }} missing art
+                    {{ (musicStats.tracksWithEmbeddedArt ?? 0).toLocaleString() }} embedded<template v-if="musicStats.tracksWithFolderArt"> &middot; {{ musicStats.tracksWithFolderArt.toLocaleString() }} folder</template> &middot; {{ (musicStats.tracksWithOnlineArt ?? 0).toLocaleString() }} online &middot; {{ (musicStats.tracksWithAiArt ?? 0).toLocaleString() }} AI<template v-if="musicStats.tracksMissingArt > 0"> &middot; {{ musicStats.tracksMissingArt.toLocaleString() }} missing</template>
                   </div>
                 </div>
                 <div class="rounded-2xl border border-gemini-border bg-gemini-surface/50 p-4 space-y-1">

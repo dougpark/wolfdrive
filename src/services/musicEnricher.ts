@@ -46,6 +46,10 @@ export interface MusicLibraryStats {
     scannedTagProfiles: number
     embeddedTracks: number
     tracksWithArt: number
+    tracksWithEmbeddedArt: number
+    tracksWithFolderArt: number
+    tracksWithOnlineArt: number
+    tracksWithAiArt: number
     tracksMissingArt: number
     tracksWithReplayGain: number
     tracksWithGenres: number
@@ -428,7 +432,7 @@ export function createMusicEnricher(
     }
 
     async function getLibraryStats(): Promise<MusicLibraryStats> {
-        const [totalRow, profileRows] = await Promise.all([
+        const [totalRow, profileRows, trackArtRows] = await Promise.all([
             db
                 .select({ count: sql<number>`count(*)` })
                 .from(mediaFiles)
@@ -446,23 +450,71 @@ export function createMusicEnricher(
                 .from(audioProfiles)
                 .innerJoin(mediaFiles, eq(mediaFiles.id, audioProfiles.fileId))
                 .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio'))),
+            db
+                .select({
+                    fileId: entityArtwork.entityId,
+                    source: entityArtwork.source,
+                })
+                .from(entityArtwork)
+                .innerJoin(mediaFiles, eq(mediaFiles.id, entityArtwork.entityId))
+                .where(and(
+                    eq(mediaFiles.userId, userId),
+                    eq(mediaFiles.mediaCategory, 'audio'),
+                    eq(entityArtwork.entityType, 'track'),
+                    eq(entityArtwork.role, 'cover'),
+                )),
         ])
 
         const totalAudioTracks = Number(totalRow[0]?.count ?? 0)
+        const artSourceByFile = new Map(trackArtRows.map((r) => [r.fileId, r.source]))
+        const onlineSources = new Set(['coverartarchive', 'itunes', 'deezer', 'fanart'])
+
         let embeddedTracks = 0
         let tracksWithArt = 0
+        let tracksWithEmbeddedArt = 0
+        let tracksWithFolderArt = 0
+        let tracksWithOnlineArt = 0
+        let tracksWithAiArt = 0
         let tracksMissingArt = 0
         let tracksWithReplayGain = 0
         let tracksWithGenres = 0
         let tracksWithMbid = 0
 
+        const seenArtFiles = new Set<string>()
+
         for (const row of profileRows) {
             if (row.embeddingDim && row.embeddingDim > 0) embeddedTracks++
-            if (row.hasEmbeddedArt || row.hasFolderArt) tracksWithArt++
-            else if (row.hasEmbeddedArt === false && row.hasFolderArt === false) tracksMissingArt++
             if (row.replayGainTrackDb !== null && row.replayGainTrackDb !== undefined) tracksWithReplayGain++
             if (Array.isArray(row.genres) && row.genres.length > 0) tracksWithGenres++
             if (row.mbArtistId) tracksWithMbid++
+
+            const cachedSource = artSourceByFile.get(row.fileId)
+            if (cachedSource) {
+                seenArtFiles.add(row.fileId)
+                tracksWithArt++
+                if (cachedSource === 'embedded') tracksWithEmbeddedArt++
+                else if (cachedSource === 'folder') tracksWithFolderArt++
+                else if (onlineSources.has(cachedSource)) tracksWithOnlineArt++
+                else if (cachedSource === 'ai') tracksWithAiArt++
+            } else if (row.hasEmbeddedArt) {
+                tracksWithArt++
+                tracksWithEmbeddedArt++
+            } else if (row.hasFolderArt) {
+                tracksWithArt++
+                tracksWithFolderArt++
+            } else if (row.hasEmbeddedArt === false && row.hasFolderArt === false) {
+                tracksMissingArt++
+            }
+        }
+
+        // Include tracks that have cached artwork even if they don't have an audio_profiles row yet
+        for (const [fileId, cachedSource] of artSourceByFile) {
+            if (seenArtFiles.has(fileId)) continue
+            tracksWithArt++
+            if (cachedSource === 'embedded') tracksWithEmbeddedArt++
+            else if (cachedSource === 'folder') tracksWithFolderArt++
+            else if (onlineSources.has(cachedSource)) tracksWithOnlineArt++
+            else if (cachedSource === 'ai') tracksWithAiArt++
         }
 
         return {
@@ -470,6 +522,10 @@ export function createMusicEnricher(
             scannedTagProfiles: profileRows.length,
             embeddedTracks,
             tracksWithArt,
+            tracksWithEmbeddedArt,
+            tracksWithFolderArt,
+            tracksWithOnlineArt,
+            tracksWithAiArt,
             tracksMissingArt,
             tracksWithReplayGain,
             tracksWithGenres,
