@@ -73,6 +73,7 @@ import { computeTrackEntityIds, createArtworkManager } from './services/artworkS
 import { createArtworkFetcher } from './services/artworkFetcher'
 import { createArtworkGenerator, DEFAULT_COVER_GEN_URL } from './services/artworkGenerator'
 import { createVocalAnalyzer, DEFAULT_VOCAL_ANALYZER_URL } from './services/vocalAnalyzer'
+import { createLyricsFetcher } from './services/lyricsFetcher'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1968,6 +1969,28 @@ app.get('/api/audio/:id/profile', async (c) => {
         nearestNeighbors,
         relatedArtists,
     })
+})
+
+const lyricsFetcher = createLyricsFetcher(db)
+
+// GET /api/audio/:id/lyrics - Fetch cached or live lyrics (local sidecar -> embedded tag -> LRCLIB)
+app.get('/api/audio/:id/lyrics', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+    const forceRefresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true'
+
+    const [file] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId), eq(mediaFiles.mediaCategory, 'audio')))
+        .limit(1)
+
+    if (!file) {
+        return c.json({ error: 'Audio file not found' }, 404)
+    }
+
+    const result = await lyricsFetcher.getLyricsForTrack(file, { forceRefresh })
+    return c.json(result)
 })
 
 // GET /api/audio/:id/metadata - Parsed ID3/MP4 tags for the music player view

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
     ArrowLeft,
+    BookOpenText,
     ChevronLeft,
     ChevronRight,
     Info,
@@ -21,6 +22,7 @@ import {
 import StarRating from '@/components/common/StarRating.vue'
 import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
 import SongInfoModal from '@/components/common/SongInfoModal.vue'
+import SongSleevePanel from '@/components/common/SongSleevePanel.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { useMusicPlayer } from '@/composables/useMusicPlayer'
@@ -45,6 +47,7 @@ const isSwitchingPlaylist = ref(false)
 const pickerFileIds = ref<string[] | null>(null)
 const pickerSubtitle = ref<string | undefined>(undefined)
 const songInfoTrack = ref<MediaFile | null>(null)
+const showSleevePanel = ref(false)
 const errorMessage = ref('')
 const trackMeta = ref<AudioMetadata | null>(null)
 const artFailed = ref(false)
@@ -412,7 +415,8 @@ onBeforeUnmount(() => {
             {{ errorMessage }}
         </div>
 
-        <div v-else class="mx-auto flex max-w-5xl flex-col gap-6">
+        <div v-else class="mx-auto flex flex-col gap-6 transition-all"
+            :class="showSleevePanel ? 'max-w-7xl' : 'max-w-5xl'">
             <div class="flex items-center justify-between gap-4">
                 <BaseButton @click="goBack">
                     <ArrowLeft class="h-4 w-4" />
@@ -430,6 +434,8 @@ onBeforeUnmount(() => {
                 {{ loadError }}
             </div>
 
+            <div class="grid grid-cols-1 items-start gap-6" :class="showSleevePanel ? 'lg:grid-cols-12' : ''">
+                <div class="flex min-w-0 flex-col gap-6" :class="showSleevePanel ? 'lg:col-span-7' : ''">
             <div class="rounded-3xl border border-gemini-border bg-gemini-card p-8 shadow-sm">
                 <div class="flex flex-col gap-8 sm:flex-row">
                     <div
@@ -497,6 +503,14 @@ onBeforeUnmount(() => {
                                 title="Song Info" aria-label="Song Info"
                                 @click="songInfoTrack = currentTrack()">
                                 <Info class="h-5 w-5" />
+                            </button>
+                            <button type="button"
+                                class="cursor-pointer rounded-xl p-2 transition-colors hover:bg-gemini-surface hover:text-gemini-blue"
+                                :class="showSleevePanel ? 'bg-gemini-blue/10 text-gemini-blue' : 'text-gemini-subtext'"
+                                :aria-pressed="showSleevePanel"
+                                title="Lyrics & Liner Notes" aria-label="Lyrics & Liner Notes"
+                                @click="showSleevePanel = !showSleevePanel">
+                                <BookOpenText class="h-5 w-5" />
                             </button>
 
                             <div class="ml-auto flex items-center gap-2">
@@ -610,6 +624,18 @@ onBeforeUnmount(() => {
                             <Info class="h-4 w-4" />
                         </button>
                     </div>
+                </div>
+            </div>
+                </div>
+
+                <div v-if="showSleevePanel" class="sleeve-panel-column lg:sticky lg:top-8 lg:col-span-5">
+                    <SongSleevePanel
+                        :track="currentTrack()"
+                        :position="position"
+                        :is-playing="isPlaying"
+                        @close="showSleevePanel = false"
+                        @seek="seek"
+                    />
                 </div>
             </div>
         </div>
@@ -740,3 +766,11 @@ onBeforeUnmount(() => {
             @close="songInfoTrack = null" />
     </main>
 </template>
+
+<style scoped>
+@media (min-width: 1024px) {
+    .sleeve-panel-column {
+        height: calc(100vh - 4rem);
+    }
+}
+</style>

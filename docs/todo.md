@@ -41,6 +41,9 @@
 # Music Song Lyrics
 - 7.1 Identify tracks as containing Vocals or instrumental only.
 - 7.2 Fetch and store song lyrics for music tracks
+- 7.2 Liner Notes
+The liner notes, brought back to the song.
+Kapell brings together data from across the open web to show who's behind the song: producers, writers, session players, the studio.
 
 # iphone music player
 - DONE Amperfy iPhone music player and Macos

@@ -312,6 +312,23 @@ export const audioProfiles = sqliteTable('audio_profiles', {
     index('audio_profiles_instrumental_idx').on(table.isInstrumental),
 ])
 
+export type LyricsStatus = 'found' | 'instrumental' | 'not_found' | 'error'
+export type LyricsSource = 'sidecar' | 'embedded' | 'lrclib'
+
+// 3g-2. Cached song lyrics from local sidecars, embedded tags, or LRCLIB (Phase 7.1)
+export const trackLyrics = sqliteTable('track_lyrics', {
+    fileId: text('file_id').primaryKey().references(() => mediaFiles.id, { onDelete: 'cascade' }),
+    status: text('status').$type<LyricsStatus>().notNull(),
+    source: text('source').$type<LyricsSource>(),
+    plainLyrics: text('plain_lyrics'),
+    syncedLyrics: text('synced_lyrics'),
+    lrclibId: integer('lrclib_id'),
+    errorMessage: text('error_message'),
+    fetchedAt: text('fetched_at').notNull(),
+}, (table) => [
+    index('track_lyrics_status_idx').on(table.status),
+])
+
 // 3h. MusicBrainz artist relationship graph (Phase 4)
 export const artistRelations = sqliteTable('artist_relations', {
     id: text('id').primaryKey(),
