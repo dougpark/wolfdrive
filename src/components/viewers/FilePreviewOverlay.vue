@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/preview.css'
-import { ChevronLeft, ChevronRight, Lock, X } from 'lucide-vue-next'
+import { Check, ChevronLeft, ChevronRight, Copy, Eye, FileCode2, Lock, X } from 'lucide-vue-next'
 import FileActionsMenu from '@/components/common/FileActionsMenu.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
 import SubtitlePreview from '@/components/viewers/SubtitlePreview.vue'
 import type { MediaFile } from '@/types/media'
 
@@ -32,8 +33,25 @@ const emit = defineEmits<{
 }>()
 
 const rootEl = ref<HTMLElement | null>(null)
+const markdownViewMode = ref<'preview' | 'raw'>('preview')
+const markdownCopied = ref(false)
 const isKindleDrmFile = computed(() => KINDLE_DRM_EXTENSIONS.has(props.file.extension.toLowerCase()))
 const isSubtitleFile = computed(() => SUBTITLE_EXTENSIONS.has(props.file.extension.toLowerCase()))
+
+watch(() => props.file.id, () => {
+    markdownViewMode.value = 'preview'
+    markdownCopied.value = false
+})
+
+async function copyMarkdownSource() {
+    try {
+        await navigator.clipboard.writeText(props.textContent)
+        markdownCopied.value = true
+        setTimeout(() => { markdownCopied.value = false }, 1800)
+    } catch {
+        // Ignore clipboard denial
+    }
+}
 
 function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') emit('close')
@@ -85,9 +103,46 @@ onMounted(() => {
                 <audio v-else-if="props.file.mediaCategory === 'audio'" :src="`/api/stream/${props.file.id}`" controls
                     class="h-full w-full"></audio>
                 <div v-else-if="props.isMarkdown"
-                    class="markdown-preview-shell h-full overflow-auto overscroll-contain rounded-xl border border-gemini-border bg-gemini-card p-6 shadow-sm md:p-8">
-                    <MdPreview :modelValue="props.textContent" previewTheme="github"
-                        :theme="props.isDark ? 'dark' : 'light'" />
+                    class="flex h-full flex-col overflow-hidden rounded-xl border border-gemini-border bg-gemini-card shadow-sm">
+                    <div class="flex shrink-0 items-center justify-between gap-3 border-b border-gemini-border px-4 py-2.5">
+                        <div class="flex items-center gap-1 rounded-xl bg-gemini-surface p-1 text-xs font-medium">
+                            <BaseButton
+                                class="border-0 px-3 py-1.5 text-xs shadow-none"
+                                :class="markdownViewMode === 'preview'
+                                    ? 'bg-gemini-card text-gemini-blue shadow-xs'
+                                    : 'bg-transparent text-gemini-subtext hover:bg-transparent hover:text-gemini-text'"
+                                @click="markdownViewMode = 'preview'"
+                            >
+                                <Eye class="h-3.5 w-3.5" />
+                                Preview
+                            </BaseButton>
+                            <BaseButton
+                                class="border-0 px-3 py-1.5 text-xs shadow-none"
+                                :class="markdownViewMode === 'raw'
+                                    ? 'bg-gemini-card text-gemini-blue shadow-xs'
+                                    : 'bg-transparent text-gemini-subtext hover:bg-transparent hover:text-gemini-text'"
+                                @click="markdownViewMode = 'raw'"
+                            >
+                                <FileCode2 class="h-3.5 w-3.5" />
+                                Raw
+                            </BaseButton>
+                        </div>
+                        <BaseButton class="px-3 py-1.5 text-xs" @click="copyMarkdownSource">
+                            <Check v-if="markdownCopied" class="h-3.5 w-3.5 text-gemini-blue" />
+                            <Copy v-else class="h-3.5 w-3.5" />
+                            {{ markdownCopied ? 'Copied' : 'Copy raw' }}
+                        </BaseButton>
+                    </div>
+                    <div v-if="props.isTextLoading" class="min-h-0 flex-1 overflow-auto p-6 text-sm text-gemini-subtext">
+                        Loading preview...
+                    </div>
+                    <pre v-else-if="markdownViewMode === 'raw'"
+                        class="min-h-0 flex-1 overflow-auto overscroll-contain p-6 font-mono text-sm leading-relaxed text-gemini-text whitespace-pre-wrap">{{ props.textContent }}</pre>
+                    <div v-else
+                        class="markdown-preview-shell min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8">
+                        <MdPreview :modelValue="props.textContent" previewTheme="github"
+                            :theme="props.isDark ? 'dark' : 'light'" />
+                    </div>
                 </div>
                 <SubtitlePreview v-else-if="isSubtitleFile" :content="props.textContent"
                     :is-loading="props.isTextLoading" />
