@@ -59,6 +59,23 @@ async function copyMarkdownSource() {
     }
 }
 
+function handleMarkdownClick(event: MouseEvent) {
+    const target = event.target as HTMLElement | null
+    const anchor = target?.closest('a[href]') as HTMLAnchorElement | null
+    if (!anchor) return
+    const href = anchor.getAttribute('href') || ''
+    if (!href || href.startsWith('#')) return
+
+    if (href.includes('/open-attachment?')) {
+        event.preventDefault()
+        // Same-origin tab without noopener so Esc / X (window.close()) closes the tab cleanly
+        window.open(anchor.href, '_blank')
+    } else if (/^https?:\/\//i.test(href)) {
+        event.preventDefault()
+        window.open(anchor.href, '_blank', 'noopener,noreferrer')
+    }
+}
+
 function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') emit('close')
     else if (event.key === 'ArrowLeft') emit('previous')
@@ -145,7 +162,8 @@ onMounted(() => {
                     <pre v-else-if="markdownViewMode === 'raw'"
                         class="min-h-0 flex-1 overflow-auto overscroll-contain p-6 font-mono text-sm leading-relaxed text-gemini-text whitespace-pre-wrap">{{ props.textContent }}</pre>
                     <div v-else
-                        class="markdown-preview-shell min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8">
+                        class="markdown-preview-shell min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8"
+                        @click="handleMarkdownClick">
                         <MdPreview :modelValue="renderedMarkdown" previewTheme="github"
                             :theme="props.isDark ? 'dark' : 'light'" />
                     </div>
