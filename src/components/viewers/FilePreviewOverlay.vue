@@ -4,11 +4,13 @@ import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/preview.css'
 import { ChevronLeft, ChevronRight, Lock, X } from 'lucide-vue-next'
 import FileActionsMenu from '@/components/common/FileActionsMenu.vue'
+import SubtitlePreview from '@/components/viewers/SubtitlePreview.vue'
 import type { MediaFile } from '@/types/media'
 
 const EpubPreview = defineAsyncComponent(() => import('@/components/viewers/EpubPreview.vue'))
 
 const KINDLE_DRM_EXTENSIONS = new Set(['azw', 'azw3'])
+const SUBTITLE_EXTENSIONS = new Set(['srt', 'vtt'])
 
 const props = defineProps<{
     file: MediaFile
@@ -31,6 +33,7 @@ const emit = defineEmits<{
 
 const rootEl = ref<HTMLElement | null>(null)
 const isKindleDrmFile = computed(() => KINDLE_DRM_EXTENSIONS.has(props.file.extension.toLowerCase()))
+const isSubtitleFile = computed(() => SUBTITLE_EXTENSIONS.has(props.file.extension.toLowerCase()))
 
 function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') emit('close')
@@ -86,6 +89,8 @@ onMounted(() => {
                     <MdPreview :modelValue="props.textContent" previewTheme="github"
                         :theme="props.isDark ? 'dark' : 'light'" />
                 </div>
+                <SubtitlePreview v-else-if="isSubtitleFile" :content="props.textContent"
+                    :is-loading="props.isTextLoading" />
                 <pre v-else-if="props.isText"
                     class="h-full overflow-auto overscroll-contain rounded-xl bg-gemini-surface p-4 font-mono text-sm text-gemini-text whitespace-pre-wrap">{{ props.isTextLoading ? 'Loading preview...' : props.textContent }}</pre>
                 <EpubPreview v-else-if="props.file.mediaCategory === 'epub'" :url="`/api/stream/${props.file.id}`"

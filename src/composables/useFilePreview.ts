@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { MediaFile } from '@/types/media'
 
-const TEXT_EXTENSIONS = ['md', 'markdown', 'txt', 'json', 'csv', 'log', 'xml', 'yaml', 'yml']
+const TEXT_EXTENSIONS = ['md', 'markdown', 'txt', 'json', 'csv', 'log', 'xml', 'yaml', 'yml', 'srt', 'vtt', 'lrc']
 
 function isTextFile(file: MediaFile) {
     return file.mimeType?.startsWith('text/') || TEXT_EXTENSIONS.includes(file.extension.toLowerCase())

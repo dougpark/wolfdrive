@@ -39,8 +39,8 @@
 - 6.1 link to albums on online shopping like Amazon mp3 to purchase non-DRM songs
 
 # Music Song Lyrics
-- 7.1 Identify tracks as containing Vocals or instrumental only.
-- 7.2 Fetch and store song lyrics for music tracks
+- DONE 7.1 Identify tracks as containing Vocals or instrumental only.
+- DONE 7.2 Fetch and store song lyrics for music tracks
 - 7.2 Liner Notes
 The liner notes, brought back to the song.
 Kapell brings together data from across the open web to show who's behind the song: producers, writers, session players, the studio.
