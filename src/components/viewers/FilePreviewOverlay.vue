@@ -159,8 +159,10 @@ onMounted(() => {
                     <div v-if="props.isTextLoading" class="min-h-0 flex-1 overflow-auto p-6 text-sm text-gemini-subtext">
                         Loading preview...
                     </div>
-                    <pre v-else-if="markdownViewMode === 'raw'"
-                        class="min-h-0 flex-1 overflow-auto overscroll-contain p-6 font-mono text-sm leading-relaxed text-gemini-text whitespace-pre-wrap">{{ props.textContent }}</pre>
+                    <div v-else-if="markdownViewMode === 'raw'"
+                        class="min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8">
+                        <pre class="mx-auto max-w-4xl font-mono text-sm leading-relaxed text-gemini-text whitespace-pre-wrap">{{ props.textContent }}</pre>
+                    </div>
                     <div v-else
                         class="markdown-preview-shell min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8"
                         @click="handleMarkdownClick">
@@ -225,7 +227,9 @@ onMounted(() => {
 
 .markdown-preview-shell :deep(.md-editor-preview) {
     box-sizing: border-box;
+    width: 100%;
     max-width: 920px;
+    margin: 0 auto;
     min-height: 100%;
     padding: 0;
     color: var(--color-gemini-text);
