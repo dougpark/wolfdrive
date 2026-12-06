@@ -82,7 +82,13 @@ const fileLoadError = ref('')
 const hasLoadedOnce = ref(false)
 const searchQuery = ref('')
 const defaultFilterPaused = ref(false)
+const isDefaultFilterBarOpen = ref(false)
 const activeDefaultFilter = computed(() => defaultFilterPaused.value ? null : props.defaultFilter?.trim() || null)
+const defaultFilterToggleTitle = computed(() => {
+    if (!props.defaultFilter?.trim()) return 'Set default filter'
+    if (defaultFilterPaused.value) return `Default filter paused: ${props.defaultFilter}`
+    return `Default filter active: ${props.defaultFilter}`
+})
 const isSearchHelpOpen = ref(false)
 const searchBoxRef = ref<HTMLElement | null>(null)
 const selectedFilter = ref<string>('all')
@@ -401,6 +407,7 @@ watch(
     () => [props.categoryId, props.categorySlug],
     () => {
         defaultFilterPaused.value = false
+        isDefaultFilterBarOpen.value = false
         selectedFilter.value = 'all'
         deselectAll()
         savedScrollTop = 0
@@ -470,6 +477,7 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
 
 onActivated(() => {
     defaultFilterPaused.value = false
+    isDefaultFilterBarOpen.value = false
     if (!scrollParentRef.value) scrollParentRef.value = findScrollParent(rootEl.value)
     if (scrollParentRef.value) scrollParentRef.value.scrollTop = savedScrollTop
     nextTick(updateScrollMargin)
@@ -599,9 +607,10 @@ onBeforeUnmount(() => {
             <div class="sticky top-0 z-10 bg-gemini-bg pb-2">
                 <div ref="aboveListEl">
                     <!-- Top Bar: Title, Search & View Toggles -->
-                    <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 mb-8">
+                    <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4"
+                        :class="categoryId && isDefaultFilterBarOpen ? 'mb-3' : 'mb-8'">
 
-                        <div class="flex flex-1 items-center gap-4 min-w-0">
+                        <div class="flex flex-1 items-center gap-3 min-w-0">
                             <h1 v-if="showHeader"
                                 class="shrink-0 text-xl font-semibold tracking-tight text-gemini-text">
                                 {{ viewLabel }}
@@ -665,6 +674,20 @@ onBeforeUnmount(() => {
                                     </div>
                                 </div>
                             </div>
+
+                            <button v-if="categoryId" type="button"
+                                :aria-label="defaultFilterToggleTitle"
+                                :title="defaultFilterToggleTitle"
+                                :aria-expanded="isDefaultFilterBarOpen"
+                                class="relative shrink-0 cursor-pointer rounded-xl border p-3 transition-colors"
+                                :class="isDefaultFilterBarOpen || activeDefaultFilter
+                                    ? 'border-gemini-blue/40 bg-gemini-surface text-gemini-blue'
+                                    : 'border-gemini-border bg-gemini-card text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'"
+                                @click="isDefaultFilterBarOpen = !isDefaultFilterBarOpen">
+                                <Filter class="h-4 w-4" />
+                                <span v-if="activeDefaultFilter"
+                                    class="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-gemini-blue" />
+                            </button>
                         </div>
 
                         <div class="flex flex-wrap items-center gap-2 self-end sm:self-auto">
@@ -699,7 +722,7 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
 
-                    <div v-if="categoryId" class="mb-4 flex flex-wrap items-center gap-2 text-sm text-gemini-subtext">
+                    <div v-if="categoryId && isDefaultFilterBarOpen" class="mb-4 flex flex-wrap items-center gap-2 text-sm text-gemini-subtext">
                         <template v-if="defaultFilter">
                             <span>{{ defaultFilterPaused ? 'Default filter paused:' : 'Default filter:' }}</span>
                             <code class="rounded-xl bg-gemini-surface px-3 py-2 text-gemini-text break-all">{{ defaultFilter }}</code>

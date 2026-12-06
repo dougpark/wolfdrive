@@ -42,7 +42,7 @@
 ## Default category view filters
 - Edit a category in Manage Categories to save an optional default view filter using the same syntax as file search.
 - For example, `-path:"/Attachments/" AND -path:"/images/"` excludes paths containing those folder names. Path matching is a substring match; use the actual folder names and separators in your library.
-- In a category view, pause or resume the default filter beside the search box, or choose Edit filter to change it. The filter is enabled again when you return to the view.
+- In a category view, click the filter icon next to the search box to show or hide the default filter bar, where you can pause/resume the filter or choose Edit filter to change it. The filter is enabled again when you return to the view.
 - The default and the search box are combined with AND. The filter affects the displayed list, matching count, and select-all batch actions, not the underlying files or category assignments.
 
 # UI Settings - Storage & Media Directories
