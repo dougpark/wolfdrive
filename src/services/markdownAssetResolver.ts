@@ -12,6 +12,8 @@ const ASSET_MIME_BY_EXT: Record<string, string> = {
     '.avif': 'image/avif',
     '.bmp': 'image/bmp',
     '.ico': 'image/x-icon',
+    '.heic': 'image/heic',
+    '.heif': 'image/heif',
     // Previewable documents
     '.pdf': 'application/pdf',
     '.md': 'text/markdown; charset=utf-8',
@@ -64,6 +66,8 @@ const ALLOWED_IMAGE_EXTENSIONS = new Set([
     '.avif',
     '.bmp',
     '.ico',
+    '.heic',
+    '.heif',
 ])
 
 function isWithinRoot(rootPath: string, candidatePath: string): boolean {
@@ -91,12 +95,14 @@ export function isDownloadOnlyAsset(filePath: string): boolean {
     return DOWNLOAD_ONLY_EXTENSIONS.has(extname(filePath).toLowerCase())
 }
 
+const ASSET_SUBFOLDERS = ['Attachments', 'attachments', 'Images', 'images'] as const
+
 /**
  * Resolves an Obsidian/Markdown local asset reference (image, PDF, Office/iWork doc, etc.)
  * relative to `mdFilePath`, strictly confined within `rootDirPath`:
  * 1. Same folder as the `.md` file
- * 2. `Attachments/` (or `attachments/`) folder at the same level as the `.md` file
- * 3. Root directory and root `Attachments/` (or `attachments/`) fallback
+ * 2. `Attachments/`, `attachments/`, `Images/`, or `images/` at the same level as the `.md` file
+ * 3. Root directory and root `Attachments/` / `Images/` fallback
  */
 export function resolveMarkdownAssetPath(
     mdFilePath: string,
@@ -125,17 +131,17 @@ export function resolveMarkdownAssetPath(
     const candidates = [
         // 1. Same folder as the .md file (handles both "file.pdf" and "sub/file.pdf")
         resolve(mdDir, normalizedRef),
-        // 2. Sibling Attachments / attachments folder at the same level as the .md file
-        resolve(mdDir, 'Attachments', normalizedRef),
-        resolve(mdDir, 'attachments', normalizedRef),
-        resolve(mdDir, 'Attachments', fileNameOnly),
-        resolve(mdDir, 'attachments', fileNameOnly),
+        // 2. Sibling Attachments / Images folders at the same level as the .md file
+        ...ASSET_SUBFOLDERS.flatMap((dir) => [
+            resolve(mdDir, dir, normalizedRef),
+            resolve(mdDir, dir, fileNameOnly),
+        ]),
         // 3. Vault / scan directory root fallback
         resolve(rootAbs, normalizedRef),
-        resolve(rootAbs, 'Attachments', normalizedRef),
-        resolve(rootAbs, 'attachments', normalizedRef),
-        resolve(rootAbs, 'Attachments', fileNameOnly),
-        resolve(rootAbs, 'attachments', fileNameOnly),
+        ...ASSET_SUBFOLDERS.flatMap((dir) => [
+            resolve(rootAbs, dir, normalizedRef),
+            resolve(rootAbs, dir, fileNameOnly),
+        ]),
     ]
 
     const seen = new Set<string>()

@@ -1,4 +1,4 @@
-const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$/i
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico|heic|heif)$/i
 const PREVIEWABLE_DOC_EXT_RE = /\.(?:pdf|md|markdown|txt|srt|vtt|epub)$/i
 const DOWNLOADABLE_DOC_EXT_RE = /\.(?:key|numbers|pages|docx?|xlsx?|pptx?|odt|ods|odp|rtf|csv)$/i
 const EXTERNAL_URL_RE = /^(?:https?:|mailto:|tel:|data:|blob:|#|\/\/|\/api\/|\/preview\/)/i

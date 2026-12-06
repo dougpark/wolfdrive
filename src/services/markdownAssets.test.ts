@@ -10,16 +10,21 @@ let tempDir: string
 beforeAll(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'wolfdrive-md-assets-test-'))
     mkdirSync(join(tempDir, 'vault', 'Notes', 'Attachments'), { recursive: true })
+    mkdirSync(join(tempDir, 'vault', 'Notes', 'images'), { recursive: true })
     mkdirSync(join(tempDir, 'vault', 'Attachments'), { recursive: true })
+    mkdirSync(join(tempDir, 'vault', 'images'), { recursive: true })
     mkdirSync(join(tempDir, 'outside'), { recursive: true })
 
     writeFileSync(join(tempDir, 'vault', 'Notes', 'my-note.md'), '# Note')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'local.png'), 'png')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Pasted image 1.png'), 'png')
+    writeFileSync(join(tempDir, 'vault', 'Notes', 'images', 'apple-note-photo.jpg'), 'jpg')
+    writeFileSync(join(tempDir, 'vault', 'Notes', 'images', 'E28DE996.heic'), 'heic')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Manual.pdf'), '%PDF-1.4')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Slides.key'), 'keynote')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'Attachments', 'Budget.numbers'), 'numbers')
     writeFileSync(join(tempDir, 'vault', 'Attachments', 'root-att.jpg'), 'jpg')
+    writeFileSync(join(tempDir, 'vault', 'images', 'root-img.png'), 'png')
     writeFileSync(join(tempDir, 'outside', 'secret.png'), 'nope')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'secret.txt'), 'not-an-image')
     writeFileSync(join(tempDir, 'vault', 'Notes', 'script.sh'), '#!/bin/sh')
@@ -37,6 +42,7 @@ describe('rewriteMarkdownImageLinks', () => {
             '![[diagram.webp|System Diagram]]',
             '![[Other Note]]',
             '![Local](local.png)',
+            '![Apple HEIC](images/E28DE996.heic)',
             '![Encoded](Attachments/Pasted%20image%201.png)',
             '![External](https://example.com/pic.png)',
             'Inline `![[code-ignore.png]]` stays untouched.',
@@ -50,6 +56,7 @@ describe('rewriteMarkdownImageLinks', () => {
         expect(out).toContain('![System Diagram](/api/files/file_123/asset?ref=diagram.webp)')
         expect(out).toContain('![[Other Note]]')
         expect(out).toContain('![Local](/api/files/file_123/asset?ref=local.png)')
+        expect(out).toContain('![Apple HEIC](/api/files/file_123/asset?ref=images%2FE28DE996.heic)')
         expect(out).toContain('![Encoded](/api/files/file_123/asset?ref=Attachments%2FPasted%20image%201.png)')
         expect(out).toContain('![External](https://example.com/pic.png)')
         expect(out).toContain('Inline `![[code-ignore.png]]` stays untouched.')
@@ -88,8 +95,17 @@ describe('resolveMarkdownImagePath & resolveMarkdownAssetPath', () => {
         expect(resolveMarkdownImagePath(mdPath, vaultRoot, 'Pasted image 1.png'))
             .toBe(join(vaultRoot, 'Notes', 'Attachments', 'Pasted image 1.png'))
 
+        expect(resolveMarkdownImagePath(mdPath, vaultRoot, 'apple-note-photo.jpg'))
+            .toBe(join(vaultRoot, 'Notes', 'images', 'apple-note-photo.jpg'))
+
+        expect(resolveMarkdownImagePath(mdPath, vaultRoot, 'images/E28DE996.heic'))
+            .toBe(join(vaultRoot, 'Notes', 'images', 'E28DE996.heic'))
+
         expect(resolveMarkdownImagePath(mdPath, vaultRoot, 'root-att.jpg'))
             .toBe(join(vaultRoot, 'Attachments', 'root-att.jpg'))
+
+        expect(resolveMarkdownImagePath(mdPath, vaultRoot, 'root-img.png'))
+            .toBe(join(vaultRoot, 'images', 'root-img.png'))
 
         expect(resolveMarkdownAssetPath(mdPath, vaultRoot, 'Manual.pdf'))
             .toBe(join(vaultRoot, 'Notes', 'Attachments', 'Manual.pdf'))

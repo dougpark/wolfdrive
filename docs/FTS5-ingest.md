@@ -1,0 +1,25 @@
+Since your music ingestion is already dialed in, you can treat the rest of WolfDrive as a two-stage content ingestion pipeline running on AIStation (bun:sqlite + SQLite FTS5 + Ollama):
+1. Fast Pass (Deterministic & Zero-LLM): Walk the files/records, hash/stat to skip unchanged items, extract real text/metadata, and populate SQLite FTS5 so full-text search works immediately.
+2. Enrichment Pass (Async / Queued via Ollama): Generate embeddings (bge-m3 or embeddinggemma-2) for "See Also" similarity and use gemma4:12b for summaries, tags, and cross-document link suggestions on items that actually benefit from semantic analysis.
+1. Core Ingestion State & Idempotency (Shared Across All Non-Music Types)
+Before touching individual formats, give non-music items a single content-aware ingestion record keyed by path/ID plus a content fingerprint (mtime_ms + size or sha256):
+• Skip unchanged items: If the fingerprint matches what is already indexed and parser_version hasn't bumped, skip extraction and FTS5 updates completely.
+• Keep raw text + FTS5 separate from UI metadata: Store extracted plain text/markdown in an ingested_content table and index it in an items_fts virtual table (porter unicode61) so search stays fast even as your document, note, book, and journal counts grow.
+2. Per-Category Ingestion Plan (Excluding Music)
+A. Documents (MD, PDF, TXT, etc.)
+• Markdown (.md, including Obsidian notes): Parse YAML/frontmatter cleanly (without writing whitespace-sensitive config yourself—use a standard parser) for tags/dates/titles, strip heavy syntax noise for clean search text, extract [[wiki-links]] and markdown links into a document_links table (great for surfacing backlinks and missing link candidates alongside AI "See Also"), and map local attachment paths (/_assets/... or relative images) to your attachment view.
+• PDFs (including ScanSnap OCR'd PDFs): Extract the embedded text layer via unpdf or pdftotext (Bun.spawn) rather than re-running OCR, pull basic PDF metadata (title, author, page count), and index full text into items_fts. If a PDF has near-zero extracted text (an older un-OCR'd scan), flag it as needs_ocr rather than stalling the batch.
+B. Books (EPUB, PDF books, etc.)
+• Metadata + Table of Contents + Sample/Summary Text: Extract title, author, series, publication date, ISBN/identifier, and chapter/TOC headings (using epub.js / archive parsing for EPUBs and PDF metadata/outline for book PDFs).
+• Indexing scope: Index metadata, TOC headings, and an extracted text sample/synopsis into items_fts and embeddings so books show up in search and "See Also" without bloating your database with 500-page raw dumps—while keeping full reading position and highlights in your reader tables.
+C. Notes & Journals (AppleNotes, DayOne, and Archive)
+• Structured entry extraction: Normalize each note or journal entry into a consistent record (source, external_id, title, created_at, location if present in journal metadata, tags, and clean body_text).
+• FTS5 + Semantic "See Also": Push body_text into items_fts and generate embeddings for entries above a minimal length threshold (skipping tiny 3-word status lines unless they have tags) so "See Also" can bridge a note, a PDF, and a journal entry on the same topic.
+D. Photos, Videos & Home Videos
+• Metadata first, selective AI second: Extract EXIF/ffprobe metadata (DateTimeOriginal, camera/lens/resolution, duration, GPS if present) and compute perceptual hashes (pHash/dHash) during the fast pass to spot exact/near duplicates in Archive or Photos.
+• Skip bulk LLM captioning on huge archives: With large photo/video counts, running vision/LLM passes on every single file is slow and noisy. Target vision/LLM tagging selectively—such as newly added items, specific folders/albums, or thumbnails for videos—rather than re-captioning static historical archives.
+3. Building "See Also" & Link Suggestions with Local Ollama
+Once text extraction is in place, your "See Also" pipeline mirrors your playlist similarity logic:
+1. Embed a concise representation: Build a clean text payload per item (title + tags + summary/headings + first N chars of body) and embed it via Ollama (bge-m3 or embeddinggemma-2). Store vectors in SQLite (BLOB for straightforward cosine similarity in Bun, or sqlite-vec if you want native SQL vector queries).
+2. Query-time "See Also" + Optional gemma4:12b Link Rationale: When viewing a document or note, pull the top 5–8 nearest neighbors across other categories/folders first (cross-silo discovery is where "See Also" shines most). Only when you click "Suggest Links / Why Related" (or in a small on-demand batch), pass the current item and top candidates to gemma4:12b to return concise reasons why they connect and suggested tags—keeping background ingestion fast and deterministic.
+Do you want to tackle Documents (MD + PDF + FTS5) first as a concrete vertical slice in Bun/SQLite, or start with a different category like DayOne or AppleNotes?

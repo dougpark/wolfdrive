@@ -75,6 +75,7 @@ import { createArtworkGenerator, DEFAULT_COVER_GEN_URL } from './services/artwor
 import { createVocalAnalyzer, DEFAULT_VOCAL_ANALYZER_URL } from './services/vocalAnalyzer'
 import { createLyricsFetcher } from './services/lyricsFetcher'
 import { getAssetMimeType, isDownloadOnlyAsset, resolveMarkdownAssetPath } from './services/markdownAssetResolver'
+import { createHeicConverter, isHeicPath } from './services/heicConverter'
 
 const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL
     ? process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')
@@ -1015,6 +1016,8 @@ app.get('/api/files/:id', async (c) => {
     return c.json({ ...file, category })
 })
 
+const heicConverter = createHeicConverter()
+
 async function resolveMarkdownAttachmentForFile(userId: string, fileId: string, ref: string) {
     const [row] = await db
         .select({
@@ -1086,6 +1089,18 @@ app.get('/api/files/:id/asset', async (c) => {
     const assetFile = Bun.file(resolved.resolvedPath)
     if (!(await assetFile.exists())) {
         return c.json({ error: 'Attachment not found' }, 404)
+    }
+
+    if (!forceDownload && isHeicPath(resolved.resolvedPath)) {
+        const jpegPath = await heicConverter.convertToJpeg(resolved.resolvedPath)
+        if (jpegPath) {
+            return new Response(Bun.file(jpegPath), {
+                headers: {
+                    'Content-Type': 'image/jpeg',
+                    'Cache-Control': 'private, max-age=3600',
+                },
+            })
+        }
     }
 
     const filename = basename(resolved.resolvedPath).replace(/["\r\n]/g, '')
@@ -1871,6 +1886,20 @@ app.get('/api/stream/:id', async (c) => {
     const diskFile = Bun.file(file.path)
     if (!(await diskFile.exists())) {
         return c.json({ error: 'File is no longer available' }, 404)
+    }
+
+    const forceDownload = c.req.query('download') === '1' || c.req.query('download') === 'true'
+    if (!forceDownload && isHeicPath(file.path)) {
+        const jpegPath = await heicConverter.convertToJpeg(file.path)
+        if (jpegPath) {
+            return new Response(Bun.file(jpegPath), {
+                headers: {
+                    'Content-Type': 'image/jpeg',
+                    'Content-Disposition': contentDisposition(file.filename.replace(/\.heic$/i, '.jpg').replace(/\.heif$/i, '.jpg')),
+                    'Cache-Control': 'private, max-age=3600',
+                },
+            })
+        }
     }
 
     return new Response(diskFile, {

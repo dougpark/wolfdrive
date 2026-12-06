@@ -110,7 +110,7 @@ function handleKeydown(event: KeyboardEvent) {
 
 function downloadFile() {
     const link = document.createElement('a')
-    link.href = streamUrl.value
+    link.href = `${streamUrl.value}?download=1`
     link.download = props.file.filename
     document.body.append(link)
     link.click()

@@ -5,8 +5,16 @@
 - store in browser local storage
 - remove token from /dashboard/?token=...
 
-# AI Summary
-- list document types to process
+# Files
+- share a file link through the action menu
+- what kind of landing page should be shown for shared files, open in browser or allow download. all local lan, no internet access other than TailScale. 
+
+# Book Collections
+- Add books to collections, show collections at top of book view, all Add, Update, and Remove actions should be reflected in the UI. seems similar to existing Tag system. Or a saved search mechanism.
+
+# AI Index and Ingest
+- FTS5 and Ollama ingest
+- see /docs/FTS5-ingest.md
 
 # Kindle reader
 - NOPE read encrypted Kindle books

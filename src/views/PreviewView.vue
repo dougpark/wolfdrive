@@ -29,7 +29,7 @@ const {
 
 function inferCategoryFromExt(ext: string): MediaFile['mediaCategory'] {
     const lower = ext.toLowerCase()
-    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico'].includes(lower)) return 'image'
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico', 'heic', 'heif'].includes(lower)) return 'image'
     if (lower === 'pdf') return 'pdf'
     if (lower === 'epub') return 'epub'
     if (['md', 'markdown', 'txt', 'srt', 'vtt'].includes(lower)) return 'document'
