@@ -14,6 +14,7 @@ import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
 import SongInfoModal from '@/components/common/SongInfoModal.vue'
 import FilePreviewOverlay from '@/components/viewers/FilePreviewOverlay.vue'
 import StarRating from '@/components/common/StarRating.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
 import { getRating, isRatingTag, setRating } from '@/composables/useFileRating'
 import { useCategories } from '@/composables/useCategories'
 import type { MediaFile } from '@/types/media'
@@ -28,11 +29,13 @@ const props = withDefaults(defineProps<{
     categoryId?: string
     categorySlug?: string
     categoryLabel?: string
+    defaultFilter?: string | null
     scopeTagIds?: string[]
 }>(), {
     categoryId: undefined,
     categorySlug: undefined,
     categoryLabel: undefined,
+    defaultFilter: null,
     scopeTagIds: () => [],
 })
 
@@ -75,8 +78,11 @@ const categoryCounts = ref<Record<string, number>>({})
 /** Total rows matching the current query, ignoring the 1000-row cap on `files`. */
 const totalMatchCount = ref(0)
 const isLoading = ref(true)
+const fileLoadError = ref('')
 const hasLoadedOnce = ref(false)
 const searchQuery = ref('')
+const defaultFilterPaused = ref(false)
+const activeDefaultFilter = computed(() => defaultFilterPaused.value ? null : props.defaultFilter?.trim() || null)
 const isSearchHelpOpen = ref(false)
 const searchBoxRef = ref<HTMLElement | null>(null)
 const selectedFilter = ref<string>('all')
@@ -175,6 +181,7 @@ const currentBatchFilter = computed<BatchFilterPayload>(() => {
             ? selectedFilter.value
             : null,
         search: searchQuery.value.trim() || null,
+        defaultFilter: activeDefaultFilter.value,
         tagIds: scopedTags.length ? scopedTags : undefined,
         excludeTagIds: excludedTagIds.value.size ? [...excludedTagIds.value] : undefined,
         tagMode: tagMatchMode.value,
@@ -271,8 +278,12 @@ async function fetchStats() {
     }
 }
 
+let filesRequestId = 0
 async function fetchFiles() {
+    const requestId = ++filesRequestId
     isLoading.value = true
+    fileLoadError.value = ''
+    selectAllMatching.value = false
     try {
         const params = new URLSearchParams()
         if (props.categoryId) {
@@ -288,6 +299,7 @@ async function fetchFiles() {
             params.append('directoryId', selectedDirectoryId.value)
         }
         if (searchQuery.value.trim()) params.append('search', searchQuery.value.trim())
+        if (activeDefaultFilter.value) params.append('defaultFilter', activeDefaultFilter.value)
         const scopedTagIds = new Set([...props.scopeTagIds, ...selectedTagIds.value])
         if (scopedTagIds.size) {
             params.append('tags', [...scopedTagIds].join(','))
@@ -301,7 +313,10 @@ async function fetchFiles() {
         params.append('limit', '1000')
 
         const res = await fetch(`/api/files?${params.toString()}`)
-        files.value = res.ok ? await res.json() : []
+        if (!res.ok) throw new Error(`File request failed: ${res.status}`)
+        const loadedFiles: MediaFile[] = await res.json()
+        if (requestId !== filesRequestId) return
+        files.value = loadedFiles
         totalMatchCount.value = Number(res.headers.get('X-Total-Count') ?? files.value.length)
         emit('files-loaded', files.value)
         // Drop selections for files no longer in the result set (filter/search changed).
@@ -310,10 +325,15 @@ async function fetchFiles() {
         const visibleIds = new Set(files.value.map((f) => f.id))
         selectedFileIds.value = new Set([...selectedFileIds.value].filter((id) => visibleIds.has(id)))
     } catch (err) {
-        console.error('Failed to load files:', err)
+        if (requestId === filesRequestId) {
+            console.error('Failed to load files:', err)
+            fileLoadError.value = 'Unable to load files. Try changing the filter or reloading the page.'
+        }
     } finally {
-        isLoading.value = false
-        hasLoadedOnce.value = true
+        if (requestId === filesRequestId) {
+            isLoading.value = false
+            hasLoadedOnce.value = true
+        }
     }
 }
 
@@ -380,6 +400,7 @@ function clearSearch() {
 watch(
     () => [props.categoryId, props.categorySlug],
     () => {
+        defaultFilterPaused.value = false
         selectedFilter.value = 'all'
         deselectAll()
         savedScrollTop = 0
@@ -387,6 +408,11 @@ watch(
         fetchFiles()
     },
 )
+
+watch(activeDefaultFilter, () => {
+    deselectAll()
+    fetchFiles()
+})
 
 watch(() => props.scopeTagIds, () => {
     fetchStats()
@@ -443,6 +469,7 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
 }
 
 onActivated(() => {
+    defaultFilterPaused.value = false
     if (!scrollParentRef.value) scrollParentRef.value = findScrollParent(rootEl.value)
     if (scrollParentRef.value) scrollParentRef.value.scrollTop = savedScrollTop
     nextTick(updateScrollMargin)
@@ -672,6 +699,20 @@ onBeforeUnmount(() => {
                         </div>
                     </div>
 
+                    <div v-if="categoryId" class="mb-4 flex flex-wrap items-center gap-2 text-sm text-gemini-subtext">
+                        <template v-if="defaultFilter">
+                            <span>{{ defaultFilterPaused ? 'Default filter paused:' : 'Default filter:' }}</span>
+                            <code class="rounded-xl bg-gemini-surface px-3 py-2 text-gemini-text break-all">{{ defaultFilter }}</code>
+                            <BaseButton :aria-label="defaultFilterPaused ? 'Resume default filter' : 'Pause default filter'"
+                                @click="defaultFilterPaused = !defaultFilterPaused">
+                                {{ defaultFilterPaused ? 'Resume' : 'Pause' }}
+                            </BaseButton>
+                        </template>
+                        <BaseButton @click="router.push({ path: '/categories', query: { edit: categoryId } })">
+                            {{ defaultFilter ? 'Edit filter' : 'Set default filter' }}
+                        </BaseButton>
+                    </div>
+
                     <!-- Quick media-type filters for the unfiltered Files view -->
                     <div v-if="showFilters" class="mb-3 flex items-center gap-2 overflow-x-auto pb-4 no-scrollbar">
                         <button v-for="filter in MEDIA_FILTERS" :key="filter.id" type="button"
@@ -690,7 +731,7 @@ onBeforeUnmount(() => {
                     </div>
 
                     <!-- Batch Action Bar -->
-                    <div v-if="selectedFileIds.size > 0"
+                    <div v-if="selectedFileIds.size > 0 && !isLoading && !fileLoadError"
                         class="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5">
                         <div class="flex flex-wrap items-center gap-2 text-sm">
                             <span class="font-medium text-gemini-blue">
@@ -740,6 +781,7 @@ onBeforeUnmount(() => {
 
             <!-- Contextual Count Subheader -->
             <div ref="belowStickyEl">
+                <p v-if="fileLoadError" role="alert" class="mb-4 text-sm text-gemini-subtext">{{ fileLoadError }}</p>
                 <div class="flex items-center justify-between text-xs text-gemini-subtext mb-5 px-1 font-medium">
                     <div>
                         <span v-if="searchQuery.trim()">
@@ -798,7 +840,7 @@ onBeforeUnmount(() => {
                     class="group relative bg-gemini-card border border-gemini-border hover:border-gemini-blue rounded-xl p-4 transition-all duration-200 hover:shadow-md cursor-pointer flex flex-col justify-between"
                     :class="selectedFileIds.has(file.id) ? 'border-gemini-blue bg-gemini-blue/5' : ''"
                     @dblclick="handlePreview(file, files)">
-                    <input type="checkbox" :checked="selectedFileIds.has(file.id)"
+                    <input type="checkbox" :checked="selectedFileIds.has(file.id)" :disabled="isLoading || !!fileLoadError"
                         class="absolute left-3 top-3 z-10 h-4 w-4 cursor-pointer accent-gemini-blue"
                         :aria-label="`Select ${file.filename}`" @click.stop="handleFileCheckboxClick(file.id, idx, $event)" />
                     <div
@@ -828,7 +870,7 @@ onBeforeUnmount(() => {
                 <div
                     class="flex items-center justify-between border-b border-gemini-border bg-gemini-surface/60 px-5 py-2 text-xs font-medium text-gemini-subtext">
                     <div class="flex min-w-0 flex-1 items-center gap-3.5 pr-4">
-                        <input type="checkbox" :checked="isAllSelected" :indeterminate="isPartiallySelected"
+                        <input type="checkbox" :checked="isAllSelected" :indeterminate="isPartiallySelected" :disabled="isLoading || !!fileLoadError"
                             class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue" aria-label="Select all"
                             @click="isAllSelected ? deselectAll() : selectAll()" />
                         <button type="button"
@@ -866,7 +908,7 @@ onBeforeUnmount(() => {
                         :style="{ transform: `translateY(${row.item.start - scrollMarginPx}px)` }"
                         @dblclick="handlePreview(row.file, files)">
                         <div class="flex items-center gap-3.5 min-w-0 flex-1 pr-4">
-                            <input type="checkbox" :checked="selectedFileIds.has(row.file.id)"
+                            <input type="checkbox" :checked="selectedFileIds.has(row.file.id)" :disabled="isLoading || !!fileLoadError"
                                 class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue"
                                 :aria-label="`Select ${row.file.filename}`"
                                 @click.stop="handleFileCheckboxClick(row.file.id, row.item.index, $event)" />

@@ -7,7 +7,7 @@ import { useMediaProgress } from '@/composables/useMediaProgress'
 import type { MediaFile } from '@/types/media'
 
 const route = useRoute()
-const { allCategories, fetchCategories } = useCategories()
+const { allCategories, isLoaded, loadError, fetchCategories } = useCategories()
 const { progressMap, setAll, update } = useMediaProgress()
 
 // Preserve the active category slug while deactivated inside <keep-alive>
@@ -52,10 +52,14 @@ onMounted(() => {
 </script>
 
 <template>
-    <FileBrowser
+    <p v-if="loadError && !isLoaded" role="alert" class="p-8 text-gemini-subtext">{{ loadError }}</p>
+    <p v-else-if="!isLoaded" class="p-8 text-gemini-subtext">Loading category...</p>
+    <p v-else-if="!currentCategory && slug !== 'uncategorized'" role="alert" class="p-8 text-gemini-subtext">Category not found.</p>
+    <FileBrowser v-else
         :category-id="currentCategory?.id ?? undefined"
         :category-slug="slug"
         :category-label="currentCategory?.name ?? slug"
+        :default-filter="currentCategory?.defaultFilter ?? null"
         @files-loaded="handleFilesLoaded"
         @progress="handleProgress"
     >

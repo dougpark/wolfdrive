@@ -455,3 +455,13 @@ export function buildSearchCondition(userId: string, query: string | null | unde
     if (!ast) return null
     return compileNode(userId, ast)
 }
+
+export function buildCombinedSearchCondition(
+    userId: string,
+    defaultFilter: string | null | undefined,
+    search: string | null | undefined,
+): SQL | undefined {
+    const defaultCondition = buildSearchCondition(userId, defaultFilter)
+    const searchCondition = buildSearchCondition(userId, search)
+    return and(defaultCondition ?? undefined, searchCondition ?? undefined)
+}

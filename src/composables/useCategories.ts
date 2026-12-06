@@ -44,7 +44,7 @@ export function useCategories() {
 
     async function updateCategory(
         id: string,
-        patch: { name?: string; icon?: string; color?: string | null; sortOrder?: number },
+        patch: { name?: string; icon?: string; color?: string | null; sortOrder?: number; defaultFilter?: string | null },
     ): Promise<{ category?: Category; error?: string }> {
         try {
             const res = await fetch(`/api/categories/${encodeURIComponent(id)}`, {
@@ -145,6 +145,7 @@ export function useCategories() {
 
     return {
         allCategories,
+        isLoaded,
         isLoading,
         loadError,
         fetchCategories,

@@ -5,8 +5,47 @@ import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { and, eq } from 'drizzle-orm'
 import * as schema from '../db/schema'
-import { buildSearchCondition, parseSearchQuery } from './searchQuery'
+import { buildCombinedSearchCondition, buildSearchCondition, parseSearchQuery } from './searchQuery'
+
+describe('category default search filters', () => {
+    test('combines default and user queries independently and supports pausing', async () => {
+        const sqlite = new Database(':memory:')
+        try {
+            const db = drizzle(sqlite, { schema })
+            migrate(db, { migrationsFolder: new URL('../../drizzle', import.meta.url).pathname })
+            sqlite.query("INSERT INTO users (id, name, is_default) VALUES ('u', 'User', 1)").run()
+            sqlite.query("INSERT INTO media_directories (id, user_id, path, enabled) VALUES ('d', 'u', '/notes', 1)").run()
+            sqlite.query("INSERT INTO categories (id, user_id, name, slug, default_filter) VALUES ('c', 'u', 'Notes', 'notes', ?)").run('-path:"/Attachments/"')
+            const insert = sqlite.query(`
+                INSERT INTO media_files (id, directory_id, user_id, category_id, path, relative_path, filename, extension, mime_type, media_category, size_bytes, mtime_ms)
+                VALUES (?, 'd', 'u', 'c', ?, ?, ?, 'md', 'text/markdown', 'document', 1, 1)
+            `)
+            insert.run('one', '/notes/one.md', 'one.md', 'one.md')
+            insert.run('two', '/notes/two.md', 'two.md', 'two.md')
+            insert.run('attachment', '/notes/Attachments/two.md', 'Attachments/two.md', 'two.md')
+
+            const [category] = await db.select().from(schema.categories).where(eq(schema.categories.id, 'c'))
+            const queryIds = async (defaultFilter: string | null, search: string | null) => {
+                const rows = await db.select({ id: schema.mediaFiles.id }).from(schema.mediaFiles).where(and(
+                    eq(schema.mediaFiles.categoryId, 'c'),
+                    buildCombinedSearchCondition('u', defaultFilter, search),
+                ))
+                return rows.map((row) => row.id).sort()
+            }
+
+            expect(category?.defaultFilter).toBe('-path:"/Attachments/"')
+            expect(await queryIds(category!.defaultFilter, 'name:one OR name:two')).toEqual(['one', 'two'])
+            expect(await queryIds(category!.defaultFilter, 'name:one OR (name:two')).toEqual(['one', 'two'])
+            expect(await queryIds(category!.defaultFilter, null)).toEqual(['one', 'two'])
+            expect(await queryIds(null, 'name:two')).toEqual(['attachment', 'two'])
+            expect(await queryIds(null, null)).toEqual(['attachment', 'one', 'two'])
+        } finally {
+            sqlite.close()
+        }
+    })
+})
 
 describe('parseSearchQuery', () => {
     test('parses implicit AND, explicit AND/OR, NOT/-, quotes, and precedence', () => {

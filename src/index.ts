@@ -41,7 +41,7 @@ import {
 import { createStatusApi } from './services/statusApi'
 import { createScanScheduler } from './services/scanScheduler'
 import { acceptIgnorePreview, createIgnorePreview, discardIgnorePreview, getIgnorePreviewPage, IgnoreReviewError } from './services/ignoreReview'
-import { buildSearchCondition } from './services/searchQuery'
+import { buildCombinedSearchCondition, parseSearchQuery } from './services/searchQuery'
 import {
     extractAudioMetadataForIndex,
     isGenericAlbumArtist,
@@ -478,6 +478,7 @@ interface FileFilterInput {
     directoryId?: string | null
     mediaCategory?: string | null
     search?: string | null
+    defaultFilter?: string | null
     tagIds?: string[]
     excludeTagIds?: string[]
     tagMode?: 'all' | 'any'
@@ -529,7 +530,7 @@ async function buildFileFilterConditions(
         conditions.push(inArray(mediaFiles.mediaCategory, requestedMediaCategories))
     }
 
-    const searchCondition = buildSearchCondition(userId, filter.search)
+    const searchCondition = buildCombinedSearchCondition(userId, filter.defaultFilter, filter.search)
     if (searchCondition) conditions.push(searchCondition)
 
     const requestedTagIds = (filter.tagIds ?? []).map((v) => v.trim()).filter(Boolean)
@@ -645,6 +646,7 @@ app.post('/api/categories', async (c) => {
         slug,
         icon,
         color,
+        defaultFilter: null,
         sortOrder,
     }
 
@@ -652,11 +654,11 @@ app.post('/api/categories', async (c) => {
     return c.json({ ...record, fileCount: 0, rules: [] }, 201)
 })
 
-// PATCH /api/categories/:id - Edit category name, icon, color, or sortOrder
+// PATCH /api/categories/:id - Edit category settings
 app.patch('/api/categories/:id', async (c) => {
     const userId = c.get('userId')
     const id = c.req.param('id')
-    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown }>()
+    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown; defaultFilter?: unknown }>()
 
     const [existing] = await db
         .select()
@@ -691,6 +693,16 @@ app.patch('/api/categories/:id', async (c) => {
     }
     if (body.color !== undefined) {
         patch.color = typeof body.color === 'string' && body.color.trim() ? body.color.trim() : null
+    }
+    if (body.defaultFilter !== undefined) {
+        if (body.defaultFilter !== null && typeof body.defaultFilter !== 'string') {
+            return c.json({ error: 'defaultFilter must be a string or null' }, 400)
+        }
+        const defaultFilter = body.defaultFilter?.trim() || null
+        if (defaultFilter && !parseSearchQuery(defaultFilter)) {
+            return c.json({ error: 'Default filter must contain a search term' }, 400)
+        }
+        patch.defaultFilter = defaultFilter
     }
     if (body.sortOrder !== undefined) {
         if (typeof body.sortOrder !== 'number' || !Number.isFinite(body.sortOrder)) {
@@ -946,6 +958,7 @@ app.get('/api/files', async (c) => {
         directoryId: c.req.query('directoryId'),
         mediaCategory: c.req.query('category') ?? c.req.query('mediaCategory'),
         search: c.req.query('search'),
+        defaultFilter: c.req.query('defaultFilter'),
         tagIds: (c.req.query('tags') ?? '').split(','),
         excludeTagIds: (c.req.query('excludeTags') ?? '').split(','),
         tagMode: c.req.query('tagMode') === 'any' ? 'any' : 'all',

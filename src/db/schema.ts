@@ -98,6 +98,7 @@ export const categories = sqliteTable('categories', {
     slug: text('slug').notNull(),
     icon: text('icon').notNull().default('folder'),
     color: text('color'),
+    defaultFilter: text('default_filter'),
     sortOrder: integer('sort_order').notNull().default(0),
     createdAt: text('created_at').default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [

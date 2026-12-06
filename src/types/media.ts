@@ -26,6 +26,7 @@ export interface CategorySummary {
 
 export interface Category extends CategorySummary {
     color: string | null
+    defaultFilter: string | null
     sortOrder: number
     fileCount: number
     rules: CategoryRule[]

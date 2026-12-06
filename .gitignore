@@ -9,6 +9,7 @@ data
 *.json
 !drizzle/meta/0018_snapshot.json
 !drizzle/meta/0019_snapshot.json
+!drizzle/meta/0033_snapshot.json
 data-research/
 data-prod/
 

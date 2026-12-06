@@ -12,6 +12,7 @@ export interface BatchFilterPayload {
     directoryId?: string | null
     mediaCategory?: string | null
     search?: string | null
+    defaultFilter?: string | null
     tagIds?: string[]
     excludeTagIds?: string[]
     tagMode?: 'all' | 'any'

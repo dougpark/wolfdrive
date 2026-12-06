@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
     ArrowRight,
     Check,
@@ -21,6 +21,7 @@ import { CATEGORY_ICON_OPTIONS, resolveCategoryIcon } from '@/config/libraryCate
 import type { Category, CategoryRuleMatchType } from '@/types/media'
 
 const router = useRouter()
+const route = useRoute()
 const {
     allCategories,
     isLoading,
@@ -46,6 +47,7 @@ const statusMessage = ref('')
 const editingId = ref<string | null>(null)
 const editingName = ref('')
 const editingIcon = ref('folder')
+const editingDefaultFilter = ref('')
 
 // Delete confirmation
 const deletingId = ref<string | null>(null)
@@ -103,6 +105,7 @@ function startEdit(cat: Category) {
     editingId.value = cat.id
     editingName.value = cat.name
     editingIcon.value = cat.icon || 'folder'
+    editingDefaultFilter.value = cat.defaultFilter ?? ''
     deletingId.value = null
 }
 
@@ -111,7 +114,11 @@ async function confirmEdit() {
     const name = editingName.value.trim()
     if (!name) return
     actionError.value = ''
-    const res = await updateCategory(editingId.value, { name, icon: editingIcon.value })
+    const res = await updateCategory(editingId.value, {
+        name,
+        icon: editingIcon.value,
+        defaultFilter: editingDefaultFilter.value.trim() || null,
+    })
     if (res.error) {
         actionError.value = res.error
         return
@@ -210,6 +217,10 @@ function viewCategory(slug: string) {
 
 onMounted(async () => {
     await fetchCategories(true)
+    if (typeof route.query.edit === 'string') {
+        const category = allCategories.value.find((cat) => cat.id === route.query.edit)
+        if (category) startEdit(category)
+    }
     if (!ruleCategoryId.value && allCategories.value.length > 0) {
         ruleCategoryId.value = allCategories.value[0]!.id
     }
@@ -293,6 +304,15 @@ onMounted(async () => {
                             <BaseButton aria-label="Cancel edit" @click="editingId = null">
                                 <X class="h-4 w-4" />
                             </BaseButton>
+                            <div class="w-full space-y-1">
+                                <label :for="`default-filter-${cat.id}`" class="text-sm font-medium text-gemini-text">Default view filter</label>
+                                <BaseInput :id="`default-filter-${cat.id}`" v-model="editingDefaultFilter"
+                                    placeholder='e.g. -path:"/Attachments/" AND -path:"/images/"'
+                                    @keydown.enter.prevent="confirmEdit" @keydown.esc="editingId = null" />
+                                <p class="text-xs text-gemini-subtext">
+                                    Uses search syntax; applies only to this category view. Leave blank for no default filter.
+                                </p>
+                            </div>
                         </template>
 
                         <template v-else>
