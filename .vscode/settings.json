@@ -15,11 +15,16 @@
     "bun": true,
     "bunx": true
   },
-  // help with remote vite dev server
+  // help with remote vite dev server and API server
   "remote.portsAttributes": {
     "5173": {
       "label": "Vite Dev Server",
-      "onAutoForward": "notify",
+      "onAutoForward": "silent",
+      "elevateIfNeeded": false
+    },
+    "3005": {
+      "label": "WolfDrive API Server",
+      "onAutoForward": "silent",
       "elevateIfNeeded": false
     }
   },

@@ -10,6 +10,7 @@ WolfDrive is a self-hosted, all-inclusive local media manager running in Docker 
 • Database: SQLite via native bun:sqlite driver.
 • Metadata Processing: Shell out to system CLI tools (exiftool, ffprobe, pdf-parse).
 • Hardware/Environment: Ubuntu Linux server equipped with 32GB RAM & NVIDIA RTX 5060 Ti (16GB VRAM) running local Ollama models. Workstation development is managed remotely via VS Code Remote-SSH on macOS.
+• Embedded Browser Verification (Remote-SSH): VS Code's integrated browser runs locally on the macOS client, not on this Ubuntu server. When starting dev or temporary verification servers on this host, always bind to `0.0.0.0` (e.g., `bun run dev` on port `5173`) and open `http://aistation.local:<port>` in the embedded browser rather than `http://localhost` or `http://127.0.0.1`.
 ## Key Commands
 • bun install — Install dependencies.
 • bun run src/index.ts — Start the Hono backend entry point.
