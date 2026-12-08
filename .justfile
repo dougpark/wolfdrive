@@ -36,3 +36,8 @@ prod-status:
 # systemctl --user status wolfdrive-cover-gen
 # journalctl --user -u wolfdrive-cover-gen -f
 # systemctl --user restart wolfdrive-cover-gen
+
+# Start voice service
+voice-start:
+	./services/voice-transcribe/.venv/bin/python ./services/voice-transcribe/server.py
+	

@@ -16,6 +16,7 @@ import ResearchView from '../views/ResearchView.vue'
 import StatusView from '../views/StatusView.vue'
 import DashboardView from '../views/DashboardView.vue'
 import GenealogyView from '../views/GenealogyView.vue'
+import VoiceStoriesView from '../views/VoiceStoriesView.vue'
 
 export const router = createRouter({
     history: createWebHistory(),
@@ -39,6 +40,7 @@ export const router = createRouter({
         { path: '/projects/:id', component: ProjectView },
         { path: '/research/:id?', component: ResearchView },
         { path: '/genealogy/:tab?', name: 'genealogy', component: GenealogyView },
+        { path: '/voice', name: 'voice', component: VoiceStoriesView },
         { path: '/status', component: StatusView },
         { path: '/dashboard', component: DashboardView, meta: { standalone: true, theme: 'dark' } },
     ],

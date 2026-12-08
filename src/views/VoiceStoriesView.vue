@@ -1,0 +1,785 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+    BookOpen,
+    Cpu,
+    FileAudio,
+    FileText,
+    Loader2,
+    Mic,
+    Pause,
+    Play,
+    RefreshCw,
+    RotateCcw,
+    RotateCw,
+    Save,
+    Sparkles,
+    Users,
+    Volume2,
+} from 'lucide-vue-next'
+import BaseButton from '@/components/ui/BaseButton.vue'
+import BaseInput from '@/components/ui/BaseInput.vue'
+import { useVoiceStories } from '@/composables/useVoiceStories'
+import { renderGenealogyMarkdown } from '@/services/genealogyMarkdown'
+import type { VoiceRecordingStatus, VoiceSpeakerMap } from '@/types/voice'
+
+const {
+    recordings,
+    activeRecording,
+    audioDir,
+    serviceHealth,
+    loadingList,
+    loadingDetail,
+    savingMarkdown,
+    savingStory,
+    savingSpeakers,
+    errorMessage,
+    fetchHealth,
+    fetchRecordings,
+    fetchRecordingDetail,
+    startTranscription,
+    saveSpeakerMap,
+    saveMarkdown,
+    saveStory,
+    unloadGpuModels,
+} = useVoiceStories()
+
+const audioEl = ref<HTMLAudioElement | null>(null)
+const isPlaying = ref(false)
+const currentTime = ref(0)
+const audioDuration = ref(0)
+const playbackRate = ref(1)
+const sampleStopAt = ref<number | null>(null)
+
+const transcriptMode = ref<'interactive' | 'edit'>('interactive')
+const storyMode = ref<'preview' | 'edit'>('edit')
+const markdownDraft = ref('')
+const storyDraft = ref('')
+const markdownDirty = ref(false)
+const storyDirty = ref(false)
+const saveNotice = ref<string | null>(null)
+const speakerInputs = ref<Record<string, string>>({})
+const enableDiarization = ref(true)
+
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+const SPEED_OPTIONS = [0.75, 1, 1.25, 1.5, 2]
+
+const renderedStoryHtml = computed(() =>
+    storyDraft.value.trim()
+        ? renderGenealogyMarkdown(storyDraft.value)
+        : '<p class="text-gemini-subtext italic">No story drafted yet. Switch to Edit to write notes or generate a story in Phase 2.</p>',
+)
+
+const activeSegmentId = computed(() => {
+    const segs = activeRecording.value?.segments ?? []
+    if (!segs.length) return null
+    const t = currentTime.value
+    const found = segs.find((s) => t >= s.start && t <= s.end)
+    return found ? found.id : null
+})
+
+function formatClock(sec: number | null | undefined): string {
+    if (sec === null || sec === undefined || !Number.isFinite(sec) || sec < 0) return '00:00'
+    const total = Math.floor(sec)
+    const hrs = Math.floor(total / 3600)
+    const mins = Math.floor((total % 3600) / 60)
+    const secs = total % 60
+    const mm = String(mins).padStart(2, '0')
+    const ss = String(secs).padStart(2, '0')
+    return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
+function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function statusLabel(status: VoiceRecordingStatus): string {
+    switch (status) {
+        case 'unprocessed':
+            return 'Unprocessed'
+        case 'transcribing':
+            return 'Transcribing…'
+        case 'transcribed':
+            return 'Transcribed'
+        case 'generating_story':
+            return 'Writing Story…'
+        case 'story_ready':
+            return 'Story Ready'
+        case 'published':
+            return 'Published'
+        case 'error':
+            return 'Error'
+    }
+}
+
+function speakerDisplayName(speakerId: string): string {
+    const typed = speakerInputs.value[speakerId]?.trim()
+    if (typed) return typed
+    const mapped = activeRecording.value?.speakerMap[speakerId]?.displayName?.trim()
+    return mapped || speakerId
+}
+
+function syncDraftsFromActive(): void {
+    const rec = activeRecording.value
+    if (!rec) {
+        markdownDraft.value = ''
+        storyDraft.value = ''
+        speakerInputs.value = {}
+        markdownDirty.value = false
+        storyDirty.value = false
+        return
+    }
+    if (!markdownDirty.value) {
+        markdownDraft.value = rec.markdownContent
+    }
+    if (!storyDirty.value) {
+        storyDraft.value = rec.storyContent
+    }
+    const nextInputs: Record<string, string> = {}
+    for (const sp of rec.speakers) {
+        nextInputs[sp.speaker] = rec.speakerMap[sp.speaker]?.displayName ?? ''
+    }
+    speakerInputs.value = nextInputs
+}
+
+async function selectRecording(id: string): Promise<void> {
+    if (activeRecording.value?.id === id) return
+    stopPlayback()
+    markdownDirty.value = false
+    storyDirty.value = false
+    saveNotice.value = null
+    const detail = await fetchRecordingDetail(id)
+    if (detail) {
+        syncDraftsFromActive()
+        transcriptMode.value = detail.segments.length > 0 ? 'interactive' : 'edit'
+    }
+}
+
+function stopPlayback(): void {
+    if (audioEl.value) {
+        audioEl.value.pause()
+        audioEl.value.currentTime = 0
+    }
+    isPlaying.value = false
+    currentTime.value = 0
+    audioDuration.value = 0
+    sampleStopAt.value = null
+}
+
+async function togglePlay(): Promise<void> {
+    const el = audioEl.value
+    if (!el) return
+    sampleStopAt.value = null
+    if (el.paused) {
+        await el.play().catch(() => {})
+    } else {
+        el.pause()
+    }
+}
+
+function seekTo(seconds: number, autoPlay = true): void {
+    const el = audioEl.value
+    if (!el) return
+    const clamped = Math.max(0, Math.min(seconds, audioDuration.value || seconds))
+    el.currentTime = clamped
+    currentTime.value = clamped
+    sampleStopAt.value = null
+    if (autoPlay && el.paused) {
+        void el.play().catch(() => {})
+    }
+}
+
+function skipBy(deltaSeconds: number): void {
+    seekTo(currentTime.value + deltaSeconds, isPlaying.value)
+}
+
+function playSpeakerSample(start: number, end: number): void {
+    const el = audioEl.value
+    if (!el) return
+    el.currentTime = Math.max(0, start)
+    currentTime.value = Math.max(0, start)
+    sampleStopAt.value = Math.max(start + 1.5, Math.min(end, start + 8))
+    void el.play().catch(() => {})
+}
+
+function cyclePlaybackRate(): void {
+    const idx = SPEED_OPTIONS.indexOf(playbackRate.value)
+    const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length] ?? 1
+    playbackRate.value = next
+    if (audioEl.value) {
+        audioEl.value.playbackRate = next
+    }
+}
+
+function onAudioTimeUpdate(): void {
+    const el = audioEl.value
+    if (!el) return
+    currentTime.value = el.currentTime
+    if (sampleStopAt.value !== null && el.currentTime >= sampleStopAt.value) {
+        el.pause()
+        sampleStopAt.value = null
+    }
+}
+
+function onAudioLoadedMetadata(): void {
+    if (audioEl.value && Number.isFinite(audioEl.value.duration)) {
+        audioDuration.value = audioEl.value.duration
+        audioEl.value.playbackRate = playbackRate.value
+    }
+}
+
+function onSeekInput(event: Event): void {
+    const target = event.target as HTMLInputElement
+    const value = Number.parseFloat(target.value)
+    if (Number.isFinite(value)) {
+        seekTo(value, isPlaying.value)
+    }
+}
+
+async function handleTranscribe(): Promise<void> {
+    if (!activeRecording.value) return
+    saveNotice.value = null
+    markdownDirty.value = false
+    await startTranscription(activeRecording.value.id, {
+        diarize: enableDiarization.value,
+    })
+}
+
+async function handleSaveSpeakers(): Promise<void> {
+    if (!activeRecording.value) return
+    const map: VoiceSpeakerMap = {}
+    for (const [speakerId, displayName] of Object.entries(speakerInputs.value)) {
+        const trimmed = displayName.trim()
+        if (trimmed) {
+            map[speakerId] = {
+                displayName: trimmed,
+                personId: activeRecording.value.speakerMap[speakerId]?.personId ?? null,
+            }
+        }
+    }
+    markdownDirty.value = false
+    const ok = await saveSpeakerMap(activeRecording.value.id, map)
+    if (ok) {
+        syncDraftsFromActive()
+        saveNotice.value = 'Speaker names applied to transcript.'
+    }
+}
+
+async function handleSaveMarkdown(): Promise<void> {
+    if (!activeRecording.value) return
+    const ok = await saveMarkdown(activeRecording.value.id, markdownDraft.value)
+    if (ok) {
+        markdownDirty.value = false
+        saveNotice.value = 'Transcript saved to markdown folder.'
+    }
+}
+
+async function handleSaveStory(): Promise<void> {
+    if (!activeRecording.value) return
+    const ok = await saveStory(activeRecording.value.id, storyDraft.value)
+    if (ok) {
+        storyDirty.value = false
+        saveNotice.value = 'Story saved to stories folder.'
+    }
+}
+
+async function handleRefresh(): Promise<void> {
+    await Promise.all([fetchHealth(), fetchRecordings()])
+    if (activeRecording.value) {
+        await fetchRecordingDetail(activeRecording.value.id)
+        syncDraftsFromActive()
+    }
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+    const target = event.target as HTMLElement | null
+    const tag = target?.tagName?.toLowerCase()
+    if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return
+    if (event.code === 'Space' && activeRecording.value) {
+        event.preventDefault()
+        void togglePlay()
+    }
+}
+
+function ensurePolling(): void {
+    const needsPoll =
+        recordings.value.some((r) => r.status === 'transcribing' || r.status === 'generating_story') ||
+        activeRecording.value?.status === 'transcribing'
+
+    if (needsPoll && !pollTimer) {
+        pollTimer = setInterval(async () => {
+            await fetchRecordings()
+            if (activeRecording.value) {
+                const prevStatus = activeRecording.value.status
+                await fetchRecordingDetail(activeRecording.value.id)
+                if (prevStatus === 'transcribing' && activeRecording.value.status !== 'transcribing') {
+                    markdownDirty.value = false
+                    syncDraftsFromActive()
+                    if (activeRecording.value.segments.length > 0) {
+                        transcriptMode.value = 'interactive'
+                    }
+                    await fetchHealth()
+                }
+            }
+        }, 3000)
+    } else if (!needsPoll && pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+    }
+}
+
+watch([recordings, activeRecording], () => {
+    ensurePolling()
+})
+
+onMounted(async () => {
+    document.addEventListener('keydown', handleKeydown)
+    await Promise.all([fetchHealth(), fetchRecordings()])
+    if (recordings.value.length > 0 && !activeRecording.value) {
+        await selectRecording(recordings.value[0]!.id)
+    }
+})
+
+onBeforeUnmount(() => {
+    document.removeEventListener('keydown', handleKeydown)
+    if (pollTimer) {
+        clearInterval(pollTimer)
+        pollTimer = null
+    }
+})
+</script>
+
+<template>
+    <div class="flex h-full min-h-0 flex-col gap-6 p-6 md:p-8">
+        <!-- Header -->
+        <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <div class="flex items-center gap-3">
+                    <Mic class="h-6 w-6 text-gemini-blue" />
+                    <h1 class="text-2xl font-semibold tracking-tight text-gemini-text">
+                        Voice Stories
+                    </h1>
+                </div>
+                <p class="mt-1 text-sm text-gemini-subtext">
+                    Transcribe family interviews with speaker detection, review alongside audio, and craft genealogy stories.
+                </p>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3">
+                <div
+                    class="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-surface px-3 py-2 text-xs text-gemini-subtext"
+                >
+                    <Cpu class="h-4 w-4 text-gemini-blue" />
+                    <span v-if="serviceHealth?.reachable" class="font-medium text-gemini-text">
+                        GPU Ready · {{ serviceHealth.gpuName || 'CUDA' }}
+                    </span>
+                    <span v-else class="font-medium text-gemini-subtext">
+                        Transcription service offline ({{ serviceHealth?.url || ':7866' }})
+                    </span>
+                </div>
+
+                <BaseButton
+                    v-if="serviceHealth?.asrLoaded || serviceHealth?.diarizeLoaded"
+                    variant="secondary"
+                    @click="unloadGpuModels"
+                >
+                    Release VRAM
+                </BaseButton>
+
+                <BaseButton variant="secondary" :disabled="loadingList" @click="handleRefresh">
+                    <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': loadingList }" />
+                    Refresh
+                </BaseButton>
+            </div>
+        </div>
+
+        <!-- Alerts -->
+        <div
+            v-if="errorMessage"
+            class="rounded-2xl border border-gemini-border bg-gemini-surface px-4 py-3 text-sm text-gemini-text"
+        >
+            {{ errorMessage }}
+        </div>
+        <div
+            v-if="saveNotice"
+            class="rounded-2xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-sm text-gemini-blue"
+        >
+            {{ saveNotice }}
+        </div>
+
+        <!-- Main Workspace Grid -->
+        <div class="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12">
+            <!-- Left Sidebar: Audio Recordings List -->
+            <section
+                class="flex min-h-0 flex-col rounded-3xl border border-gemini-border bg-gemini-card p-5 shadow-sm lg:col-span-3"
+            >
+                <div class="mb-4 flex items-center justify-between gap-2">
+                    <h2 class="text-sm font-semibold tracking-tight text-gemini-text">
+                        Recordings ({{ recordings.length }})
+                    </h2>
+                    <span v-if="audioDir" class="truncate text-xs text-gemini-subtext" :title="audioDir">
+                        /audio
+                    </span>
+                </div>
+
+                <div v-if="loadingList && recordings.length === 0" class="flex items-center gap-2 py-8 text-sm text-gemini-subtext">
+                    <Loader2 class="h-4 w-4 animate-spin" />
+                    Scanning audio folder…
+                </div>
+
+                <div v-else-if="recordings.length === 0" class="py-8 text-sm text-gemini-subtext">
+                    No audio files found in <code>{{ audioDir || 'data-prod/audio' }}</code>. Drop <code>.m4a</code>, <code>.wav</code>, or <code>.mp3</code> recordings there and click Refresh.
+                </div>
+
+                <div v-else class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+                    <BaseButton
+                        v-for="rec in recordings"
+                        :key="rec.id"
+                        variant="secondary"
+                        class="!justify-start !px-3.5 !py-3 text-left"
+                        :class="activeRecording?.id === rec.id
+                            ? '!border-gemini-blue !bg-gemini-blue/10'
+                            : 'hover:border-gemini-blue/60'"
+                        @click="selectRecording(rec.id)"
+                    >
+                        <div class="flex w-full min-w-0 flex-col gap-1">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="flex min-w-0 items-center gap-2 font-medium text-gemini-text">
+                                    <FileAudio class="h-4 w-4 shrink-0 text-gemini-blue" />
+                                    <span class="truncate">{{ rec.filename }}</span>
+                                </span>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2 text-xs text-gemini-subtext">
+                                <span>{{ formatBytes(rec.sizeBytes) }}</span>
+                                <span v-if="rec.durationSec">· {{ formatClock(rec.durationSec) }}</span>
+                                <span v-if="rec.speakerCount > 0">· {{ rec.speakerCount }} spk</span>
+                                <span
+                                    class="ml-auto rounded-full bg-gemini-surface px-2 py-0.5 text-xs font-medium"
+                                    :class="rec.status === 'transcribing' ? 'text-gemini-blue' : 'text-gemini-subtext'"
+                                >
+                                    {{ statusLabel(rec.status) }}
+                                </span>
+                            </div>
+                        </div>
+                    </BaseButton>
+                </div>
+            </section>
+
+            <!-- Right Workspace: Player + Transcript + Story -->
+            <section class="flex min-h-0 flex-col gap-6 lg:col-span-9">
+                <div
+                    v-if="!activeRecording"
+                    class="flex flex-1 items-center justify-center rounded-3xl border border-gemini-border bg-gemini-card p-8 text-sm text-gemini-subtext shadow-sm"
+                >
+                    Select a recording on the left to listen, transcribe, and review its story.
+                </div>
+
+                <template v-else>
+                    <!-- Audio Player & Action Card -->
+                    <div class="rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
+                        <audio
+                            ref="audioEl"
+                            :key="activeRecording.id"
+                            :src="activeRecording.audioUrl"
+                            preload="metadata"
+                            @play="isPlaying = true"
+                            @pause="isPlaying = false"
+                            @ended="isPlaying = false; sampleStopAt = null"
+                            @timeupdate="onAudioTimeUpdate"
+                            @loadedmetadata="onAudioLoadedMetadata"
+                        />
+
+                        <div class="flex flex-wrap items-center justify-between gap-4">
+                            <div class="min-w-0">
+                                <h2 class="truncate text-lg font-semibold tracking-tight text-gemini-text">
+                                    {{ activeRecording.filename }}
+                                </h2>
+                                <p class="mt-0.5 text-xs text-gemini-subtext">
+                                    Status: {{ statusLabel(activeRecording.status) }}
+                                    <span v-if="activeRecording.engine"> · {{ activeRecording.engine }}</span>
+                                    <span v-if="activeRecording.diarizeModel"> + {{ activeRecording.diarizeModel }}</span>
+                                </p>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-3">
+                                <label class="flex cursor-pointer items-center gap-2 text-xs text-gemini-subtext">
+                                    <input
+                                        v-model="enableDiarization"
+                                        type="checkbox"
+                                        class="h-4 w-4 rounded border-gemini-border accent-gemini-blue"
+                                    />
+                                    Detect speakers
+                                </label>
+
+                                <BaseButton
+                                    variant="primary"
+                                    :disabled="activeRecording.status === 'transcribing' || !serviceHealth?.reachable"
+                                    @click="handleTranscribe"
+                                >
+                                    <Loader2
+                                        v-if="activeRecording.status === 'transcribing'"
+                                        class="h-4 w-4 animate-spin"
+                                    />
+                                    <Mic v-else class="h-4 w-4" />
+                                    {{
+                                        activeRecording.status === 'transcribing'
+                                            ? 'Transcribing…'
+                                            : activeRecording.hasMarkdown
+                                                ? 'Re-transcribe'
+                                                : 'Transcribe Audio'
+                                    }}
+                                </BaseButton>
+                            </div>
+                        </div>
+
+                        <!-- Transport Controls -->
+                        <div class="mt-5 flex flex-wrap items-center gap-3">
+                            <BaseButton variant="primary" aria-label="Play or pause" @click="togglePlay">
+                                <Pause v-if="isPlaying" class="h-4 w-4" />
+                                <Play v-else class="h-4 w-4" />
+                                {{ isPlaying ? 'Pause' : 'Play' }}
+                            </BaseButton>
+
+                            <BaseButton variant="secondary" aria-label="Rewind 10 seconds" @click="skipBy(-10)">
+                                <RotateCcw class="h-4 w-4" />
+                                -10s
+                            </BaseButton>
+
+                            <BaseButton variant="secondary" aria-label="Forward 10 seconds" @click="skipBy(10)">
+                                <RotateCw class="h-4 w-4" />
+                                +10s
+                            </BaseButton>
+
+                            <BaseButton variant="secondary" @click="cyclePlaybackRate">
+                                {{ playbackRate }}x
+                            </BaseButton>
+
+                            <div class="flex min-w-48 flex-1 items-center gap-3">
+                                <span class="font-mono text-xs text-gemini-subtext">
+                                    {{ formatClock(currentTime) }}
+                                </span>
+                                <input
+                                    type="range"
+                                    min="0"
+                                    :max="audioDuration || activeRecording.durationSec || 100"
+                                    step="0.25"
+                                    :value="currentTime"
+                                    aria-label="Seek audio position"
+                                    class="h-2 flex-1 cursor-pointer accent-gemini-blue"
+                                    @input="onSeekInput"
+                                />
+                                <span class="font-mono text-xs text-gemini-subtext">
+                                    {{ formatClock(audioDuration || activeRecording.durationSec) }}
+                                </span>
+                            </div>
+                        </div>
+
+                        <p
+                            v-if="activeRecording.errorMessage"
+                            class="mt-3 rounded-xl bg-gemini-surface px-3 py-2 text-xs text-gemini-subtext"
+                        >
+                            Note: {{ activeRecording.errorMessage }}
+                        </p>
+
+                        <!-- Speaker Identification Strip -->
+                        <div
+                            v-if="activeRecording.speakers.length > 0"
+                            class="mt-5 rounded-2xl border border-gemini-border bg-gemini-surface p-4"
+                        >
+                            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
+                                    <Users class="h-4 w-4 text-gemini-blue" />
+                                    Detected Speakers ({{ activeRecording.speakers.length }})
+                                </div>
+                                <BaseButton
+                                    variant="secondary"
+                                    :disabled="savingSpeakers"
+                                    @click="handleSaveSpeakers"
+                                >
+                                    <Save class="h-4 w-4" />
+                                    {{ savingSpeakers ? 'Applying…' : 'Apply Names to Transcript' }}
+                                </BaseButton>
+                            </div>
+
+                            <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                                <div
+                                    v-for="sp in activeRecording.speakers"
+                                    :key="sp.speaker"
+                                    class="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-card p-2.5"
+                                >
+                                    <BaseButton
+                                        variant="secondary"
+                                        class="!px-2.5 !py-2 shrink-0"
+                                        :title="`Play sample of ${sp.speaker} (${formatClock(sp.sampleStart)})`"
+                                        @click="playSpeakerSample(sp.sampleStart, sp.sampleEnd)"
+                                    >
+                                        <Volume2 class="h-4 w-4 text-gemini-blue" />
+                                    </BaseButton>
+                                    <div class="min-w-0 flex-1">
+                                        <div class="mb-1 flex items-center justify-between text-xs text-gemini-subtext">
+                                            <span class="font-mono font-medium text-gemini-text">{{ sp.speaker }}</span>
+                                            <span>{{ formatClock(sp.totalSeconds) }}</span>
+                                        </div>
+                                        <BaseInput
+                                            :model-value="speakerInputs[sp.speaker] ?? ''"
+                                            :placeholder="`Name for ${sp.speaker}`"
+                                            @update:model-value="(val) => { speakerInputs[sp.speaker] = val }"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Side-by-Side Transcript & Story Panels -->
+                    <div class="grid min-h-0 flex-1 grid-cols-1 gap-6 xl:grid-cols-2">
+                        <!-- Transcript Panel -->
+                        <div class="flex min-h-96 flex-col rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
+                            <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <FileText class="h-5 w-5 text-gemini-blue" />
+                                    <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                                        Transcript Markdown
+                                    </h3>
+                                </div>
+
+                                <div class="flex items-center gap-2">
+                                    <BaseButton
+                                        v-if="activeRecording.segments.length > 0"
+                                        :variant="transcriptMode === 'interactive' ? 'primary' : 'secondary'"
+                                        @click="transcriptMode = 'interactive'"
+                                    >
+                                        Interactive
+                                    </BaseButton>
+                                    <BaseButton
+                                        :variant="transcriptMode === 'edit' ? 'primary' : 'secondary'"
+                                        @click="transcriptMode = 'edit'"
+                                    >
+                                        Edit Markdown
+                                    </BaseButton>
+                                    <BaseButton
+                                        v-if="transcriptMode === 'edit'"
+                                        variant="primary"
+                                        :disabled="savingMarkdown || !markdownDirty"
+                                        @click="handleSaveMarkdown"
+                                    >
+                                        <Save class="h-4 w-4" />
+                                        {{ savingMarkdown ? 'Saving…' : 'Save' }}
+                                    </BaseButton>
+                                </div>
+                            </div>
+
+                            <div
+                                v-if="loadingDetail"
+                                class="flex flex-1 items-center justify-center gap-2 text-sm text-gemini-subtext"
+                            >
+                                <Loader2 class="h-4 w-4 animate-spin" />
+                                Loading transcript…
+                            </div>
+
+                            <div
+                                v-else-if="transcriptMode === 'interactive' && activeRecording.segments.length > 0"
+                                class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1"
+                            >
+                                <div
+                                    v-for="seg in activeRecording.segments"
+                                    :key="seg.id"
+                                    class="cursor-pointer rounded-xl border p-3.5 transition-all"
+                                    :class="activeSegmentId === seg.id
+                                        ? 'border-gemini-blue bg-gemini-blue/10'
+                                        : 'border-gemini-border bg-gemini-surface/50 hover:border-gemini-blue/60'"
+                                    @click="seekTo(seg.start, true)"
+                                >
+                                    <div class="mb-1 flex items-center gap-2 text-xs">
+                                        <span class="rounded-md bg-gemini-card px-2 py-0.5 font-mono text-gemini-blue">
+                                            {{ formatClock(seg.start) }}
+                                        </span>
+                                        <span class="font-semibold text-gemini-text">
+                                            {{ speakerDisplayName(seg.speaker) }}
+                                        </span>
+                                    </div>
+                                    <p class="text-sm leading-relaxed text-gemini-text">
+                                        {{ seg.text }}
+                                    </p>
+                                </div>
+                            </div>
+
+                            <textarea
+                                v-else
+                                v-model="markdownDraft"
+                                placeholder="Click 'Transcribe Audio' above to generate a speaker-labeled Markdown transcript, or paste/edit Markdown here…"
+                                class="min-h-80 flex-1 resize-none rounded-2xl border border-gemini-border bg-gemini-surface p-4 font-mono text-sm leading-relaxed text-gemini-text focus:border-gemini-blue focus:outline-none"
+                                @input="markdownDirty = true; saveNotice = null"
+                            />
+                        </div>
+
+                        <!-- Story Panel -->
+                        <div class="flex min-h-96 flex-col rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
+                            <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <BookOpen class="h-5 w-5 text-gemini-purple" />
+                                    <h3 class="text-base font-semibold tracking-tight text-gemini-text">
+                                        Story Draft
+                                    </h3>
+                                </div>
+
+                                <div class="flex items-center gap-2">
+                                    <BaseButton
+                                        :variant="storyMode === 'preview' ? 'primary' : 'secondary'"
+                                        @click="storyMode = 'preview'"
+                                    >
+                                        Preview
+                                    </BaseButton>
+                                    <BaseButton
+                                        :variant="storyMode === 'edit' ? 'primary' : 'secondary'"
+                                        @click="storyMode = 'edit'"
+                                    >
+                                        Edit
+                                    </BaseButton>
+                                    <BaseButton
+                                        variant="primary"
+                                        :disabled="savingStory || !storyDirty"
+                                        @click="handleSaveStory"
+                                    >
+                                        <Save class="h-4 w-4" />
+                                        {{ savingStory ? 'Saving…' : 'Save' }}
+                                    </BaseButton>
+                                </div>
+                            </div>
+
+                            <div
+                                v-if="!storyDraft.trim() && storyMode === 'preview'"
+                                class="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-gemini-border bg-gemini-surface p-8 text-center"
+                            >
+                                <Sparkles class="h-6 w-6 text-gemini-purple" />
+                                <p class="text-sm font-medium text-gemini-text">
+                                    No story saved yet
+                                </p>
+                                <p class="max-w-sm text-xs leading-relaxed text-gemini-subtext">
+                                    Switch to Edit to write or refine the story manually, or wait for Phase 2 AI Story Generation from the transcript.
+                                </p>
+                            </div>
+
+                            <div
+                                v-else-if="storyMode === 'preview'"
+                                class="prose prose-sm max-w-none flex-1 overflow-y-auto rounded-2xl border border-gemini-border bg-gemini-surface p-5 leading-relaxed text-gemini-text"
+                                v-html="renderedStoryHtml"
+                            />
+
+                            <textarea
+                                v-else
+                                v-model="storyDraft"
+                                placeholder="Write, review, or edit the finished family story here. Saved to data-prod/audio/stories/<slug>.md…"
+                                class="min-h-80 flex-1 resize-none rounded-2xl border border-gemini-border bg-gemini-surface p-4 text-sm leading-relaxed text-gemini-text focus:border-gemini-blue focus:outline-none"
+                                @input="storyDirty = true; saveNotice = null"
+                            />
+                        </div>
+                    </div>
+                </template>
+            </section>
+        </div>
+    </div>
+</template>

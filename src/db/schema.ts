@@ -10,6 +10,11 @@ import type {
     UnionStatus,
     UnionType,
 } from '../types/genealogy'
+import type {
+    VoiceRecordingStatus,
+    VoiceSpeakerMap,
+    VoiceSpeakerStat,
+} from '../types/voice'
 
 export const statusJobs = sqliteTable('status_jobs', {
     id: text('id').primaryKey(),
@@ -669,6 +674,33 @@ export const genealogyAttachments = sqliteTable('genealogy_attachments', {
 }, (table) => [
     index('genealogy_attachments_story_idx').on(table.storyId),
     index('genealogy_attachments_person_idx').on(table.personId),
+])
+
+export const voiceRecordings = sqliteTable('voice_recordings', {
+    id: text('id').primaryKey(),
+    slug: text('slug').notNull(),
+    filename: text('filename').notNull(),
+    sizeBytes: integer('size_bytes').notNull().default(0),
+    fileMtimeMs: integer('file_mtime_ms').notNull().default(0),
+    durationSec: real('duration_sec'),
+    status: text('status').$type<VoiceRecordingStatus>().notNull().default('unprocessed'),
+    engine: text('engine'),
+    diarizeModel: text('diarize_model'),
+    markdownRelPath: text('markdown_rel_path'),
+    segmentsRelPath: text('segments_rel_path'),
+    storyRelPath: text('story_rel_path'),
+    speakersJson: text('speakers_json', { mode: 'json' }).$type<VoiceSpeakerStat[] | null>(),
+    speakerMapJson: text('speaker_map_json', { mode: 'json' }).$type<VoiceSpeakerMap | null>(),
+    extractedMetadataJson: text('extracted_metadata_json', { mode: 'json' }).$type<Record<string, unknown> | null>(),
+    genealogyStoryId: text('genealogy_story_id').references(() => genealogyStories.id, { onDelete: 'set null' }),
+    errorMessage: text('error_message'),
+    transcribedAt: text('transcribed_at'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('voice_recordings_filename_idx').on(table.filename),
+    uniqueIndex('voice_recordings_slug_idx').on(table.slug),
+    index('voice_recordings_status_idx').on(table.status),
 ])
 
 // 3. Example: User-bound eBook Progress

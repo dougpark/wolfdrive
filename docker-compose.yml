@@ -19,6 +19,8 @@ services:
       - DB_PATH=/app/data/wolfdrive-prod.db
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - COVER_GEN_URL=${COVER_GEN_URL:-http://host.docker.internal:7865}
+      - VOICE_TRANSCRIBE_URL=${VOICE_TRANSCRIBE_URL:-http://host.docker.internal:7866}
+      - VOICE_AUDIO_DIR=/app/data/audio
       - VOCAL_ANALYZER_URL=${VOCAL_ANALYZER_URL:-http://vocal-analyzer:8090}
       - MEDIA_HOST_PATH=${MEDIA_HOST_PATH:-/mnt/world/Production}
       - MEDIA_CONTAINER_PATH=/media
