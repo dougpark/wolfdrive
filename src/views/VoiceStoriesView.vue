@@ -115,9 +115,17 @@ function statusLabel(status: VoiceRecordingStatus): string {
     }
 }
 
+const speakersDirty = computed(() => {
+    const rec = activeRecording.value
+    if (!rec) return false
+    return rec.speakers.some((sp) => {
+        const draft = (speakerInputs.value[sp.speaker] ?? '').trim()
+        const saved = (rec.speakerMap[sp.speaker]?.displayName ?? '').trim()
+        return draft !== saved
+    })
+})
+
 function speakerDisplayName(speakerId: string): string {
-    const typed = speakerInputs.value[speakerId]?.trim()
-    if (typed) return typed
     const mapped = activeRecording.value?.speakerMap[speakerId]?.displayName?.trim()
     return mapped || speakerId
 }
@@ -372,13 +380,18 @@ onBeforeUnmount(() => {
                 <div
                     class="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-surface px-3 py-2 text-xs text-gemini-subtext"
                 >
-                    <Cpu class="h-4 w-4 text-gemini-blue" />
+                    <Cpu class="h-4 w-4 shrink-0 text-gemini-blue" />
                     <span v-if="serviceHealth?.reachable" class="font-medium text-gemini-text">
                         GPU Ready · {{ serviceHealth.gpuName || 'CUDA' }}
                     </span>
-                    <span v-else class="font-medium text-gemini-subtext">
-                        Transcription service offline ({{ serviceHealth?.url || ':7866' }})
-                    </span>
+                    <div v-else class="flex flex-col">
+                        <span class="font-medium text-gemini-subtext">
+                            Transcription service offline ({{ serviceHealth?.url || ':7866' }})
+                        </span>
+                        <span class="mt-0.5 text-gemini-subtext">
+                            Start the voice service on the server by running <code class="font-mono font-medium text-gemini-text">just voice-start</code> in a terminal.
+                        </span>
+                    </div>
                 </div>
 
                 <BaseButton
@@ -587,16 +600,26 @@ onBeforeUnmount(() => {
                         <!-- Speaker Identification Strip -->
                         <div
                             v-if="activeRecording.speakers.length > 0"
-                            class="mt-5 rounded-2xl border border-gemini-border bg-gemini-surface p-4"
+                            class="mt-5 rounded-2xl border p-4 transition-colors"
+                            :class="speakersDirty
+                                ? 'border-gemini-blue bg-gemini-blue/5'
+                                : 'border-gemini-border bg-gemini-surface'"
                         >
                             <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
                                 <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
                                     <Users class="h-4 w-4 text-gemini-blue" />
                                     Detected Speakers ({{ activeRecording.speakers.length }})
+                                    <span
+                                        v-if="speakersDirty"
+                                        class="rounded-full bg-gemini-blue/15 px-2.5 py-0.5 text-xs font-medium normal-case tracking-normal text-gemini-blue"
+                                    >
+                                        Unapplied name changes
+                                    </span>
                                 </div>
                                 <BaseButton
-                                    variant="secondary"
-                                    :disabled="savingSpeakers"
+                                    :variant="speakersDirty ? 'primary' : 'secondary'"
+                                    :disabled="savingSpeakers || !speakersDirty"
+                                    :class="speakersDirty ? 'ring-2 ring-gemini-blue/30' : ''"
                                     @click="handleSaveSpeakers"
                                 >
                                     <Save class="h-4 w-4" />
@@ -626,7 +649,8 @@ onBeforeUnmount(() => {
                                         <BaseInput
                                             :model-value="speakerInputs[sp.speaker] ?? ''"
                                             :placeholder="`Name for ${sp.speaker}`"
-                                            @update:model-value="(val) => { speakerInputs[sp.speaker] = val }"
+                                            @update:model-value="(val) => { speakerInputs[sp.speaker] = val; saveNotice = null }"
+                                            @keydown.enter="speakersDirty && !savingSpeakers && handleSaveSpeakers()"
                                         />
                                     </div>
                                 </div>
