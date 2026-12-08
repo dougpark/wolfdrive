@@ -5,6 +5,7 @@ import {
     Cpu,
     FileAudio,
     FileText,
+    Film,
     Loader2,
     Mic,
     Pause,
@@ -14,6 +15,7 @@ import {
     RotateCw,
     Save,
     Sparkles,
+    Trash2,
     Users,
     Volume2,
 } from 'lucide-vue-next'
@@ -25,6 +27,7 @@ import type { VoiceRecordingStatus, VoiceSpeakerMap } from '@/types/voice'
 
 const {
     recordings,
+    pendingVideos,
     activeRecording,
     audioDir,
     serviceHealth,
@@ -33,6 +36,8 @@ const {
     savingMarkdown,
     savingStory,
     savingSpeakers,
+    extractingVideo,
+    deletingVideo,
     errorMessage,
     fetchHealth,
     fetchRecordings,
@@ -41,6 +46,8 @@ const {
     saveSpeakerMap,
     saveMarkdown,
     saveStory,
+    extractVideoAudio,
+    deleteVideoFile,
     unloadGpuModels,
 } = useVoiceStories()
 
@@ -60,6 +67,7 @@ const storyDirty = ref(false)
 const saveNotice = ref<string | null>(null)
 const speakerInputs = ref<Record<string, string>>({})
 const enableDiarization = ref(true)
+const confirmingVideoDelete = ref<string | null>(null)
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -294,6 +302,32 @@ async function handleSaveStory(): Promise<void> {
     }
 }
 
+async function handleExtractVideo(filename: string, deleteOriginal = false): Promise<void> {
+    confirmingVideoDelete.value = null
+    saveNotice.value = null
+    const result = await extractVideoAudio(filename, deleteOriginal)
+    if (result) {
+        markdownDirty.value = false
+        storyDirty.value = false
+        syncDraftsFromActive()
+        if (result.recording) {
+            transcriptMode.value = result.recording.segments.length > 0 ? 'interactive' : 'edit'
+        }
+        saveNotice.value = result.deletedOriginal
+            ? `Extracted ${result.extractedFilename} and deleted ${filename}.`
+            : `Extracted ${result.extractedFilename}. You can now delete ${filename} when ready.`
+    }
+}
+
+async function handleDeleteVideo(filename: string): Promise<void> {
+    saveNotice.value = null
+    const ok = await deleteVideoFile(filename)
+    if (ok) {
+        confirmingVideoDelete.value = null
+        saveNotice.value = `Deleted video file ${filename}.`
+    }
+}
+
 async function handleRefresh(): Promise<void> {
     await Promise.all([fetchHealth(), fetchRecordings()])
     if (activeRecording.value) {
@@ -436,6 +470,96 @@ onBeforeUnmount(() => {
                     <span v-if="audioDir" class="truncate text-xs text-gemini-subtext" :title="audioDir">
                         /audio
                     </span>
+                </div>
+
+                <!-- Detected Video Files (Extract Audio / Delete Video) -->
+                <div
+                    v-if="pendingVideos.length > 0"
+                    class="mb-4 flex flex-col gap-2.5 rounded-2xl border border-gemini-blue/40 bg-gemini-blue/5 p-3.5"
+                >
+                    <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-blue">
+                        <Film class="h-4 w-4 shrink-0" />
+                        Video Files ({{ pendingVideos.length }})
+                    </div>
+
+                    <div
+                        v-for="vid in pendingVideos"
+                        :key="vid.filename"
+                        class="flex flex-col gap-2 rounded-xl border border-gemini-border bg-gemini-card p-3"
+                    >
+                        <div class="min-w-0">
+                            <p class="truncate text-xs font-medium text-gemini-text" :title="vid.filename">
+                                {{ vid.filename }}
+                            </p>
+                            <p class="mt-0.5 text-xs text-gemini-subtext">
+                                {{ formatBytes(vid.sizeBytes) }}
+                                <span v-if="vid.targetAudioExists" class="font-medium text-gemini-blue">
+                                    · Audio extracted
+                                </span>
+                            </p>
+                        </div>
+
+                        <div v-if="confirmingVideoDelete === vid.filename" class="flex flex-wrap items-center gap-1.5">
+                            <BaseButton
+                                variant="primary"
+                                class="!px-2.5 !py-1.5 text-xs"
+                                :disabled="deletingVideo === vid.filename"
+                                @click="handleDeleteVideo(vid.filename)"
+                            >
+                                {{ deletingVideo === vid.filename ? 'Deleting…' : 'Confirm Delete' }}
+                            </BaseButton>
+                            <BaseButton
+                                variant="secondary"
+                                class="!px-2.5 !py-1.5 text-xs"
+                                @click="confirmingVideoDelete = null"
+                            >
+                                Cancel
+                            </BaseButton>
+                        </div>
+
+                        <div v-else class="flex flex-wrap items-center gap-1.5">
+                            <BaseButton
+                                :variant="vid.targetAudioExists ? 'secondary' : 'primary'"
+                                class="!px-2.5 !py-1.5 text-xs"
+                                :disabled="extractingVideo === vid.filename"
+                                @click="handleExtractVideo(vid.filename, false)"
+                            >
+                                <Loader2
+                                    v-if="extractingVideo === vid.filename"
+                                    class="h-3.5 w-3.5 animate-spin"
+                                />
+                                <FileAudio v-else class="h-3.5 w-3.5" />
+                                {{
+                                    extractingVideo === vid.filename
+                                        ? 'Extracting…'
+                                        : vid.targetAudioExists
+                                            ? 'Re-extract'
+                                            : 'Extract Audio'
+                                }}
+                            </BaseButton>
+
+                            <BaseButton
+                                v-if="!vid.targetAudioExists"
+                                variant="secondary"
+                                class="!px-2.5 !py-1.5 text-xs"
+                                :disabled="extractingVideo === vid.filename"
+                                title="Extract audio to .m4a and remove the original video file"
+                                @click="handleExtractVideo(vid.filename, true)"
+                            >
+                                Extract &amp; Delete
+                            </BaseButton>
+
+                            <BaseButton
+                                :variant="vid.targetAudioExists ? 'primary' : 'secondary'"
+                                class="!px-2.5 !py-1.5 text-xs"
+                                :disabled="deletingVideo === vid.filename || extractingVideo === vid.filename"
+                                @click="confirmingVideoDelete = vid.filename"
+                            >
+                                <Trash2 class="h-3.5 w-3.5" />
+                                Delete Video
+                            </BaseButton>
+                        </div>
+                    </div>
                 </div>
 
                 <div v-if="loadingList && recordings.length === 0" class="flex items-center gap-2 py-8 text-sm text-gemini-subtext">

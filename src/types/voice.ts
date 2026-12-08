@@ -60,6 +60,13 @@ export interface VoiceRecordingDetail extends VoiceRecordingSummary {
     speakerMap: VoiceSpeakerMap
 }
 
+export interface VoicePendingVideo {
+    filename: string
+    sizeBytes: number
+    targetAudioFilename: string
+    targetAudioExists: boolean
+}
+
 export interface VoiceServiceHealth {
     reachable: boolean
     url: string

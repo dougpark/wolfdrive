@@ -4,15 +4,18 @@ import {
     mkdirSync,
     readdirSync,
     readFileSync,
+    renameSync,
     statSync,
+    unlinkSync,
     writeFileSync,
 } from 'node:fs'
-import { extname, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { Hono } from 'hono'
 import { asc, eq } from 'drizzle-orm'
 import type { db as defaultDb } from '../db'
 import { voiceRecordings } from '../db/schema'
 import type {
+    VoicePendingVideo,
     VoiceRecordingDetail,
     VoiceRecordingSummary,
     VoiceSegment,
@@ -21,10 +24,12 @@ import type {
 import {
     applySpeakerMapToMarkdown,
     createVoiceTranscriberClient,
+    extractAudioFromVideo,
     renderTranscriptMarkdown,
     resolveVoiceAudioDir,
     slugifyFilename,
     SUPPORTED_AUDIO_EXTENSIONS,
+    SUPPORTED_VIDEO_EXTENSIONS,
     type VoiceTranscriberClient,
 } from '../services/voiceTranscriber'
 
@@ -48,6 +53,7 @@ function getMimeType(filename: string): string {
 export interface VoiceAppOptions {
     audioDir?: string
     transcriber?: VoiceTranscriberClient
+    extractAudio?: (inputPath: string, outputPath: string) => Promise<{ mode: 'copy' | 'aac' }>
 }
 
 export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}) {
@@ -56,6 +62,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
     const markdownDir = join(audioDir, 'markdown')
     const storiesDir = join(audioDir, 'stories')
     const transcriber = options.transcriber ?? createVoiceTranscriberClient()
+    const extractAudio = options.extractAudio ?? extractAudioFromVideo
 
     const activeJobs = new Set<string>()
 
@@ -63,6 +70,33 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
         mkdirSync(audioDir, { recursive: true })
         mkdirSync(markdownDir, { recursive: true })
         mkdirSync(storiesDir, { recursive: true })
+    }
+
+    function isSafeVideoFilename(filename: string): boolean {
+        if (!filename || filename !== basename(filename)) return false
+        if (filename.startsWith('.') || filename.includes('/') || filename.includes('\\')) return false
+        return SUPPORTED_VIDEO_EXTENSIONS.has(extname(filename).toLowerCase())
+    }
+
+    function listPendingVideos(): VoicePendingVideo[] {
+        ensureDirectories()
+        const entries = readdirSync(audioDir, { withFileTypes: true })
+        const videos: VoicePendingVideo[] = []
+        for (const entry of entries) {
+            if (!entry.isFile() || entry.name.startsWith('.')) continue
+            const ext = extname(entry.name).toLowerCase()
+            if (!SUPPORTED_VIDEO_EXTENSIONS.has(ext)) continue
+            const stats = statSync(join(audioDir, entry.name))
+            const targetAudioFilename = `${entry.name.slice(0, -ext.length)}.m4a`
+            videos.push({
+                filename: entry.name,
+                sizeBytes: stats.size,
+                targetAudioFilename,
+                targetAudioExists: existsSync(join(audioDir, targetAudioFilename)),
+            })
+        }
+        videos.sort((a, b) => a.filename.localeCompare(b.filename))
+        return videos
     }
 
     function readTextIfExists(absPath: string | null): string {
@@ -314,6 +348,87 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
         return c.json({
             audioDir,
             recordings: rows.map(toSummary),
+            pendingVideos: listPendingVideos(),
+        })
+    })
+
+    app.post('/videos/extract', async (c) => {
+        const body = (await c.req.json().catch(() => null)) as {
+            filename?: string
+            deleteOriginal?: boolean
+        } | null
+        const filename = typeof body?.filename === 'string' ? body.filename.trim() : ''
+        if (!isSafeVideoFilename(filename)) {
+            return c.json({ error: 'Invalid video filename' }, 400)
+        }
+
+        ensureDirectories()
+        const inputPath = join(audioDir, filename)
+        if (!existsSync(inputPath)) {
+            return c.json({ error: `Video file not found: ${filename}` }, 404)
+        }
+
+        const ext = extname(filename)
+        const targetAudioFilename = `${filename.slice(0, -ext.length)}.m4a`
+        const finalOutputPath = join(audioDir, targetAudioFilename)
+        const tempOutputPath = join(audioDir, `.${targetAudioFilename}.${Date.now()}.part.m4a`)
+
+        try {
+            const { mode } = await extractAudio(inputPath, tempOutputPath)
+            if (!existsSync(tempOutputPath) || statSync(tempOutputPath).size === 0) {
+                throw new Error('Extracted audio file is empty')
+            }
+            renameSync(tempOutputPath, finalOutputPath)
+
+            let deletedOriginal = false
+            if (body?.deleteOriginal === true) {
+                unlinkSync(inputPath)
+                deletedOriginal = true
+            }
+
+            const rows = await syncRecordingsFromDisk()
+            const createdRow = rows.find((r) => r.filename === targetAudioFilename) ?? null
+
+            return c.json({
+                ok: true,
+                mode,
+                extractedFilename: targetAudioFilename,
+                deletedOriginal,
+                recording: createdRow ? toDetail(createdRow) : null,
+                recordings: rows.map(toSummary),
+                pendingVideos: listPendingVideos(),
+            })
+        } catch (err) {
+            if (existsSync(tempOutputPath)) {
+                try {
+                    unlinkSync(tempOutputPath)
+                } catch {
+                    // ignore cleanup failure
+                }
+            }
+            return c.json(
+                { error: err instanceof Error ? err.message : 'Audio extraction failed' },
+                500,
+            )
+        }
+    })
+
+    app.delete('/videos/:filename', async (c) => {
+        const filename = c.req.param('filename')
+        if (!isSafeVideoFilename(filename)) {
+            return c.json({ error: 'Invalid video filename' }, 400)
+        }
+
+        const targetPath = join(audioDir, filename)
+        if (!existsSync(targetPath)) {
+            return c.json({ error: `Video file not found: ${filename}` }, 404)
+        }
+
+        unlinkSync(targetPath)
+        return c.json({
+            ok: true,
+            deleted: filename,
+            pendingVideos: listPendingVideos(),
         })
     })
 

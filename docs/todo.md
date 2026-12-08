@@ -2,15 +2,6 @@
 - Tasks for the future
 
 # Quick Actions
-- in /genealogy when the person card is showing and i click on a 'Stories' button it opens the story in the editor. is there a way to show a reader instead? it should have an edit button that then opens the editor. but the default view should be a reader panel.
-
-- Stories edit toolbar is missing all the icons
-
-- Replace people lookup dropdowns with a popup panel with search form, ok and cancel buttons. for assigning parents, children, and setting focus. i like the inline search that filters the list of people as i type, so the popup should support that as well.
-
-- i keep missing that i need to save. there are buttons with a '+ Action' that would normally start a new row but here they are the actual save button. is there a way to make the save action more obvious?
-
-- can you change the Living Status to quick click pills instead of the dropdown menu with Living, Deceased, Unknown options?
 
 - 
 

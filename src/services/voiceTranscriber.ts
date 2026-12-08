@@ -29,6 +29,88 @@ export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
     '.webm',
 ])
 
+export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
+    '.mov',
+    '.mp4',
+    '.m4v',
+    '.mkv',
+    '.avi',
+])
+
+async function runFfmpeg(args: string[]): Promise<{ ok: boolean; stderr: string }> {
+    let proc: ReturnType<typeof Bun.spawn>
+    try {
+        proc = Bun.spawn(['ffmpeg', ...args], {
+            stdout: 'ignore',
+            stderr: 'pipe',
+        })
+    } catch (err) {
+        return {
+            ok: false,
+            stderr: err instanceof Error ? err.message : 'ffmpeg not found on PATH',
+        }
+    }
+    const stderrStream = proc.stderr
+    const stderrText =
+        stderrStream && typeof stderrStream !== 'number'
+            ? await new Response(stderrStream).text()
+            : ''
+    const exitCode = await proc.exited
+    return { ok: exitCode === 0, stderr: stderrText.trim() }
+}
+
+/**
+ * Extract the audio track from a video container into an .m4a file.
+ * Attempts a fast lossless stream copy first (-c:a copy), falling back to AAC transcoding
+ * if the source audio codec is incompatible with the MP4/M4A container.
+ */
+export async function extractAudioFromVideo(
+    inputPath: string,
+    outputPath: string,
+): Promise<{ mode: 'copy' | 'aac' }> {
+    const copyAttempt = await runFfmpeg([
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        inputPath,
+        '-vn',
+        '-c:a',
+        'copy',
+        '-movflags',
+        '+faststart',
+        outputPath,
+    ])
+    if (copyAttempt.ok) {
+        return { mode: 'copy' }
+    }
+
+    const aacAttempt = await runFfmpeg([
+        '-y',
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-i',
+        inputPath,
+        '-vn',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-movflags',
+        '+faststart',
+        outputPath,
+    ])
+    if (aacAttempt.ok) {
+        return { mode: 'aac' }
+    }
+
+    throw new Error(
+        aacAttempt.stderr || copyAttempt.stderr || 'ffmpeg failed to extract audio from video',
+    )
+}
+
 export function slugifyFilename(filename: string): string {
     const stem = filename.replace(/\.[^.]+$/, '')
     const base = stem

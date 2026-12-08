@@ -8,7 +8,11 @@ import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import * as schema from '../db/schema'
 import { createVoiceApp } from './voice'
 import type { VoiceTranscriberClient } from '../services/voiceTranscriber'
-import type { VoiceRecordingDetail, VoiceRecordingSummary } from '../types/voice'
+import type {
+    VoicePendingVideo,
+    VoiceRecordingDetail,
+    VoiceRecordingSummary,
+} from '../types/voice'
 
 const tempDirs: string[] = []
 
@@ -88,6 +92,10 @@ function createTestContext() {
     const app = createVoiceApp(db, {
         audioDir,
         transcriber: createMockTranscriber(),
+        async extractAudio(_inputPath, outputPath) {
+            writeFileSync(outputPath, Buffer.from('mock-m4a-audio-bytes'))
+            return { mode: 'copy' }
+        },
     })
     return { app, db, audioDir }
 }
@@ -172,5 +180,55 @@ describe('voice-to-text API routes', () => {
         expect(readFileSync(join(audioDir, 'stories', 'grandad-elpaso.md'), 'utf-8')).toContain(
             'Summer of 1958',
         )
+    })
+
+    test('detects .mov videos, extracts .m4a audio, supports deleting original video, and rejects invalid filenames', async () => {
+        const { app, audioDir } = createTestContext()
+        writeFileSync(join(audioDir, 'Carl Georgetown.mov'), Buffer.from('fake-mov-video-bytes'))
+
+        const listRes = await app.request('/recordings')
+        expect(listRes.status).toBe(200)
+        const listBody = (await listRes.json()) as {
+            recordings: VoiceRecordingSummary[]
+            pendingVideos: VoicePendingVideo[]
+        }
+        expect(listBody.pendingVideos).toHaveLength(1)
+        expect(listBody.pendingVideos[0]!.filename).toBe('Carl Georgetown.mov')
+        expect(listBody.pendingVideos[0]!.targetAudioFilename).toBe('Carl Georgetown.m4a')
+        expect(listBody.pendingVideos[0]!.targetAudioExists).toBe(false)
+
+        // Extract without deleting original
+        const extractRes = await app.request('/videos/extract', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: 'Carl Georgetown.mov', deleteOriginal: false }),
+        })
+        expect(extractRes.status).toBe(200)
+        const extractBody = (await extractRes.json()) as {
+            extractedFilename: string
+            deletedOriginal: boolean
+            recording: VoiceRecordingDetail | null
+            pendingVideos: VoicePendingVideo[]
+        }
+        expect(extractBody.extractedFilename).toBe('Carl Georgetown.m4a')
+        expect(extractBody.deletedOriginal).toBe(false)
+        expect(extractBody.recording?.filename).toBe('Carl Georgetown.m4a')
+        expect(existsSync(join(audioDir, 'Carl Georgetown.m4a'))).toBe(true)
+        expect(existsSync(join(audioDir, 'Carl Georgetown.mov'))).toBe(true)
+        expect(extractBody.pendingVideos[0]!.targetAudioExists).toBe(true)
+
+        // Reject path traversal & non-video deletion
+        const badRes = await app.request('/videos/..%2FGrandad%20elPaso.m4a', { method: 'DELETE' })
+        expect(badRes.status).toBe(400)
+        const nonVideoRes = await app.request('/videos/Grandad%20elPaso.m4a', { method: 'DELETE' })
+        expect(nonVideoRes.status).toBe(400)
+
+        // Delete original video file
+        const delRes = await app.request('/videos/Carl%20Georgetown.mov', { method: 'DELETE' })
+        expect(delRes.status).toBe(200)
+        const delBody = (await delRes.json()) as { pendingVideos: VoicePendingVideo[] }
+        expect(delBody.pendingVideos).toHaveLength(0)
+        expect(existsSync(join(audioDir, 'Carl Georgetown.mov'))).toBe(false)
+        expect(existsSync(join(audioDir, 'Carl Georgetown.m4a'))).toBe(true)
     })
 })

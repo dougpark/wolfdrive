@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import type {
+    VoicePendingVideo,
     VoiceRecordingDetail,
     VoiceRecordingSummary,
     VoiceServiceHealth,
@@ -8,6 +9,7 @@ import type {
 
 export function useVoiceStories() {
     const recordings = ref<VoiceRecordingSummary[]>([])
+    const pendingVideos = ref<VoicePendingVideo[]>([])
     const activeRecording = ref<VoiceRecordingDetail | null>(null)
     const audioDir = ref('')
     const serviceHealth = ref<VoiceServiceHealth | null>(null)
@@ -16,6 +18,8 @@ export function useVoiceStories() {
     const savingMarkdown = ref(false)
     const savingStory = ref(false)
     const savingSpeakers = ref(false)
+    const extractingVideo = ref<string | null>(null)
+    const deletingVideo = ref<string | null>(null)
     const errorMessage = ref<string | null>(null)
 
     async function fetchHealth(): Promise<void> {
@@ -42,9 +46,11 @@ export function useVoiceStories() {
             const data = (await res.json()) as {
                 audioDir: string
                 recordings: VoiceRecordingSummary[]
+                pendingVideos?: VoicePendingVideo[]
             }
             audioDir.value = data.audioDir
             recordings.value = data.recordings
+            pendingVideos.value = data.pendingVideos ?? []
         } catch (err) {
             errorMessage.value = err instanceof Error ? err.message : 'Failed to load recordings'
         } finally {
@@ -193,6 +199,72 @@ export function useVoiceStories() {
         }
     }
 
+    async function extractVideoAudio(
+        filename: string,
+        deleteOriginal = false,
+    ): Promise<{ recording: VoiceRecordingDetail | null; extractedFilename: string; deletedOriginal: boolean } | null> {
+        extractingVideo.value = filename
+        errorMessage.value = null
+        try {
+            const res = await fetch('/api/voice/videos/extract', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename, deleteOriginal }),
+            })
+            const data = (await res.json()) as {
+                recording?: VoiceRecordingDetail | null
+                recordings?: VoiceRecordingSummary[]
+                pendingVideos?: VoicePendingVideo[]
+                extractedFilename?: string
+                deletedOriginal?: boolean
+                error?: string
+            }
+            if (!res.ok) {
+                throw new Error(data.error || `Audio extraction failed (${res.status})`)
+            }
+            if (data.recordings) recordings.value = data.recordings
+            if (data.pendingVideos) pendingVideos.value = data.pendingVideos
+            if (data.recording) {
+                activeRecording.value = data.recording
+                syncSummaryFromDetail(data.recording)
+            }
+            return {
+                recording: data.recording ?? null,
+                extractedFilename: data.extractedFilename ?? '',
+                deletedOriginal: Boolean(data.deletedOriginal),
+            }
+        } catch (err) {
+            errorMessage.value = err instanceof Error ? err.message : 'Audio extraction failed'
+            return null
+        } finally {
+            extractingVideo.value = null
+        }
+    }
+
+    async function deleteVideoFile(filename: string): Promise<boolean> {
+        deletingVideo.value = filename
+        errorMessage.value = null
+        try {
+            const res = await fetch(`/api/voice/videos/${encodeURIComponent(filename)}`, {
+                method: 'DELETE',
+            })
+            const data = (await res.json()) as {
+                pendingVideos?: VoicePendingVideo[]
+                error?: string
+            }
+            if (!res.ok) {
+                throw new Error(data.error || `Failed to delete video (${res.status})`)
+            }
+            if (data.pendingVideos) pendingVideos.value = data.pendingVideos
+            return true
+        } catch (err) {
+            errorMessage.value = err instanceof Error ? err.message : 'Failed to delete video'
+            return false
+        } finally {
+            deletingVideo.value = null
+        }
+    }
+
     async function unloadGpuModels(): Promise<void> {
         try {
             await fetch('/api/voice/unload', { method: 'POST' })
@@ -204,6 +276,7 @@ export function useVoiceStories() {
 
     return {
         recordings,
+        pendingVideos,
         activeRecording,
         audioDir,
         serviceHealth,
@@ -212,6 +285,8 @@ export function useVoiceStories() {
         savingMarkdown,
         savingStory,
         savingSpeakers,
+        extractingVideo,
+        deletingVideo,
         errorMessage,
         fetchHealth,
         fetchRecordings,
@@ -220,6 +295,8 @@ export function useVoiceStories() {
         saveSpeakerMap,
         saveMarkdown,
         saveStory,
+        extractVideoAudio,
+        deleteVideoFile,
         unloadGpuModels,
     }
 }
