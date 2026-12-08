@@ -17,6 +17,7 @@ import {
     User,
     Shield,
     Briefcase,
+    GitFork,
     Landmark,
     Activity,
 } from 'lucide-vue-next'
@@ -155,6 +156,17 @@ onUnmounted(() => {
                 ]">
                 <Landmark class="h-4 w-4 shrink-0" />
                 <span class="hidden md:inline">Research</span>
+            </RouterLink>
+
+            <RouterLink to="/genealogy" aria-label="Genealogy" title="Genealogy"
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
+                    route.path.startsWith('/genealogy')
+                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                ]">
+                <GitFork class="h-4 w-4 shrink-0" />
+                <span class="hidden md:inline">Genealogy</span>
             </RouterLink>
 
             <RouterLink to="/files" aria-label="Files" title="Files"
