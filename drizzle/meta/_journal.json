@@ -239,6 +239,13 @@
       "when": 1796528472700,
       "tag": "0033_orange_hawkeye",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1796693678941,
+      "tag": "0034_sloppy_snowbird",
+      "breakpoints": true
     }
   ]
 }

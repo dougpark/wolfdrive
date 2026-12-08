@@ -68,6 +68,7 @@ import {
 } from './services/musicEnricher'
 import { createAcousticAnalyzer } from './services/acousticAnalyzer'
 import { createReplayGainAnalyzer } from './services/replayGainAnalyzer'
+import { createGenealogyApp } from './routes/genealogy'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
@@ -3020,6 +3021,9 @@ const statusApi = createStatusApi(db, {
 })
 app.route('/api/status/v1', statusApi.app)
 app.all('/api/status/*', c => c.json({ error: 'Unknown status endpoint' }, 404))
+
+// Genealogy module API
+app.route('/api/genealogy', createGenealogyApp(db))
 
 // OpenSubsonic API Settings (used by Settings -> Account & Security)
 app.get('/api/settings/opensubsonic', async (c) => {

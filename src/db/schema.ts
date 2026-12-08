@@ -1,6 +1,15 @@
 import { sqliteTable, text, integer, real, blob, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm'
 import type { MonitoringMode, RunOutcome, ServiceHealth, StatusEventInput, StatusMetrics, StatusProgress } from '../types/status'
+import type {
+    DatePrecision,
+    GenealogyAttachmentKind,
+    GenealogyEventType,
+    LivingStatus,
+    ParentChildType,
+    UnionStatus,
+    UnionType,
+} from '../types/genealogy'
 
 export const statusJobs = sqliteTable('status_jobs', {
     id: text('id').primaryKey(),
@@ -536,6 +545,130 @@ export const researchEvents = sqliteTable('research_events', {
     index('research_events_address_idx').on(table.addressId),
     index('research_events_type_idx').on(table.eventType),
     index('research_events_date_idx').on(table.eventDate),
+])
+
+export const genealogyPeople = sqliteTable('genealogy_people', {
+    id: text('id').primaryKey(),
+    externalKey: text('external_key'),
+    displayName: text('display_name').notNull(),
+    givenName: text('given_name'),
+    middleName: text('middle_name'),
+    surname: text('surname'),
+    maidenName: text('maiden_name'),
+    nickname: text('nickname'),
+    birthDate: text('birth_date'),
+    birthDatePrecision: text('birth_date_precision').$type<DatePrecision>().notNull().default('unknown'),
+    birthYear: integer('birth_year'),
+    deathDate: text('death_date'),
+    deathDatePrecision: text('death_date_precision').$type<DatePrecision>().notNull().default('unknown'),
+    deathYear: integer('death_year'),
+    livingStatus: text('living_status').$type<LivingStatus>().notNull().default('unknown'),
+    primaryLocation: text('primary_location'),
+    notes: text('notes'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('genealogy_people_external_key_idx').on(table.externalKey),
+    index('genealogy_people_surname_idx').on(table.surname),
+    index('genealogy_people_birth_year_idx').on(table.birthYear),
+])
+
+export const genealogyUnions = sqliteTable('genealogy_unions', {
+    id: text('id').primaryKey(),
+    externalKey: text('external_key'),
+    partnerAId: text('partner_a_id').notNull().references(() => genealogyPeople.id, { onDelete: 'cascade' }),
+    partnerBId: text('partner_b_id').notNull().references(() => genealogyPeople.id, { onDelete: 'cascade' }),
+    unionType: text('union_type').$type<UnionType>().notNull().default('marriage'),
+    status: text('status').$type<UnionStatus>().notNull().default('unknown'),
+    startDate: text('start_date'),
+    startDatePrecision: text('start_date_precision').$type<DatePrecision>().notNull().default('unknown'),
+    startYear: integer('start_year'),
+    endDate: text('end_date'),
+    endDatePrecision: text('end_date_precision').$type<DatePrecision>().notNull().default('unknown'),
+    endYear: integer('end_year'),
+    location: text('location'),
+    notes: text('notes'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('genealogy_unions_external_key_idx').on(table.externalKey),
+    index('genealogy_unions_partner_a_idx').on(table.partnerAId),
+    index('genealogy_unions_partner_b_idx').on(table.partnerBId),
+])
+
+export const genealogyParentChild = sqliteTable('genealogy_parent_child', {
+    id: text('id').primaryKey(),
+    parentId: text('parent_id').notNull().references(() => genealogyPeople.id, { onDelete: 'cascade' }),
+    childId: text('child_id').notNull().references(() => genealogyPeople.id, { onDelete: 'cascade' }),
+    unionId: text('union_id').references(() => genealogyUnions.id, { onDelete: 'set null' }),
+    relationshipType: text('relationship_type').$type<ParentChildType>().notNull().default('biological'),
+    notes: text('notes'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('genealogy_parent_child_pair_idx').on(table.parentId, table.childId),
+    index('genealogy_parent_child_parent_idx').on(table.parentId),
+    index('genealogy_parent_child_child_idx').on(table.childId),
+])
+
+export const genealogyEvents = sqliteTable('genealogy_events', {
+    id: text('id').primaryKey(),
+    personId: text('person_id').references(() => genealogyPeople.id, { onDelete: 'cascade' }),
+    unionId: text('union_id').references(() => genealogyUnions.id, { onDelete: 'cascade' }),
+    eventType: text('event_type').$type<GenealogyEventType>().notNull().default('other'),
+    title: text('title').notNull(),
+    eventDate: text('event_date'),
+    eventDatePrecision: text('event_date_precision').$type<DatePrecision>().notNull().default('unknown'),
+    eventYear: integer('event_year'),
+    location: text('location'),
+    notes: text('notes'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('genealogy_events_person_idx').on(table.personId),
+    index('genealogy_events_union_idx').on(table.unionId),
+    index('genealogy_events_year_idx').on(table.eventYear),
+])
+
+export const genealogyStories = sqliteTable('genealogy_stories', {
+    id: text('id').primaryKey(),
+    slug: text('slug').notNull(),
+    title: text('title').notNull(),
+    bodyMd: text('body_md').notNull().default(''),
+    eventDate: text('event_date'),
+    eventDatePrecision: text('event_date_precision').$type<DatePrecision>().notNull().default('unknown'),
+    eventYear: integer('event_year'),
+    isDraft: integer('is_draft', { mode: 'boolean' }).notNull().default(true),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('genealogy_stories_slug_idx').on(table.slug),
+    index('genealogy_stories_year_idx').on(table.eventYear),
+])
+
+export const genealogyStoryPeople = sqliteTable('genealogy_story_people', {
+    storyId: text('story_id').notNull().references(() => genealogyStories.id, { onDelete: 'cascade' }),
+    personId: text('person_id').notNull().references(() => genealogyPeople.id, { onDelete: 'cascade' }),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('genealogy_story_people_pair_idx').on(table.storyId, table.personId),
+    index('genealogy_story_people_person_idx').on(table.personId),
+])
+
+export const genealogyAttachments = sqliteTable('genealogy_attachments', {
+    id: text('id').primaryKey(),
+    storyId: text('story_id').references(() => genealogyStories.id, { onDelete: 'cascade' }),
+    personId: text('person_id').references(() => genealogyPeople.id, { onDelete: 'cascade' }),
+    originalFilename: text('original_filename').notNull(),
+    storedFilename: text('stored_filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    kind: text('kind').$type<GenealogyAttachmentKind>().notNull().default('other'),
+    caption: text('caption'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('genealogy_attachments_story_idx').on(table.storyId),
+    index('genealogy_attachments_person_idx').on(table.personId),
 ])
 
 // 3. Example: User-bound eBook Progress

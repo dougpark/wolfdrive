@@ -16,6 +16,10 @@
 - FTS5 and Ollama ingest
 - see /docs/FTS5-ingest.md
 
+# Geneology
+- Track family tree and relationships
+- Visualize family tree and relationships in a user-friendly manner
+
 # Kindle reader
 - NOPE read encrypted Kindle books
 
