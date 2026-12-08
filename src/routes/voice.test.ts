@@ -8,6 +8,11 @@ import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import * as schema from '../db/schema'
 import { createVoiceApp } from './voice'
 import type { VoiceTranscriberClient } from '../services/voiceTranscriber'
+import {
+    extractJsonObject,
+    matchGenealogyPerson,
+    type VoiceStoryGenerator,
+} from '../services/voiceStoryGenerator'
 import type {
     VoicePendingVideo,
     VoiceRecordingDetail,
@@ -82,6 +87,71 @@ function createMockTranscriber(): VoiceTranscriberClient {
     }
 }
 
+function createMockStoryGenerator(): VoiceStoryGenerator {
+    return {
+        async listModels() {
+            return {
+                defaultModel: 'gemma4:12b',
+                reachable: true,
+                models: [
+                    {
+                        name: 'gemma4:12b',
+                        sizeBytes: 8_000_000_000,
+                        parameterSize: '11.9B',
+                        contextLength: 262144,
+                    },
+                ],
+            }
+        },
+        async generate(input) {
+            const matched = matchGenealogyPerson('Elton Park', input.genealogyPeople)
+            return {
+                storyMarkdown: `# Missiles Over El Paso\n\nIn the late 1950s, Elton Park watched a missile test near El Paso.\n`,
+                metadata: {
+                    title: 'Missiles Over El Paso',
+                    summary: 'Elton Park recalls a dramatic missile test near El Paso.',
+                    primarySubject: {
+                        name: 'Elton Park',
+                        matchedPersonId: matched?.id ?? null,
+                        matchedPersonName: matched?.displayName ?? null,
+                        confidence: 'high',
+                        reason: 'Elton Park is the main storyteller and subject.',
+                    },
+                    mentionedPeople: [
+                        {
+                            name: 'Elton Park',
+                            role: 'storyteller',
+                            matchedPersonId: matched?.id ?? null,
+                            matchedPersonName: matched?.displayName ?? null,
+                        },
+                    ],
+                    timePeriod: { eventDate: '1958', eventYear: 1958, label: 'Late 1950s' },
+                    locations: ['El Paso, Texas', 'Red Canyon'],
+                    keyEvents: [
+                        {
+                            title: 'VIP Missile Test',
+                            approximateDate: 'Late 1950s',
+                            location: 'El Paso, Texas',
+                            summary: 'A redesigned missile turned back low over the VIP beach.',
+                        },
+                    ],
+                    notableQuotes: ['Four-star generals were digging foxholes with their hands.'],
+                    possibleTranscriptCorrections: [
+                        {
+                            heard: 'box holes',
+                            suggested: 'foxholes',
+                            context: 'Soldiers digging shelter in the sand',
+                        },
+                    ],
+                    model: input.model || 'gemma4:12b',
+                    style: input.style || 'memoir',
+                    generatedAt: new Date().toISOString(),
+                },
+            }
+        },
+    }
+}
+
 function createTestContext() {
     const sqlite = new Database(':memory:')
     const db = drizzle(sqlite, { schema })
@@ -92,6 +162,7 @@ function createTestContext() {
     const app = createVoiceApp(db, {
         audioDir,
         transcriber: createMockTranscriber(),
+        storyGenerator: createMockStoryGenerator(),
         async extractAudio(_inputPath, outputPath) {
             writeFileSync(outputPath, Buffer.from('mock-m4a-audio-bytes'))
             return { mode: 'copy' }
@@ -230,5 +301,71 @@ describe('voice-to-text API routes', () => {
         expect(delBody.pendingVideos).toHaveLength(0)
         expect(existsSync(join(audioDir, 'Carl Georgetown.mov'))).toBe(false)
         expect(existsSync(join(audioDir, 'Carl Georgetown.m4a'))).toBe(true)
+    })
+
+    test('lists Ollama models, generates story + grounded genealogy analysis, and strips thinking fences', async () => {
+        const { app, db, audioDir } = createTestContext()
+
+        // Seed a genealogy person so subject matching can resolve Elton Park
+        await db.insert(schema.genealogyPeople).values({
+            id: 'person-elton',
+            displayName: 'Elton Park',
+            givenName: 'Elton',
+            surname: 'Park',
+            nickname: 'Grandad',
+            birthYear: 1932,
+        })
+
+        // Verify JSON parser handles <think> blocks and fenced JSON
+        const parsed = extractJsonObject('<think>reasoning</think>\n```json\n{"title":"Test"}\n```')
+        expect(parsed.title).toBe('Test')
+
+        // Models endpoint
+        const modelsRes = await app.request('/models')
+        expect(modelsRes.status).toBe(200)
+        const modelsBody = (await modelsRes.json()) as {
+            defaultModel: string
+            reachable: boolean
+            models: Array<{ name: string }>
+        }
+        expect(modelsBody.reachable).toBe(true)
+        expect(modelsBody.defaultModel).toBe('gemma4:12b')
+
+        // Discover & transcribe first
+        const listRes = await app.request('/recordings')
+        const { recordings } = (await listRes.json()) as { recordings: VoiceRecordingSummary[] }
+        const recId = recordings[0]!.id
+
+        // Reject story generation before transcript exists
+        const earlyRes = await app.request(`/recordings/${recId}/generate-story?sync=1`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ style: 'memoir' }),
+        })
+        expect(earlyRes.status).toBe(400)
+
+        await app.request(`/recordings/${recId}/transcribe?sync=1`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ diarize: true }),
+        })
+
+        // Generate story synchronously
+        const genRes = await app.request(`/recordings/${recId}/generate-story?sync=1`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: 'gemma4:12b', style: 'memoir' }),
+        })
+        expect(genRes.status).toBe(200)
+        const genBody = (await genRes.json()) as { recording: VoiceRecordingDetail }
+        expect(genBody.recording.status).toBe('story_ready')
+        expect(genBody.recording.storyContent).toContain('# Missiles Over El Paso')
+        expect(genBody.recording.extractedMetadata?.primarySubject?.matchedPersonId).toBe(
+            'person-elton',
+        )
+        expect(genBody.recording.primarySubjectName).toBe('Elton Park')
+        expect(readFileSync(join(audioDir, 'stories', 'grandad-elpaso.md'), 'utf-8')).toContain(
+            'Missiles Over El Paso',
+        )
     })
 })

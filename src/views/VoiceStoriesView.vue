@@ -2,11 +2,16 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
     BookOpen,
+    Calendar,
+    CheckCircle2,
+    ChevronDown,
+    ChevronUp,
     Cpu,
     FileAudio,
     FileText,
     Film,
     Loader2,
+    MapPin,
     Mic,
     Pause,
     Play,
@@ -16,6 +21,7 @@ import {
     Save,
     Sparkles,
     Trash2,
+    UserCheck,
     Users,
     Volume2,
 } from 'lucide-vue-next'
@@ -23,7 +29,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import { useVoiceStories } from '@/composables/useVoiceStories'
 import { renderGenealogyMarkdown } from '@/services/genealogyMarkdown'
-import type { VoiceRecordingStatus, VoiceSpeakerMap } from '@/types/voice'
+import type { VoiceRecordingStatus, VoiceSpeakerMap, VoiceStoryStyle } from '@/types/voice'
 
 const {
     recordings,
@@ -31,6 +37,9 @@ const {
     activeRecording,
     audioDir,
     serviceHealth,
+    ollamaModels,
+    defaultStoryModel,
+    ollamaReachable,
     loadingList,
     loadingDetail,
     savingMarkdown,
@@ -40,9 +49,11 @@ const {
     deletingVideo,
     errorMessage,
     fetchHealth,
+    fetchOllamaModels,
     fetchRecordings,
     fetchRecordingDetail,
     startTranscription,
+    generateStory,
     saveSpeakerMap,
     saveMarkdown,
     saveStory,
@@ -68,6 +79,17 @@ const saveNotice = ref<string | null>(null)
 const speakerInputs = ref<Record<string, string>>({})
 const enableDiarization = ref(true)
 const confirmingVideoDelete = ref<string | null>(null)
+
+const storyStyle = ref<VoiceStoryStyle>('memoir')
+const selectedStoryModel = ref('')
+const storyInstructions = ref('')
+const analysisExpanded = ref(true)
+
+const STORY_STYLE_OPTIONS: Array<{ value: VoiceStoryStyle; label: string }> = [
+    { value: 'memoir', label: 'Warm Memoir' },
+    { value: 'oral_history', label: 'Edited Oral History' },
+    { value: 'biography', label: 'Concise Biography' },
+]
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
@@ -328,8 +350,20 @@ async function handleDeleteVideo(filename: string): Promise<void> {
     }
 }
 
+async function handleGenerateStory(): Promise<void> {
+    if (!activeRecording.value) return
+    saveNotice.value = null
+    storyDirty.value = false
+    const model = selectedStoryModel.value || defaultStoryModel.value
+    await generateStory(activeRecording.value.id, {
+        model,
+        style: storyStyle.value,
+        instructions: storyInstructions.value.trim() || undefined,
+    })
+}
+
 async function handleRefresh(): Promise<void> {
-    await Promise.all([fetchHealth(), fetchRecordings()])
+    await Promise.all([fetchHealth(), fetchOllamaModels(), fetchRecordings()])
     if (activeRecording.value) {
         await fetchRecordingDetail(activeRecording.value.id)
         syncDraftsFromActive()
@@ -349,7 +383,8 @@ function handleKeydown(event: KeyboardEvent): void {
 function ensurePolling(): void {
     const needsPoll =
         recordings.value.some((r) => r.status === 'transcribing' || r.status === 'generating_story') ||
-        activeRecording.value?.status === 'transcribing'
+        activeRecording.value?.status === 'transcribing' ||
+        activeRecording.value?.status === 'generating_story'
 
     if (needsPoll && !pollTimer) {
         pollTimer = setInterval(async () => {
@@ -364,6 +399,17 @@ function ensurePolling(): void {
                         transcriptMode.value = 'interactive'
                     }
                     await fetchHealth()
+                } else if (
+                    prevStatus === 'generating_story' &&
+                    activeRecording.value.status !== 'generating_story'
+                ) {
+                    storyDirty.value = false
+                    syncDraftsFromActive()
+                    if (activeRecording.value.storyContent.trim()) {
+                        storyMode.value = 'preview'
+                        analysisExpanded.value = true
+                        saveNotice.value = 'Story generated and saved to stories folder.'
+                    }
                 }
             }
         }, 3000)
@@ -379,7 +425,10 @@ watch([recordings, activeRecording], () => {
 
 onMounted(async () => {
     document.addEventListener('keydown', handleKeydown)
-    await Promise.all([fetchHealth(), fetchRecordings()])
+    await Promise.all([fetchHealth(), fetchOllamaModels(), fetchRecordings()])
+    if (!selectedStoryModel.value) {
+        selectedStoryModel.value = defaultStoryModel.value
+    }
     if (recordings.value.length > 0 && !activeRecording.value) {
         await selectRecording(recordings.value[0]!.id)
     }
@@ -865,8 +914,8 @@ onBeforeUnmount(() => {
                         </div>
 
                         <!-- Story Panel -->
-                        <div class="flex min-h-96 flex-col rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
-                            <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex min-h-96 flex-col gap-4 rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
                                 <div class="flex items-center gap-2">
                                     <BookOpen class="h-5 w-5 text-gemini-purple" />
                                     <h3 class="text-base font-semibold tracking-tight text-gemini-text">
@@ -898,6 +947,197 @@ onBeforeUnmount(() => {
                                 </div>
                             </div>
 
+                            <!-- AI Story Generator Controls -->
+                            <div class="flex flex-col gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-4">
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-1.5">
+                                        <BaseButton
+                                            v-for="opt in STORY_STYLE_OPTIONS"
+                                            :key="opt.value"
+                                            :variant="storyStyle === opt.value ? 'primary' : 'secondary'"
+                                            class="!rounded-full !px-3 !py-1 text-xs"
+                                            @click="storyStyle = opt.value"
+                                        >
+                                            {{ opt.label }}
+                                        </BaseButton>
+                                    </div>
+
+                                    <BaseButton
+                                        variant="primary"
+                                        :disabled="
+                                            !activeRecording.hasMarkdown ||
+                                            activeRecording.status === 'generating_story' ||
+                                            activeRecording.status === 'transcribing' ||
+                                            !ollamaReachable
+                                        "
+                                        @click="handleGenerateStory"
+                                    >
+                                        <Loader2
+                                            v-if="activeRecording.status === 'generating_story'"
+                                            class="h-4 w-4 animate-spin"
+                                        />
+                                        <Sparkles v-else class="h-4 w-4" />
+                                        {{
+                                            activeRecording.status === 'generating_story'
+                                                ? 'Writing Story…'
+                                                : activeRecording.hasStory
+                                                    ? 'Regenerate Story'
+                                                    : 'Generate Story'
+                                        }}
+                                    </BaseButton>
+                                </div>
+
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <select
+                                        v-model="selectedStoryModel"
+                                        aria-label="Ollama story model"
+                                        class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs text-gemini-text focus:border-gemini-blue focus:outline-none"
+                                    >
+                                        <option v-if="ollamaModels.length === 0" :value="defaultStoryModel">
+                                            {{ defaultStoryModel }} (Ollama offline)
+                                        </option>
+                                        <option
+                                            v-for="m in ollamaModels"
+                                            :key="m.name"
+                                            :value="m.name"
+                                        >
+                                            {{ m.name }}{{ m.parameterSize ? ` (${m.parameterSize})` : '' }}
+                                        </option>
+                                    </select>
+
+                                    <BaseInput
+                                        v-model="storyInstructions"
+                                        placeholder="Optional focus note (e.g. Focus on the El Paso missile stories)…"
+                                        class="min-w-48 flex-1 !py-2 text-xs"
+                                    />
+                                </div>
+                            </div>
+
+                            <!-- Extracted Story Analysis Card -->
+                            <div
+                                v-if="activeRecording.extractedMetadata"
+                                class="rounded-2xl border border-gemini-border bg-gemini-surface/70 p-4"
+                            >
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
+                                        <UserCheck class="h-4 w-4 text-gemini-blue" />
+                                        Story Analysis
+                                        <span
+                                            v-if="activeRecording.extractedMetadata.primarySubject"
+                                            class="inline-flex items-center gap-1 rounded-full bg-gemini-blue/10 px-2.5 py-0.5 text-xs font-medium normal-case tracking-normal text-gemini-blue"
+                                        >
+                                            {{
+                                                activeRecording.extractedMetadata.primarySubject.matchedPersonName ||
+                                                activeRecording.extractedMetadata.primarySubject.name
+                                            }}
+                                            <CheckCircle2
+                                                v-if="activeRecording.extractedMetadata.primarySubject.matchedPersonId"
+                                                class="h-3.5 w-3.5"
+                                                title="Matched in Genealogy tree"
+                                            />
+                                        </span>
+                                    </div>
+                                    <BaseButton
+                                        variant="secondary"
+                                        class="!px-2.5 !py-1 text-xs"
+                                        @click="analysisExpanded = !analysisExpanded"
+                                    >
+                                        <ChevronUp v-if="analysisExpanded" class="h-3.5 w-3.5" />
+                                        <ChevronDown v-else class="h-3.5 w-3.5" />
+                                        {{ analysisExpanded ? 'Hide' : 'Details' }}
+                                    </BaseButton>
+                                </div>
+
+                                <div v-if="analysisExpanded" class="mt-3 flex flex-col gap-2.5 text-xs text-gemini-text">
+                                    <p
+                                        v-if="activeRecording.extractedMetadata.summary"
+                                        class="leading-relaxed text-gemini-subtext"
+                                    >
+                                        {{ activeRecording.extractedMetadata.summary }}
+                                    </p>
+
+                                    <div class="flex flex-wrap items-center gap-3 text-gemini-subtext">
+                                        <span
+                                            v-if="
+                                                activeRecording.extractedMetadata.timePeriod.label ||
+                                                activeRecording.extractedMetadata.timePeriod.eventDate
+                                            "
+                                            class="inline-flex items-center gap-1"
+                                        >
+                                            <Calendar class="h-3.5 w-3.5 text-gemini-blue" />
+                                            {{
+                                                activeRecording.extractedMetadata.timePeriod.label ||
+                                                activeRecording.extractedMetadata.timePeriod.eventDate
+                                            }}
+                                        </span>
+
+                                        <span
+                                            v-if="activeRecording.extractedMetadata.locations.length > 0"
+                                            class="inline-flex items-center gap-1"
+                                        >
+                                            <MapPin class="h-3.5 w-3.5 text-gemini-blue" />
+                                            {{ activeRecording.extractedMetadata.locations.join(' • ') }}
+                                        </span>
+                                    </div>
+
+                                    <div
+                                        v-if="activeRecording.extractedMetadata.mentionedPeople.length > 0"
+                                        class="flex flex-wrap items-center gap-1.5"
+                                    >
+                                        <span class="font-medium text-gemini-subtext">People:</span>
+                                        <span
+                                            v-for="p in activeRecording.extractedMetadata.mentionedPeople"
+                                            :key="`${p.name}-${p.role}`"
+                                            class="inline-flex items-center gap-1 rounded-full border border-gemini-border bg-gemini-card px-2.5 py-0.5"
+                                        >
+                                            {{ p.matchedPersonName || p.name }}
+                                            <CheckCircle2
+                                                v-if="p.matchedPersonId"
+                                                class="h-3 w-3 text-gemini-blue"
+                                            />
+                                        </span>
+                                    </div>
+
+                                    <div v-if="activeRecording.extractedMetadata.keyEvents.length > 0">
+                                        <p class="mb-1 font-medium text-gemini-subtext">Key Events:</p>
+                                        <ul class="list-disc space-y-1 pl-4 text-gemini-text">
+                                            <li
+                                                v-for="ev in activeRecording.extractedMetadata.keyEvents"
+                                                :key="ev.title"
+                                            >
+                                                <span class="font-medium">{{ ev.title }}</span>
+                                                <span v-if="ev.approximateDate" class="text-gemini-subtext">
+                                                    ({{ ev.approximateDate }})
+                                                </span>
+                                                — {{ ev.summary }}
+                                            </li>
+                                        </ul>
+                                    </div>
+
+                                    <div
+                                        v-if="activeRecording.extractedMetadata.possibleTranscriptCorrections.length > 0"
+                                        class="rounded-xl border border-gemini-border bg-gemini-card p-2.5"
+                                    >
+                                        <p class="mb-1 font-medium text-gemini-subtext">
+                                            Possible Transcript Slips to Review:
+                                        </p>
+                                        <ul class="space-y-1">
+                                            <li
+                                                v-for="corr in activeRecording.extractedMetadata.possibleTranscriptCorrections"
+                                                :key="`${corr.heard}-${corr.suggested}`"
+                                            >
+                                                <span class="font-mono text-gemini-subtext">“{{ corr.heard }}”</span>
+                                                →
+                                                <span class="font-medium text-gemini-text">“{{ corr.suggested }}”</span>
+                                                <span v-if="corr.context" class="text-gemini-subtext">
+                                                    ({{ corr.context }})
+                                                </span>
+                                            </li>
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+
                             <div
                                 v-if="!storyDraft.trim() && storyMode === 'preview'"
                                 class="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-gemini-border bg-gemini-surface p-8 text-center"
@@ -907,7 +1147,7 @@ onBeforeUnmount(() => {
                                     No story saved yet
                                 </p>
                                 <p class="max-w-sm text-xs leading-relaxed text-gemini-subtext">
-                                    Switch to Edit to write or refine the story manually, or wait for Phase 2 AI Story Generation from the transcript.
+                                    Click Generate Story above to analyze the transcript with Ollama, or switch to Edit to write manually.
                                 </p>
                             </div>
 
@@ -920,7 +1160,7 @@ onBeforeUnmount(() => {
                             <textarea
                                 v-else
                                 v-model="storyDraft"
-                                placeholder="Write, review, or edit the finished family story here. Saved to data-prod/audio/stories/<slug>.md…"
+                                placeholder="Click 'Generate Story' above or write/edit the finished family story here. Saved to data-prod/audio/stories/<slug>.md…"
                                 class="min-h-80 flex-1 resize-none rounded-2xl border border-gemini-border bg-gemini-surface p-4 text-sm leading-relaxed text-gemini-text focus:border-gemini-blue focus:outline-none"
                                 @input="storyDirty = true; saveNotice = null"
                             />

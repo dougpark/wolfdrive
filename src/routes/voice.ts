@@ -13,13 +13,15 @@ import { basename, extname, join } from 'node:path'
 import { Hono } from 'hono'
 import { asc, eq } from 'drizzle-orm'
 import type { db as defaultDb } from '../db'
-import { voiceRecordings } from '../db/schema'
+import { genealogyPeople, voiceRecordings } from '../db/schema'
 import type {
+    VoiceExtractedMetadata,
     VoicePendingVideo,
     VoiceRecordingDetail,
     VoiceRecordingSummary,
     VoiceSegment,
     VoiceSpeakerMap,
+    VoiceStoryStyle,
 } from '../types/voice'
 import {
     applySpeakerMapToMarkdown,
@@ -32,6 +34,10 @@ import {
     SUPPORTED_VIDEO_EXTENSIONS,
     type VoiceTranscriberClient,
 } from '../services/voiceTranscriber'
+import {
+    createVoiceStoryGenerator,
+    type VoiceStoryGenerator,
+} from '../services/voiceStoryGenerator'
 
 type DbClient = typeof defaultDb
 
@@ -53,6 +59,7 @@ function getMimeType(filename: string): string {
 export interface VoiceAppOptions {
     audioDir?: string
     transcriber?: VoiceTranscriberClient
+    storyGenerator?: VoiceStoryGenerator
     extractAudio?: (inputPath: string, outputPath: string) => Promise<{ mode: 'copy' | 'aac' }>
 }
 
@@ -62,9 +69,11 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
     const markdownDir = join(audioDir, 'markdown')
     const storiesDir = join(audioDir, 'stories')
     const transcriber = options.transcriber ?? createVoiceTranscriberClient()
+    const storyGenerator = options.storyGenerator ?? createVoiceStoryGenerator()
     const extractAudio = options.extractAudio ?? extractAudioFromVideo
 
     const activeJobs = new Set<string>()
+    const activeStoryJobs = new Set<string>()
 
     function ensureDirectories(): void {
         mkdirSync(audioDir, { recursive: true })
@@ -120,9 +129,20 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
         }
     }
 
+    function parseExtractedMetadata(
+        raw: Record<string, unknown> | null | undefined,
+    ): VoiceExtractedMetadata | null {
+        if (!raw || typeof raw !== 'object') return null
+        if (typeof raw.title !== 'string') return null
+        return raw as unknown as VoiceExtractedMetadata
+    }
+
     function toSummary(row: typeof voiceRecordings.$inferSelect): VoiceRecordingSummary {
         const mdAbs = row.markdownRelPath ? join(audioDir, row.markdownRelPath) : null
         const storyAbs = row.storyRelPath ? join(audioDir, row.storyRelPath) : null
+        const meta = parseExtractedMetadata(row.extractedMetadataJson)
+        const primarySubjectName =
+            meta?.primarySubject?.matchedPersonName || meta?.primarySubject?.name || null
         return {
             id: row.id,
             slug: row.slug,
@@ -135,6 +155,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
             speakerCount: Array.isArray(row.speakersJson) ? row.speakersJson.length : 0,
             hasMarkdown: Boolean(mdAbs && existsSync(mdAbs)),
             hasStory: Boolean(storyAbs && existsSync(storyAbs)),
+            primarySubjectName,
             genealogyStoryId: row.genealogyStoryId,
             errorMessage: row.errorMessage,
             transcribedAt: row.transcribedAt,
@@ -157,6 +178,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
             segments: readSegmentsIfExists(row.segmentsRelPath),
             speakers: Array.isArray(row.speakersJson) ? row.speakersJson : [],
             speakerMap: row.speakerMapJson ?? {},
+            extractedMetadata: parseExtractedMetadata(row.extractedMetadataJson),
         }
     }
 
@@ -323,12 +345,105 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
         }
     }
 
+    async function runStoryGenerationJob(
+        row: typeof voiceRecordings.$inferSelect,
+        opts: { model?: string; style?: VoiceStoryStyle; instructions?: string },
+    ): Promise<typeof voiceRecordings.$inferSelect> {
+        ensureDirectories()
+        const mdAbs = row.markdownRelPath ? join(audioDir, row.markdownRelPath) : null
+        const markdown = readTextIfExists(mdAbs)
+        if (!markdown.trim()) {
+            throw new Error('Recording has no transcript markdown yet. Transcribe the audio first.')
+        }
+
+        activeStoryJobs.add(row.id)
+        try {
+            await database
+                .update(voiceRecordings)
+                .set({
+                    status: 'generating_story',
+                    errorMessage: null,
+                    updatedAt: new Date().toISOString(),
+                })
+                .where(eq(voiceRecordings.id, row.id))
+
+            // Best-effort VRAM handoff so Ollama has full GPU memory available
+            await transcriber.unload().catch(() => {})
+
+            const roster = await database
+                .select({
+                    id: genealogyPeople.id,
+                    displayName: genealogyPeople.displayName,
+                    givenName: genealogyPeople.givenName,
+                    surname: genealogyPeople.surname,
+                    maidenName: genealogyPeople.maidenName,
+                    nickname: genealogyPeople.nickname,
+                    birthYear: genealogyPeople.birthYear,
+                })
+                .from(genealogyPeople)
+                .orderBy(asc(genealogyPeople.displayName))
+
+            const result = await storyGenerator.generate({
+                filename: row.filename,
+                markdown,
+                speakerMap: row.speakerMapJson ?? {},
+                genealogyPeople: roster,
+                model: opts.model,
+                style: opts.style,
+                instructions: opts.instructions,
+            })
+
+            const storyRel = row.storyRelPath || `stories/${row.slug}.md`
+            writeFileSync(join(audioDir, storyRel), result.storyMarkdown, 'utf-8')
+
+            const nextStatus = row.status === 'published' ? 'published' : 'story_ready'
+            const nowIso = new Date().toISOString()
+
+            await database
+                .update(voiceRecordings)
+                .set({
+                    storyRelPath: storyRel,
+                    extractedMetadataJson: result.metadata as unknown as Record<string, unknown>,
+                    status: nextStatus,
+                    errorMessage: null,
+                    updatedAt: nowIso,
+                })
+                .where(eq(voiceRecordings.id, row.id))
+
+            const [updated] = await database
+                .select()
+                .from(voiceRecordings)
+                .where(eq(voiceRecordings.id, row.id))
+            return updated!
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Story generation failed'
+            await database
+                .update(voiceRecordings)
+                .set({
+                    status: row.storyRelPath && existsSync(join(audioDir, row.storyRelPath))
+                        ? 'story_ready'
+                        : 'transcribed',
+                    errorMessage: msg,
+                    updatedAt: new Date().toISOString(),
+                })
+                .where(eq(voiceRecordings.id, row.id))
+            throw err
+        } finally {
+            activeStoryJobs.delete(row.id)
+        }
+    }
+
     app.get('/health', async (c) => {
         const service = await transcriber.health()
         return c.json({
             audioDir,
             service,
         })
+    })
+
+    app.get('/models', async (c) => {
+        const result = await storyGenerator.listModels()
+        return c.json(result)
     })
 
     app.post('/unload', async (c) => {
@@ -565,6 +680,81 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
 
         void runTranscriptionJob(row, jobOpts).catch((err) => {
             console.error(`[voice] transcription failed for ${row.filename}:`, err)
+        })
+
+        const [pending] = await database
+            .select()
+            .from(voiceRecordings)
+            .where(eq(voiceRecordings.id, id))
+        return c.json({ recording: toDetail(pending!) }, 202)
+    })
+
+    app.post('/recordings/:id/generate-story', async (c) => {
+        const id = c.req.param('id')
+        const [row] = await database
+            .select()
+            .from(voiceRecordings)
+            .where(eq(voiceRecordings.id, id))
+        if (!row) {
+            return c.json({ error: 'Recording not found' }, 404)
+        }
+
+        const mdAbs = row.markdownRelPath ? join(audioDir, row.markdownRelPath) : null
+        if (!mdAbs || !existsSync(mdAbs) || !readTextIfExists(mdAbs).trim()) {
+            return c.json(
+                { error: 'Transcribe the audio first before generating a story.' },
+                400,
+            )
+        }
+
+        if (activeStoryJobs.has(id)) {
+            return c.json({ recording: toDetail(row), alreadyRunning: true }, 202)
+        }
+
+        const body = (await c.req.json().catch(() => ({}))) as {
+            model?: string
+            style?: VoiceStoryStyle
+            instructions?: string
+            sync?: boolean
+        }
+
+        const validStyles: VoiceStoryStyle[] = ['memoir', 'oral_history', 'biography']
+        const style: VoiceStoryStyle = validStyles.includes(body.style as VoiceStoryStyle)
+            ? (body.style as VoiceStoryStyle)
+            : 'memoir'
+
+        const jobOpts = {
+            model: typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined,
+            style,
+            instructions:
+                typeof body.instructions === 'string' && body.instructions.trim()
+                    ? body.instructions.trim()
+                    : undefined,
+        }
+
+        if (body.sync || c.req.query('sync') === '1') {
+            try {
+                const updated = await runStoryGenerationJob(row, jobOpts)
+                return c.json({ recording: toDetail(updated) })
+            } catch (err) {
+                return c.json(
+                    { error: err instanceof Error ? err.message : 'Story generation failed' },
+                    500,
+                )
+            }
+        }
+
+        await database
+            .update(voiceRecordings)
+            .set({
+                status: 'generating_story',
+                errorMessage: null,
+                updatedAt: new Date().toISOString(),
+            })
+            .where(eq(voiceRecordings.id, id))
+
+        void runStoryGenerationJob(row, jobOpts).catch((err) => {
+            console.error(`[voice] story generation failed for ${row.filename}:`, err)
         })
 
         const [pending] = await database

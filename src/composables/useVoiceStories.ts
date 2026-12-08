@@ -1,10 +1,12 @@
 import { ref } from 'vue'
 import type {
+    VoiceOllamaModel,
     VoicePendingVideo,
     VoiceRecordingDetail,
     VoiceRecordingSummary,
     VoiceServiceHealth,
     VoiceSpeakerMap,
+    VoiceStoryStyle,
 } from '@/types/voice'
 
 export function useVoiceStories() {
@@ -13,6 +15,9 @@ export function useVoiceStories() {
     const activeRecording = ref<VoiceRecordingDetail | null>(null)
     const audioDir = ref('')
     const serviceHealth = ref<VoiceServiceHealth | null>(null)
+    const ollamaModels = ref<VoiceOllamaModel[]>([])
+    const defaultStoryModel = ref('gemma4:12b')
+    const ollamaReachable = ref(false)
     const loadingList = ref(false)
     const loadingDetail = ref(false)
     const savingMarkdown = ref(false)
@@ -21,6 +26,23 @@ export function useVoiceStories() {
     const extractingVideo = ref<string | null>(null)
     const deletingVideo = ref<string | null>(null)
     const errorMessage = ref<string | null>(null)
+
+    async function fetchOllamaModels(): Promise<void> {
+        try {
+            const res = await fetch('/api/voice/models')
+            if (!res.ok) return
+            const data = (await res.json()) as {
+                defaultModel: string
+                models: VoiceOllamaModel[]
+                reachable: boolean
+            }
+            ollamaModels.value = data.models
+            defaultStoryModel.value = data.defaultModel
+            ollamaReachable.value = data.reachable
+        } catch {
+            // Keep previous state on transient failure
+        }
+    }
 
     async function fetchHealth(): Promise<void> {
         try {
@@ -91,6 +113,7 @@ export function useVoiceStories() {
                 speakerCount: detail.speakerCount,
                 hasMarkdown: detail.hasMarkdown,
                 hasStory: detail.hasStory,
+                primarySubjectName: detail.primarySubjectName,
                 genealogyStoryId: detail.genealogyStoryId,
                 errorMessage: detail.errorMessage,
                 transcribedAt: detail.transcribedAt,
@@ -265,6 +288,36 @@ export function useVoiceStories() {
         }
     }
 
+    async function generateStory(
+        id: string,
+        opts?: { model?: string; style?: VoiceStoryStyle; instructions?: string },
+    ): Promise<VoiceRecordingDetail | null> {
+        errorMessage.value = null
+        try {
+            const res = await fetch(
+                `/api/voice/recordings/${encodeURIComponent(id)}/generate-story`,
+                {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(opts ?? {}),
+                },
+            )
+            const data = (await res.json()) as { recording?: VoiceRecordingDetail; error?: string }
+            if (!res.ok && res.status !== 202) {
+                throw new Error(data.error || `Story generation failed (${res.status})`)
+            }
+            if (data.recording) {
+                activeRecording.value = data.recording
+                syncSummaryFromDetail(data.recording)
+                return data.recording
+            }
+            return null
+        } catch (err) {
+            errorMessage.value = err instanceof Error ? err.message : 'Story generation failed'
+            return null
+        }
+    }
+
     async function unloadGpuModels(): Promise<void> {
         try {
             await fetch('/api/voice/unload', { method: 'POST' })
@@ -280,6 +333,9 @@ export function useVoiceStories() {
         activeRecording,
         audioDir,
         serviceHealth,
+        ollamaModels,
+        defaultStoryModel,
+        ollamaReachable,
         loadingList,
         loadingDetail,
         savingMarkdown,
@@ -289,9 +345,11 @@ export function useVoiceStories() {
         deletingVideo,
         errorMessage,
         fetchHealth,
+        fetchOllamaModels,
         fetchRecordings,
         fetchRecordingDetail,
         startTranscription,
+        generateStory,
         saveSpeakerMap,
         saveMarkdown,
         saveStory,

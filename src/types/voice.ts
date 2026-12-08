@@ -30,6 +30,62 @@ export interface VoiceSpeakerMapping {
 
 export type VoiceSpeakerMap = Record<string, VoiceSpeakerMapping>
 
+export type VoiceStoryStyle = 'memoir' | 'oral_history' | 'biography'
+
+export interface VoiceExtractedSubject {
+    name: string
+    matchedPersonId: string | null
+    matchedPersonName: string | null
+    confidence: 'high' | 'medium' | 'low'
+    reason: string
+}
+
+export interface VoiceMentionedPerson {
+    name: string
+    role: string
+    matchedPersonId: string | null
+    matchedPersonName: string | null
+}
+
+export interface VoiceExtractedEvent {
+    title: string
+    approximateDate: string | null
+    location: string | null
+    summary: string
+}
+
+export interface VoiceTranscriptCorrection {
+    heard: string
+    suggested: string
+    context: string
+}
+
+export interface VoiceExtractedMetadata {
+    title: string
+    summary: string
+    primarySubject: VoiceExtractedSubject | null
+    mentionedPeople: VoiceMentionedPerson[]
+    timePeriod: {
+        eventDate: string | null
+        eventYear: number | null
+        label: string | null
+    }
+    locations: string[]
+    keyEvents: VoiceExtractedEvent[]
+    notableQuotes: string[]
+    possibleTranscriptCorrections: VoiceTranscriptCorrection[]
+    model: string
+    style: VoiceStoryStyle
+    generatedAt: string
+}
+
+export interface VoiceOllamaModel {
+    name: string
+    sizeBytes: number
+    parameterSize: string | null
+    contextLength: number | null
+}
+
 export interface VoiceRecordingSummary {
     id: string
     slug: string
@@ -42,6 +98,7 @@ export interface VoiceRecordingSummary {
     speakerCount: number
     hasMarkdown: boolean
     hasStory: boolean
+    primarySubjectName: string | null
     genealogyStoryId: string | null
     errorMessage: string | null
     transcribedAt: string | null
@@ -58,6 +115,7 @@ export interface VoiceRecordingDetail extends VoiceRecordingSummary {
     segments: VoiceSegment[]
     speakers: VoiceSpeakerStat[]
     speakerMap: VoiceSpeakerMap
+    extractedMetadata: VoiceExtractedMetadata | null
 }
 
 export interface VoicePendingVideo {
