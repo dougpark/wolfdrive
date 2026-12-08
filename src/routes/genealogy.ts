@@ -26,6 +26,7 @@ import type {
 } from '../types/genealogy'
 import { inferLivingStatus, parsePartialDate } from '../services/genealogyDates'
 import { buildGraphIndex, getDerivedRelatives, wouldCreateCycle } from '../services/genealogyGraph'
+import { buildGenealogyExportHtml, getGenealogyExportSummary } from '../services/genealogyExport'
 
 type DbClient = typeof defaultDb
 
@@ -1122,6 +1123,41 @@ export function createGenealogyApp(
         dbClient.delete(genealogyAttachments).where(eq(genealogyAttachments.id, id)).run()
         safeUnlink(attachmentsDir, row.storedFilename)
         return c.json({ deleted: true, id })
+    })
+
+    // -------------------------------------------------------------------------
+    // Self-Contained HTML Digital Vault Export
+    // -------------------------------------------------------------------------
+    app.get('/export/summary', (c) => {
+        const includeDrafts = c.req.query('includeDrafts') === 'true'
+        const summary = getGenealogyExportSummary(dbClient, { includeDrafts })
+        return c.json({ summary })
+    })
+
+    app.get('/export/html', (c) => {
+        const title = cleanOptionalText(c.req.query('title')) ?? 'WolfDrive Family Archive'
+        const focusPersonId = cleanOptionalText(c.req.query('focusPersonId'))
+        const includeAttachments = c.req.query('includeAttachments') !== 'false'
+        const includeDrafts = c.req.query('includeDrafts') === 'true'
+
+        const html = buildGenealogyExportHtml(dbClient, attachmentsDir, {
+            title,
+            focusPersonId,
+            includeAttachments,
+            includeDrafts,
+        })
+
+        const dateStamp = new Date().toISOString().slice(0, 10)
+        const fileSlug = slugify(title)
+        const filename = `${fileSlug}-${dateStamp}.html`
+
+        return new Response(html, {
+            headers: {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Content-Disposition': `attachment; filename="${filename}"`,
+                'Cache-Control': 'no-store',
+            },
+        })
     })
 
     return app

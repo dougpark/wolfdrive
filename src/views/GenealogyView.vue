@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     BookOpen,
     Clock3,
+    Download,
     GitFork,
     RefreshCw,
     Users,
@@ -15,6 +16,7 @@ import GenealogyTimelineView from '@/components/genealogy/GenealogyTimelineView.
 import GenealogyTreeView from '@/components/genealogy/GenealogyTreeView.vue'
 import GenealogyPersonInspector from '@/components/genealogy/GenealogyPersonInspector.vue'
 import GenealogyPersonEditorModal from '@/components/genealogy/GenealogyPersonEditorModal.vue'
+import GenealogyExportModal from '@/components/genealogy/GenealogyExportModal.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
 
 type GenealogyTab = 'manage' | 'stories' | 'timeline' | 'tree'
@@ -44,6 +46,7 @@ const activeTab = computed<GenealogyTab>(() => {
 const editorOpen = ref(false)
 const editingPersonId = ref<string | null>(null)
 const pendingStoryId = ref<string | null>(null)
+const exportOpen = ref(false)
 
 const sortedFocusChoices = computed(() =>
     people.value.slice().sort((a, b) => a.displayName.localeCompare(b.displayName)),
@@ -112,6 +115,11 @@ onMounted(() => {
                         </option>
                     </select>
                 </label>
+
+                <BaseButton variant="secondary" @click="exportOpen = true">
+                    <Download class="h-4 w-4" />
+                    Export Archive
+                </BaseButton>
 
                 <BaseButton :disabled="loading" @click="loadGraph()">
                     <RefreshCw class="h-4 w-4" :class="{ 'animate-spin': loading }" />
@@ -208,6 +216,12 @@ onMounted(() => {
             @close="editorOpen = false"
             @saved="handlePersonSaved"
             @deleted="handlePersonDeleted"
+        />
+
+        <!-- Self-Contained HTML Archive Export Modal -->
+        <GenealogyExportModal
+            v-if="exportOpen"
+            @close="exportOpen = false"
         />
     </div>
 </template>

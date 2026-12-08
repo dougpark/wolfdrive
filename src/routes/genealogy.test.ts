@@ -159,4 +159,110 @@ describe('genealogy API routes', () => {
         expect(delStoryRes.status).toBe(200)
         expect(existsSync(storedPath)).toBe(false)
     })
+
+    test('exports self-contained HTML archive with draft filtering, safe JSON escaping, and inline/text-only attachment modes', async () => {
+        const { app } = createTestContext()
+
+        const pRes = await app.request('/people', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                displayName: 'Edgar Park',
+                birthDate: '1890-05-27',
+                notes: 'Safe test </script><script>alert(1)</script>',
+            }),
+        })
+        const { person } = (await pRes.json()) as { person: { id: string } }
+
+        // Published story with an uploaded image attachment
+        const pubRes = await app.request('/stories', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                title: 'Published Farm Story',
+                bodyMd: 'Placeholder',
+                isDraft: false,
+                personIds: [person.id],
+            }),
+        })
+        const { story: pubStory } = (await pubRes.json()) as { story: { id: string } }
+
+        const form = new FormData()
+        form.append('file', new File(['PNGDATA'], 'farm.png', { type: 'image/png' }))
+        form.append('storyId', pubStory.id)
+        const upRes = await app.request('/attachments', { method: 'POST', body: form })
+        const { attachment, snippet } = (await upRes.json()) as {
+            attachment: { id: string }
+            snippet: string
+        }
+
+        await app.request(`/stories/${pubStory.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ bodyMd: `Look at this photo:\n\n${snippet}` }),
+        })
+
+        // Draft story (should be excluded by default)
+        await app.request('/stories', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                title: 'Secret Unfinished Draft',
+                bodyMd: 'Work in progress',
+                isDraft: true,
+                personIds: [person.id],
+            }),
+        })
+
+        // Summary endpoint (drafts excluded by default)
+        const sumRes = await app.request('/export/summary')
+        expect(sumRes.status).toBe(200)
+        const { summary } = (await sumRes.json()) as {
+            summary: {
+                peopleCount: number
+                publishedStoriesCount: number
+                draftStoriesCount: number
+                attachmentsCount: number
+            }
+        }
+        expect(summary.peopleCount).toBe(1)
+        expect(summary.publishedStoriesCount).toBe(1)
+        expect(summary.draftStoriesCount).toBe(1)
+        expect(summary.attachmentsCount).toBe(1)
+
+        // Default HTML export: light theme, inline base64 image, excludes draft, escapes </script>
+        const htmlRes = await app.request('/export/html?title=Vault%20Test')
+        expect(htmlRes.status).toBe(200)
+        expect(htmlRes.headers.get('content-type')).toContain('text/html')
+        expect(htmlRes.headers.get('content-disposition')).toContain('vault-test-')
+        const html = await htmlRes.text()
+
+        expect(html).toContain('data-theme="light"')
+        expect(html).toContain('id="theme-toggle"')
+        expect(html).toContain('Published Farm Story')
+        expect(html).not.toContain('Secret Unfinished Draft')
+        expect(html).toContain('data:image/png;base64,UE5HREFUQQ==')
+        expect(html).not.toContain('</script><script>alert(1)')
+
+        // Include drafts + text-only mode
+        const textOnlyRes = await app.request(
+            `/export/html?includeAttachments=false&includeDrafts=true`,
+        )
+        expect(textOnlyRes.status).toBe(200)
+        const textOnlyHtml = await textOnlyRes.text()
+        expect(textOnlyHtml).toContain('Secret Unfinished Draft')
+        expect(textOnlyHtml).not.toContain('data:image/png;base64,')
+
+        // Verify the embedded JSON parses cleanly and bodyHtml omits the attachment URL
+        const jsonMatch = textOnlyHtml.match(
+            /<script type="application\/json" id="genealogy-archive">([\s\S]*?)<\/script>/,
+        )
+        expect(jsonMatch).not.toBeNull()
+        const parsedArchive = JSON.parse(jsonMatch![1]!) as {
+            stories: Array<{ title: string; bodyHtml: string }>
+        }
+        const exportedPub = parsedArchive.stories.find((s) => s.title === 'Published Farm Story')!
+        expect(exportedPub.bodyHtml).toContain('[Image omitted in text-only export: farm.png]')
+        expect(exportedPub.bodyHtml).not.toContain(`/api/genealogy/attachments/${attachment.id}`)
+    })
 })
