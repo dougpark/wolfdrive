@@ -18,6 +18,8 @@ services:
       - NODE_ENV=production
       - DB_PATH=/app/data/wolfdrive-prod.db
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
+      - WOLF_SERVICES_URL=${WOLF_SERVICES_URL:-http://host.docker.internal:4780}
+      - WOLF_SERVICES_TOKEN=${WOLF_SERVICES_TOKEN:-}
       - COVER_GEN_URL=${COVER_GEN_URL:-http://host.docker.internal:7865}
       - VOICE_TRANSCRIBE_URL=${VOICE_TRANSCRIBE_URL:-http://host.docker.internal:7866}
       - VOICE_AUDIO_DIR=/app/data/audio

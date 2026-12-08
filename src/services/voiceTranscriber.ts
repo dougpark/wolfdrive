@@ -6,6 +6,7 @@ import type {
     VoiceSpeakerMap,
     VoiceSpeakerStat,
 } from '../types/voice'
+import { createWolfServicesClient, type WolfServicesClient } from './wolfServicesClient'
 
 export const DEFAULT_VOICE_TRANSCRIBE_URL = (
     process.env.VOICE_TRANSCRIBE_URL || 'http://127.0.0.1:7866'
@@ -253,6 +254,7 @@ export interface VoiceTranscriberClient {
 
 export function createVoiceTranscriberClient(
     baseUrl: string = DEFAULT_VOICE_TRANSCRIBE_URL,
+    wolfServices: WolfServicesClient = createWolfServicesClient(),
 ): VoiceTranscriberClient {
     const normalized = baseUrl.replace(/\/+$/, '')
 
@@ -310,29 +312,35 @@ export function createVoiceTranscriberClient(
             filename: string,
             options?: { diarize?: boolean; minSpeakers?: number; maxSpeakers?: number },
         ): Promise<TranscribeRemoteResponse> {
-            const form = new FormData()
-            form.append('file', Bun.file(audioPath), filename)
-            form.append('diarize', options?.diarize === false ? 'false' : 'true')
-            if (options?.minSpeakers && options.minSpeakers > 0) {
-                form.append('min_speakers', String(options.minSpeakers))
-            }
-            if (options?.maxSpeakers && options.maxSpeakers > 0) {
-                form.append('max_speakers', String(options.maxSpeakers))
-            }
+            return wolfServices.withServiceLease(
+                'voice-transcribe',
+                { owner: 'wolfdrive:voice-transcribe', ttlMs: 20 * 60 * 1000, wait: true },
+                async () => {
+                    const form = new FormData()
+                    form.append('file', Bun.file(audioPath), filename)
+                    form.append('diarize', options?.diarize === false ? 'false' : 'true')
+                    if (options?.minSpeakers && options.minSpeakers > 0) {
+                        form.append('min_speakers', String(options.minSpeakers))
+                    }
+                    if (options?.maxSpeakers && options.maxSpeakers > 0) {
+                        form.append('max_speakers', String(options.maxSpeakers))
+                    }
 
-            const res = await fetch(`${normalized}/transcribe`, {
-                method: 'POST',
-                body: form,
-            })
+                    const res = await fetch(`${normalized}/transcribe`, {
+                        method: 'POST',
+                        body: form,
+                    })
 
-            if (!res.ok) {
-                const errText = await res.text().catch(() => '')
-                throw new Error(
-                    `Voice transcription service error (${res.status}): ${errText || res.statusText}`,
-                )
-            }
+                    if (!res.ok) {
+                        const errText = await res.text().catch(() => '')
+                        throw new Error(
+                            `Voice transcription service error (${res.status}): ${errText || res.statusText}`,
+                        )
+                    }
 
-            return (await res.json()) as TranscribeRemoteResponse
+                    return (await res.json()) as TranscribeRemoteResponse
+                },
+            )
         },
     }
 }

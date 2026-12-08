@@ -32,5 +32,6 @@
     "paths": {
       "@/*": ["./src/*"]
     }
-  }
+  },
+  "exclude": ["services", "dist", "node_modules"]
 }

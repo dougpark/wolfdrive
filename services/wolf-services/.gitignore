@@ -1,0 +1,8 @@
+!package.json
+!tsconfig.json
+!config/services.json
+
+config/overrides.json
+node_modules/
+dist/
+*.log

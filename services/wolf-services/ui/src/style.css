@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+@theme {
+  --color-gemini-bg: #ffffff;
+  --color-gemini-surface: #f0f4f9;
+  --color-gemini-card: #ffffff;
+  --color-gemini-border: #e1e3e1;
+  --color-gemini-text: #1f1f1f;
+  --color-gemini-subtext: #444746;
+  --color-gemini-blue: #1a73e8;
+  --color-gemini-purple: #7c4dff;
+  --color-gemini-sparkle: #0b57d0;
+}
+
+body {
+  font-family: Inter, Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  line-height: 1.6;
+}

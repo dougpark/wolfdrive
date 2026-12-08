@@ -4,6 +4,7 @@ import type { db as defaultDb } from '../db'
 import { isGenericAlbumArtist, parsePathAudioFallback } from './audioMetadata'
 import { computeTrackEntityIds, type ArtworkManager } from './artworkStore'
 import { DEFAULT_MUSIC_LLM_MODEL } from './musicEnricher'
+import { createWolfServicesClient, type WolfServicesClient } from './wolfServicesClient'
 
 type DbClient = typeof defaultDb
 
@@ -146,12 +147,14 @@ export function createArtworkGenerator(
         ollamaBaseUrl?: string
         coverGenUrl?: string
         fetchImpl?: typeof fetch
+        wolfServices?: WolfServicesClient
     } = {},
 ) {
     const userId = options.userId ?? 'usr_default'
     const ollamaBaseUrl = (options.ollamaBaseUrl || process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '')
     const coverGenUrl = (options.coverGenUrl || DEFAULT_COVER_GEN_URL).replace(/\/+$/, '')
     const fetchFn = options.fetchImpl ?? fetch
+    const wolfServices = options.wolfServices ?? createWolfServicesClient()
 
     let abortController: AbortController | null = null
 
@@ -539,74 +542,80 @@ export function createArtworkGenerator(
         signal: AbortSignal,
     ) {
         try {
-            const health = await checkHealth()
-            if (!health.online) {
-                throw new Error(`Local cover generator is offline at ${coverGenUrl} (${health.error || 'unreachable'}). Start services/cover-gen/server.py first.`)
-            }
-            status.imageModel = health.model
+            await wolfServices.withServiceLease(
+                'cover-gen',
+                { owner: 'wolfdrive:cover-gen-batch', ttlMs: 30 * 60 * 1000, wait: true },
+                async () => {
+                    const health = await checkHealth()
+                    if (!health.online) {
+                        throw new Error(`Local cover generator is offline at ${coverGenUrl} (${health.error || 'unreachable'}). Start services/cover-gen/server.py first.`)
+                    }
+                    status.imageModel = health.model
 
-            const targets = await collectTargetAlbums({ force: opts.force, limit: opts.limit })
-            status.totalAlbums = targets.length
+                    const targets = await collectTargetAlbums({ force: opts.force, limit: opts.limit })
+                    status.totalAlbums = targets.length
 
-            if (targets.length === 0) {
-                status.phase = 'completed'
-                return
-            }
+                    if (targets.length === 0) {
+                        status.phase = 'completed'
+                        return
+                    }
 
-            // Pass 1: Generate all art-director prompts with Ollama, unloading Ollama on the final item
-            // so the full 16GB VRAM is available for Pass 2 diffusion.
-            status.phase = 'generating_prompts'
-            const planned: { ctx: AlbumPromptContext; plan: ArtDirectorPlan }[] = []
+                    // Pass 1: Generate all art-director prompts with Ollama, unloading Ollama on the final item
+                    // so the full 16GB VRAM is available for Pass 2 diffusion.
+                    status.phase = 'generating_prompts'
+                    const planned: { ctx: AlbumPromptContext; plan: ArtDirectorPlan }[] = []
 
-            for (let i = 0; i < targets.length; i++) {
-                if (signal.aborted) {
-                    status.phase = 'cancelled'
-                    return
-                }
-                const ctx = targets[i]!
-                const isLast = i === targets.length - 1
-                status.currentAlbum = `${ctx.artist} — ${ctx.album}`
-                const plan = await generatePromptWithOllama(ctx, opts.llmModel, isLast ? 0 : '2m', signal)
-                planned.push({ ctx, plan })
-                status.promptsGenerated += 1
-            }
+                    for (let i = 0; i < targets.length; i++) {
+                        if (signal.aborted) {
+                            status.phase = 'cancelled'
+                            return
+                        }
+                        const ctx = targets[i]!
+                        const isLast = i === targets.length - 1
+                        status.currentAlbum = `${ctx.artist} — ${ctx.album}`
+                        const plan = await generatePromptWithOllama(ctx, opts.llmModel, isLast ? 0 : '2m', signal)
+                        planned.push({ ctx, plan })
+                        status.promptsGenerated += 1
+                    }
 
-            // Pass 2: Render all images + Pillow overlays sequentially on the GPU
-            status.phase = 'generating_images'
-            for (const { ctx, plan } of planned) {
-                if (signal.aborted) {
-                    status.phase = 'cancelled'
-                    return
-                }
-                status.currentAlbum = `${ctx.artist} — ${ctx.album}`
-                try {
-                    const rendered = await renderImageWithCoverGen(
-                        ctx,
-                        plan,
-                        { overlayText: opts.overlayText, watermark: opts.watermark },
-                        signal,
-                    )
-                    if (rendered.imageModel) status.imageModel = rendered.imageModel
-                    await persistGeneratedCover(
-                        ctx,
-                        plan,
-                        rendered,
-                        opts.llmModel,
-                        {
-                            overwriteExistingTracks: opts.force,
-                            prewarmThumbnails: opts.prewarmThumbnails,
-                        },
-                        signal,
-                    )
-                    status.imagesGenerated += 1
-                } catch (err) {
-                    status.failedAlbums += 1
-                    status.lastError = err instanceof Error ? err.message : String(err)
-                }
-            }
+                    // Pass 2: Render all images + Pillow overlays sequentially on the GPU
+                    status.phase = 'generating_images'
+                    for (const { ctx, plan } of planned) {
+                        if (signal.aborted) {
+                            status.phase = 'cancelled'
+                            return
+                        }
+                        status.currentAlbum = `${ctx.artist} — ${ctx.album}`
+                        try {
+                            const rendered = await renderImageWithCoverGen(
+                                ctx,
+                                plan,
+                                { overlayText: opts.overlayText, watermark: opts.watermark },
+                                signal,
+                            )
+                            if (rendered.imageModel) status.imageModel = rendered.imageModel
+                            await persistGeneratedCover(
+                                ctx,
+                                plan,
+                                rendered,
+                                opts.llmModel,
+                                {
+                                    overwriteExistingTracks: opts.force,
+                                    prewarmThumbnails: opts.prewarmThumbnails,
+                                },
+                                signal,
+                            )
+                            status.imagesGenerated += 1
+                        } catch (err) {
+                            status.failedAlbums += 1
+                            status.lastError = err instanceof Error ? err.message : String(err)
+                        }
+                    }
 
-            await unloadGeneratorModel()
-            status.phase = 'completed'
+                    await unloadGeneratorModel()
+                    status.phase = 'completed'
+                },
+            )
         } catch (err) {
             status.phase = 'error'
             status.lastError = err instanceof Error ? err.message : String(err)
@@ -639,11 +648,16 @@ export function createArtworkGenerator(
             ? { prompt: customPrompt, style: opts.style && VALID_STYLES.has(opts.style) ? opts.style : 'editorial' }
             : await generatePromptWithOllama(ctx, llmModel, 0)
 
-        const rendered = await renderImageWithCoverGen(ctx, plan, {
-            seed: opts.seed,
-            overlayText: opts.overlayText ?? true,
-            watermark: opts.watermark ?? true,
-        })
+        const rendered = await wolfServices.withServiceLease(
+            'cover-gen',
+            { owner: 'wolfdrive:cover-gen-single', ttlMs: 5 * 60 * 1000, wait: true },
+            () =>
+                renderImageWithCoverGen(ctx, plan, {
+                    seed: opts.seed,
+                    overlayText: opts.overlayText ?? true,
+                    watermark: opts.watermark ?? true,
+                }),
+        )
 
         // Replace AI art on album + any tracks that currently have AI or no art
         for (const trackId of ctx.trackIds) {

@@ -1,0 +1,22 @@
+[Unit]
+Description=WolfServices Host Process Orchestrator
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/mnt/world/Production/Projects/wolfdrive/services/wolf-services
+ExecStart=/home/dougpark/.bun/bin/bun run src/index.ts
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=20
+KillMode=control-group
+StandardOutput=journal
+StandardError=journal
+
+Environment=WOLF_SERVICES_HOST=0.0.0.0
+Environment=WOLF_SERVICES_PORT=4780
+EnvironmentFile=-%h/.config/wolf-services.env
+
+[Install]
+WantedBy=default.target

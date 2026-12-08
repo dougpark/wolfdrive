@@ -1,0 +1,116 @@
+{
+  "services": [
+    {
+      "id": "cover-gen",
+      "name": "AI Cover Art Generator",
+      "description": "Local Diffusers + Pillow album cover generator (RTX 5060 Ti)",
+      "cwd": "../cover-gen",
+      "command": "./.venv/bin/python",
+      "args": ["server.py"],
+      "port": 7865,
+      "healthUrl": "http://127.0.0.1:7865/health",
+      "unloadUrl": "http://127.0.0.1:7865/unload",
+      "resourceGroup": "gpu",
+      "startupTimeoutMs": 45000,
+      "stopTimeoutMs": 10000,
+      "idleStopMinutes": 15,
+      "envDefaults": {
+        "COVER_GEN_HOST": "0.0.0.0",
+        "COVER_GEN_PORT": "7865",
+        "COVER_GEN_MODEL": "Tongyi-MAI/Z-Image-Turbo",
+        "COVER_GEN_IDLE_UNLOAD_SECONDS": "300"
+      },
+      "secretEnvKeys": [],
+      "configSchema": {
+        "COVER_GEN_MODEL": {
+          "type": "string",
+          "label": "Diffusion Model",
+          "description": "HuggingFace model ID (e.g. Tongyi-MAI/Z-Image-Turbo or SG161222/RealVisXL_V5.0_Lightning)",
+          "envKey": "COVER_GEN_MODEL",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "COVER_GEN_IDLE_UNLOAD_SECONDS": {
+          "type": "number",
+          "label": "VRAM Idle Unload (seconds)",
+          "description": "Seconds of inactivity before unloading the diffusion pipeline from VRAM",
+          "envKey": "COVER_GEN_IDLE_UNLOAD_SECONDS",
+          "min": 30,
+          "max": 3600
+        },
+        "idleStopMinutes": {
+          "type": "number",
+          "label": "Auto-Stop After Idle (minutes)",
+          "description": "Stop the Python process after N minutes idle (0 disables auto-stop)",
+          "min": 0,
+          "max": 1440
+        }
+      }
+    },
+    {
+      "id": "voice-transcribe",
+      "name": "Voice Transcription & Diarization",
+      "description": "Local Parakeet ASR + Pyannote speaker diarization (RTX 5060 Ti)",
+      "cwd": "../voice-transcribe",
+      "command": "./.venv/bin/python",
+      "args": ["server.py"],
+      "port": 7866,
+      "healthUrl": "http://127.0.0.1:7866/health",
+      "unloadUrl": "http://127.0.0.1:7866/unload",
+      "resourceGroup": "gpu",
+      "startupTimeoutMs": 60000,
+      "stopTimeoutMs": 10000,
+      "idleStopMinutes": 15,
+      "envDefaults": {
+        "VOICE_TRANSCRIBE_HOST": "0.0.0.0",
+        "VOICE_TRANSCRIBE_PORT": "7866",
+        "VOICE_ASR_MODEL": "nvidia/parakeet-tdt-0.6b-v2",
+        "VOICE_DIARIZE_MODEL": "pyannote/speaker-diarization-community-1",
+        "VOICE_TRANSCRIBE_IDLE_UNLOAD_SECONDS": "300",
+        "VOICE_MAX_CHUNK_SECONDS": "180"
+      },
+      "secretEnvKeys": ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"],
+      "configSchema": {
+        "VOICE_ASR_MODEL": {
+          "type": "string",
+          "label": "ASR Model",
+          "description": "Speech-to-text model ID",
+          "envKey": "VOICE_ASR_MODEL",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "VOICE_DIARIZE_MODEL": {
+          "type": "string",
+          "label": "Diarization Model",
+          "description": "Speaker diarization pipeline ID",
+          "envKey": "VOICE_DIARIZE_MODEL",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "VOICE_TRANSCRIBE_IDLE_UNLOAD_SECONDS": {
+          "type": "number",
+          "label": "VRAM Idle Unload (seconds)",
+          "description": "Seconds of inactivity before unloading ASR/diarization models from VRAM",
+          "envKey": "VOICE_TRANSCRIBE_IDLE_UNLOAD_SECONDS",
+          "min": 30,
+          "max": 3600
+        },
+        "VOICE_MAX_CHUNK_SECONDS": {
+          "type": "number",
+          "label": "Max Audio Chunk (seconds)",
+          "description": "Chunk duration to keep FastConformer attention within 16GB VRAM",
+          "envKey": "VOICE_MAX_CHUNK_SECONDS",
+          "min": 30,
+          "max": 600
+        },
+        "idleStopMinutes": {
+          "type": "number",
+          "label": "Auto-Stop After Idle (minutes)",
+          "description": "Stop the Python process after N minutes idle (0 disables auto-stop)",
+          "min": 0,
+          "max": 1440
+        }
+      }
+    }
+  ]
+}
