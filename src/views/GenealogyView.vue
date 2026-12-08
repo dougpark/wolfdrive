@@ -10,6 +10,7 @@ import {
 } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import GenealogyManageView from '@/components/genealogy/GenealogyManageView.vue'
+import GenealogyStoriesView from '@/components/genealogy/GenealogyStoriesView.vue'
 import GenealogyPersonInspector from '@/components/genealogy/GenealogyPersonInspector.vue'
 import GenealogyPersonEditorModal from '@/components/genealogy/GenealogyPersonEditorModal.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
@@ -40,6 +41,7 @@ const activeTab = computed<GenealogyTab>(() => {
 
 const editorOpen = ref(false)
 const editingPersonId = ref<string | null>(null)
+const pendingStoryId = ref<string | null>(null)
 
 const sortedFocusChoices = computed(() =>
     people.value.slice().sort((a, b) => a.displayName.localeCompare(b.displayName)),
@@ -68,7 +70,8 @@ function handlePersonDeleted(): void {
     editorOpen.value = false
 }
 
-function handleOpenStory(): void {
+function handleOpenStory(storyId: string): void {
+    pendingStoryId.value = storyId
     switchTab('stories')
 }
 
@@ -165,6 +168,13 @@ onMounted(() => {
                     @add-person="openAddPerson"
                 />
 
+                <GenealogyStoriesView
+                    v-else-if="activeTab === 'stories'"
+                    :initial-story-id="pendingStoryId"
+                    @select-person="selectedPersonId = $event"
+                    @clear-initial-story="pendingStoryId = null"
+                />
+
                 <div
                     v-else
                     class="rounded-3xl border border-gemini-border bg-gemini-card p-10 text-center shadow-sm"
@@ -173,10 +183,7 @@ onMounted(() => {
                         {{ activeTab }} View
                     </h2>
                     <p class="mt-2 text-sm text-gemini-subtext">
-                        <template v-if="activeTab === 'stories'">
-                            The Markdown Story Editor with local attachments is scheduled for Phase 4.
-                        </template>
-                        <template v-else-if="activeTab === 'timeline'">
+                        <template v-if="activeTab === 'timeline'">
                             The interactive Timeline Explorer with Time Curtain is scheduled for Phase 5.
                         </template>
                         <template v-else>

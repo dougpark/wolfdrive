@@ -1,10 +1,12 @@
 import { computed, ref } from 'vue'
 import type {
+    GenealogyAttachment,
     GenealogyEvent,
     GenealogyEventType,
     GenealogyGraphPayload,
     GenealogyParentChild,
     GenealogyPerson,
+    GenealogyStoryDetail,
     GenealogyStorySummary,
     GenealogyUnion,
     LivingStatus,
@@ -55,6 +57,15 @@ export interface EventPayload {
     eventDate?: string | null
     location?: string | null
     notes?: string | null
+}
+
+export interface StoryPayload {
+    title: string
+    slug?: string
+    bodyMd?: string
+    eventDate?: string | null
+    isDraft?: boolean
+    personIds?: string[]
 }
 
 const people = ref<GenealogyPerson[]>([])
@@ -191,6 +202,61 @@ async function deleteEvent(id: string): Promise<void> {
     await loadGraph()
 }
 
+async function fetchStory(id: string): Promise<GenealogyStoryDetail> {
+    const data = await apiJson<{ story: GenealogyStoryDetail }>(`/api/genealogy/stories/${id}`)
+    return data.story
+}
+
+async function createStory(payload: StoryPayload): Promise<GenealogyStoryDetail> {
+    const data = await apiJson<{ story: GenealogyStoryDetail }>('/api/genealogy/stories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    })
+    await loadGraph()
+    return data.story
+}
+
+async function updateStory(id: string, payload: Partial<StoryPayload>): Promise<GenealogyStoryDetail> {
+    const data = await apiJson<{ story: GenealogyStoryDetail }>(`/api/genealogy/stories/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    })
+    await loadGraph()
+    return data.story
+}
+
+async function deleteStory(id: string): Promise<void> {
+    await apiJson(`/api/genealogy/stories/${id}`, { method: 'DELETE' })
+    await loadGraph()
+}
+
+async function uploadAttachment(options: {
+    file: File
+    storyId?: string
+    personId?: string
+    caption?: string
+}): Promise<{ attachment: GenealogyAttachment; snippet: string }> {
+    const form = new FormData()
+    form.append('file', options.file)
+    if (options.storyId) form.append('storyId', options.storyId)
+    if (options.personId) form.append('personId', options.personId)
+    if (options.caption) form.append('caption', options.caption)
+
+    const data = await apiJson<{ attachment: GenealogyAttachment; snippet: string }>(
+        '/api/genealogy/attachments',
+        { method: 'POST', body: form },
+    )
+    await loadGraph()
+    return data
+}
+
+async function deleteAttachment(id: string): Promise<void> {
+    await apiJson(`/api/genealogy/attachments/${id}`, { method: 'DELETE' })
+    await loadGraph()
+}
+
 export function useGenealogy() {
     return {
         people,
@@ -215,5 +281,11 @@ export function useGenealogy() {
         deleteParentChild,
         createEvent,
         deleteEvent,
+        fetchStory,
+        createStory,
+        updateStory,
+        deleteStory,
+        uploadAttachment,
+        deleteAttachment,
     }
 }
