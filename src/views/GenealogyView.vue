@@ -12,6 +12,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import GenealogyManageView from '@/components/genealogy/GenealogyManageView.vue'
 import GenealogyStoriesView from '@/components/genealogy/GenealogyStoriesView.vue'
 import GenealogyTimelineView from '@/components/genealogy/GenealogyTimelineView.vue'
+import GenealogyTreeView from '@/components/genealogy/GenealogyTreeView.vue'
 import GenealogyPersonInspector from '@/components/genealogy/GenealogyPersonInspector.vue'
 import GenealogyPersonEditorModal from '@/components/genealogy/GenealogyPersonEditorModal.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
@@ -181,17 +182,11 @@ onMounted(() => {
                     @select-person="selectedPersonId = $event"
                 />
 
-                <div
+                <GenealogyTreeView
                     v-else
-                    class="rounded-3xl border border-gemini-border bg-gemini-card p-10 text-center shadow-sm"
-                >
-                    <h2 class="text-lg font-semibold tracking-tight capitalize text-gemini-text">
-                        {{ activeTab }} View
-                    </h2>
-                    <p class="mt-2 text-sm text-gemini-subtext">
-                        The interactive Family Tree Explorer is scheduled for Phase 6.
-                    </p>
-                </div>
+                    @select-person="selectedPersonId = $event"
+                    @set-focus="focusPersonId = $event"
+                />
             </div>
 
             <div v-if="selectedPersonId" class="xl:col-span-4">
