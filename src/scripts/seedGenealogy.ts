@@ -1,7 +1,10 @@
 import { db } from '../db'
 import { seedGenealogyFromCsv } from '../services/genealogySeed'
 
-const inputPath = Bun.argv[2] ?? 'data-prod/genealogy/Family_Tree_data.csv'
+const args = Bun.argv.slice(2)
+const additive = args.includes('--additive')
+const positionalArgs = args.filter((arg) => !arg.startsWith('--'))
+const inputPath = positionalArgs[0] ?? 'data-prod/genealogy/Family_Tree_data.csv'
 const file = Bun.file(inputPath)
 
 if (!(await file.exists())) {
@@ -9,13 +12,14 @@ if (!(await file.exists())) {
 }
 
 const csvText = await file.text()
-const summary = seedGenealogyFromCsv(db, csvText)
+const summary = seedGenealogyFromCsv(db, csvText, { additive })
 
 console.log(
-    `Seeded genealogy from ${inputPath}: ` +
-        `${summary.peopleCount} people, ` +
-        `${summary.unionsCount} unions, ` +
-        `${summary.parentChildCount} parent-child links, ` +
+    `${additive ? 'Merged (additive)' : 'Seeded'} genealogy from ${inputPath}: ` +
+        `${summary.insertedPeopleCount} new people, ` +
+        `${summary.skippedExistingPeopleCount} existing skipped, ` +
+        `${summary.unionsCount} unions processed, ` +
+        `${summary.parentChildCount} parent-child links processed, ` +
         `${summary.storiesCount} stories.`,
 )
 

@@ -170,4 +170,62 @@ describe('seedGenealogyFromCsv', () => {
         expect(summary.unionsCount).toBeGreaterThanOrEqual(20)
         expect(summary.parentChildCount).toBeGreaterThanOrEqual(50)
     })
+
+    test('additive import merges Park_Family_supplement.csv without duplicating or overwriting existing people', async () => {
+        const db = createTestDb()
+        const baseCsv = await Bun.file('data-prod/genealogy/Family_Tree_data.csv').text()
+        const suppCsv = await Bun.file('data-prod/genealogy/Park_Family_supplement.csv').text()
+
+        seedGenealogyFromCsv(db, baseCsv, 2026)
+
+        // Verify an existing bridge person keeps its original fields when additive import runs
+        const edgarBefore = db
+            .select()
+            .from(schema.genealogyPeople)
+            .all()
+            .find((p) => p.externalKey === 'EdgarPark1890')!
+        expect(edgarBefore.primaryLocation).toBe('Tahoka, Tx')
+
+        const firstMerge = seedGenealogyFromCsv(db, suppCsv, { additive: true, referenceYear: 2026 })
+        expect(firstMerge.insertedPeopleCount).toBe(50)
+        expect(firstMerge.skippedExistingPeopleCount).toBe(4)
+        expect(firstMerge.unresolvedRefs).toEqual([])
+
+        const allPeople = db.select().from(schema.genealogyPeople).all()
+        expect(allPeople.length).toBe(105)
+
+        // Existing person fields were preserved
+        const edgarAfter = allPeople.find((p) => p.externalKey === 'EdgarPark1890')!
+        expect(edgarAfter.id).toBe(edgarBefore.id)
+        expect(edgarAfter.primaryLocation).toBe('Tahoka, Tx')
+
+        // Bridge person gained new parent links
+        const edgarParents = db
+            .select()
+            .from(schema.genealogyParentChild)
+            .all()
+            .filter((e) => e.childId === edgarAfter.id)
+        expect(edgarParents.length).toBe(2)
+
+        // New spouse linked to existing person
+        const frank = allPeople.find((p) => p.externalKey === 'FrankLedbetter?')!
+        const melissa = allPeople.find((p) => p.externalKey === 'MellissaPark1959')!
+        expect(frank.notes).toContain('[Unverified - imported from Park Family Explorer')
+        const frankMelissaUnion = db
+            .select()
+            .from(schema.genealogyUnions)
+            .all()
+            .find(
+                (u) =>
+                    (u.partnerAId === frank.id && u.partnerBId === melissa.id) ||
+                    (u.partnerAId === melissa.id && u.partnerBId === frank.id),
+            )
+        expect(frankMelissaUnion).toBeDefined()
+
+        // Re-running additive import is idempotent
+        const secondMerge = seedGenealogyFromCsv(db, suppCsv, { additive: true, referenceYear: 2026 })
+        expect(secondMerge.insertedPeopleCount).toBe(0)
+        expect(secondMerge.skippedExistingPeopleCount).toBe(54)
+        expect(db.select().from(schema.genealogyPeople).all().length).toBe(105)
+    })
 })

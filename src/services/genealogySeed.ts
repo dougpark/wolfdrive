@@ -23,8 +23,15 @@ export interface ParsedPersonName {
     nickname: string | null
 }
 
+export interface SeedGenealogyOptions {
+    referenceYear?: number
+    additive?: boolean
+}
+
 export interface SeedGenealogySummary {
     peopleCount: number
+    insertedPeopleCount: number
+    skippedExistingPeopleCount: number
     unionsCount: number
     parentChildCount: number
     storiesCount: number
@@ -270,10 +277,42 @@ function buildAliasResolver(knownKeys: Set<string>) {
 export function seedGenealogyFromCsv(
     dbClient: DbClient,
     csvText: string,
-    referenceYear = new Date().getUTCFullYear(),
+    referenceYearOrOptions: number | SeedGenealogyOptions = {},
 ): SeedGenealogySummary {
+    const options: SeedGenealogyOptions =
+        typeof referenceYearOrOptions === 'number'
+            ? { referenceYear: referenceYearOrOptions }
+            : referenceYearOrOptions
+    const referenceYear = options.referenceYear ?? new Date().getUTCFullYear()
+    const additive = options.additive ?? false
+
     const rawRows = parseGenealogyCsv(csvText)
     const knownKeys = new Set(rawRows.map((row) => row.personKey))
+
+    // In additive mode, also resolve parent/spouse references against people already in the DB.
+    const existingDbPeopleByKey = new Map<
+        string,
+        { id: string; livingStatus: ReturnType<typeof inferLivingStatus> }
+    >()
+    if (additive) {
+        const existingRows = dbClient
+            .select({
+                id: genealogyPeople.id,
+                externalKey: genealogyPeople.externalKey,
+                livingStatus: genealogyPeople.livingStatus,
+            })
+            .from(genealogyPeople)
+            .all()
+        for (const existing of existingRows) {
+            if (!existing.externalKey) continue
+            knownKeys.add(existing.externalKey)
+            existingDbPeopleByKey.set(existing.externalKey, {
+                id: existing.id,
+                livingStatus: existing.livingStatus,
+            })
+        }
+    }
+
     const aliasResolver = buildAliasResolver(knownKeys)
     const unresolvedRefs: SeedGenealogySummary['unresolvedRefs'] = []
 
@@ -406,22 +445,31 @@ export function seedGenealogyFromCsv(
     // Refine union status for non-divorced marriages based on partners' living status
     for (const union of unionDrafts.values()) {
         if (union.status !== 'unknown' || union.unionType !== 'marriage') continue
-        const a = personByKey.get(union.partnerAKey)
-        const b = personByKey.get(union.partnerBKey)
-        if (!a || !b) continue
-        if (a.livingStatus === 'deceased' || b.livingStatus === 'deceased') {
+        const aStatus =
+            personByKey.get(union.partnerAKey)?.livingStatus ??
+            existingDbPeopleByKey.get(union.partnerAKey)?.livingStatus
+        const bStatus =
+            personByKey.get(union.partnerBKey)?.livingStatus ??
+            existingDbPeopleByKey.get(union.partnerBKey)?.livingStatus
+        if (!aStatus || !bStatus) continue
+        if (aStatus === 'deceased' || bStatus === 'deceased') {
             union.status = 'widowed'
-        } else if (a.livingStatus === 'living' && b.livingStatus === 'living') {
+        } else if (aStatus === 'living' && bStatus === 'living') {
             union.status = 'active'
         }
     }
 
     const now = new Date().toISOString()
     let storiesCount = 0
+    let insertedPeopleCount = 0
+    let skippedExistingPeopleCount = 0
 
     dbClient.transaction((tx) => {
-        // 1. Upsert people by externalKey, preserving existing IDs
+        // 1. Insert or upsert people by externalKey, preserving existing IDs
         const personIdByKey = new Map<string, string>()
+        for (const [key, existing] of existingDbPeopleByKey.entries()) {
+            personIdByKey.set(key, existing.id)
+        }
 
         for (const [key, entry] of personByKey.entries()) {
             const { row, birth, death, livingStatus } = entry
@@ -432,8 +480,15 @@ export function seedGenealogyFromCsv(
                 .where(eq(genealogyPeople.externalKey, key))
                 .get()
 
+            if (existing && additive) {
+                personIdByKey.set(key, existing.id)
+                skippedExistingPeopleCount += 1
+                continue
+            }
+
             const id = existing?.id ?? randomUUID()
             personIdByKey.set(key, id)
+            if (!existing) insertedPeopleCount += 1
 
             tx.insert(genealogyPeople)
                 .values({
@@ -481,7 +536,7 @@ export function seedGenealogyFromCsv(
                 .run()
         }
 
-        // 2. Upsert unions by externalKey, preserving existing IDs
+        // 2. Insert or upsert unions by externalKey, preserving existing IDs
         const unionIdByKey = new Map<string, string>()
 
         for (const union of unionDrafts.values()) {
@@ -494,6 +549,11 @@ export function seedGenealogyFromCsv(
                 .from(genealogyUnions)
                 .where(eq(genealogyUnions.externalKey, union.externalKey))
                 .get()
+
+            if (existing && additive) {
+                unionIdByKey.set(union.externalKey, existing.id)
+                continue
+            }
 
             const id = existing?.id ?? randomUUID()
             unionIdByKey.set(union.externalKey, id)
@@ -538,7 +598,7 @@ export function seedGenealogyFromCsv(
                 .run()
         }
 
-        // 3. Upsert parent-child edges by (parentId, childId)
+        // 3. Insert or upsert parent-child edges by (parentId, childId)
         for (const edge of parentChildEdges) {
             const parentId = personIdByKey.get(edge.parentKey)
             const childId = personIdByKey.get(edge.childKey)
@@ -547,23 +607,28 @@ export function seedGenealogyFromCsv(
                 ? (unionIdByKey.get(edge.unionExternalKey) ?? null)
                 : null
 
-            tx.insert(genealogyParentChild)
-                .values({
-                    id: randomUUID(),
-                    parentId,
-                    childId,
-                    unionId,
-                    relationshipType: 'biological',
-                    notes: null,
-                    createdAt: now,
-                })
-                .onConflictDoUpdate({
-                    target: [genealogyParentChild.parentId, genealogyParentChild.childId],
-                    set: {
-                        unionId,
-                    },
-                })
-                .run()
+            const query = tx.insert(genealogyParentChild).values({
+                id: randomUUID(),
+                parentId,
+                childId,
+                unionId,
+                relationshipType: 'biological',
+                notes: null,
+                createdAt: now,
+            })
+
+            if (additive) {
+                query.onConflictDoNothing().run()
+            } else {
+                query
+                    .onConflictDoUpdate({
+                        target: [genealogyParentChild.parentId, genealogyParentChild.childId],
+                        set: {
+                            unionId,
+                        },
+                    })
+                    .run()
+            }
         }
 
         // 4. Upsert any inline CSV stories into genealogy_stories + link to the person
@@ -618,6 +683,8 @@ export function seedGenealogyFromCsv(
 
     return {
         peopleCount: personByKey.size,
+        insertedPeopleCount,
+        skippedExistingPeopleCount,
         unionsCount: unionDrafts.size,
         parentChildCount: parentChildEdges.length,
         storiesCount,
