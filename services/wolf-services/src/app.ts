@@ -12,7 +12,7 @@ import {
   ServiceNotFoundError,
   ServiceTimeoutError,
 } from './manager'
-import { getGpuStatus, getOllamaLoadedModels } from './systemInfo'
+import { getDiskUsages, getGpuStatus, getOllamaLoadedModels } from './systemInfo'
 
 export interface CreateAppOptions {
   authToken?: string
@@ -70,13 +70,14 @@ export function createApp(manager: ServiceManager, options: CreateAppOptions = {
     const [gpu, ollamaModels] = includeTelemetry
       ? await Promise.all([getGpuStatus(), getOllamaLoadedModels()])
       : [null, null]
+    const disks = includeTelemetry ? getDiskUsages() : null
 
     return c.json({
       ok: true,
       service: 'wolf-services',
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
       services: summary,
-      ...(includeTelemetry ? { gpu, ollamaModels } : {}),
+      ...(includeTelemetry ? { gpu, ollamaModels, disks } : {}),
     })
   })
 

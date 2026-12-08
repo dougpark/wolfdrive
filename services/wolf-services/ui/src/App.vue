@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
   Activity,
   Cpu,
+  HardDrive,
   KeyRound,
   RefreshCw,
   RotateCcw,
@@ -112,6 +113,19 @@ async function reloadRegistry(): Promise<void> {
   }
 }
 
+function formatDiskSize(gb: number): string {
+  if (gb >= 1024) {
+    return `${(gb / 1024).toFixed(1)} TB`
+  }
+  return `${Math.round(gb)} GB`
+}
+
+function diskChipClass(percent: number): string {
+  if (percent >= 90) return 'bg-red-50 text-red-700 border-red-200'
+  if (percent >= 80) return 'bg-amber-50 text-amber-800 border-amber-200'
+  return 'bg-gemini-surface text-gemini-text border-gemini-border'
+}
+
 function saveToken(): void {
   setStoredToken(tokenInput.value)
   hasToken.value = Boolean(tokenInput.value.trim())
@@ -211,48 +225,71 @@ onUnmounted(() => {
       </div>
 
       <section
-        v-if="health?.gpu || (health?.ollamaModels && health.ollamaModels.length > 0)"
-        class="bg-gemini-card border border-gemini-border rounded-3xl shadow-sm p-6 grid grid-cols-1 md:grid-cols-2 gap-6"
+        v-if="health?.gpu || (health?.ollamaModels && health.ollamaModels.length > 0) || (health?.disks && health.disks.length > 0)"
+        class="bg-gemini-card border border-gemini-border rounded-3xl shadow-sm p-6 space-y-5"
       >
-        <div v-if="health?.gpu" class="space-y-2.5">
-          <div class="flex items-center justify-between text-sm">
-            <span class="inline-flex items-center gap-2 font-medium text-gemini-text">
-              <Cpu class="w-4 h-4 text-gemini-purple" />
-              {{ health.gpu.name }}
-            </span>
-            <span class="font-mono text-xs text-gemini-subtext">
-              {{ health.gpu.memoryUsedMb }} / {{ health.gpu.memoryTotalMb }} MB ({{ vramPercent }}%) · GPU {{ health.gpu.utilizationPercent }}%
-            </span>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div v-if="health?.gpu" class="space-y-2.5">
+            <div class="flex items-center justify-between text-sm">
+              <span class="inline-flex items-center gap-2 font-medium text-gemini-text">
+                <Cpu class="w-4 h-4 text-gemini-purple" />
+                {{ health.gpu.name }}
+              </span>
+              <span class="font-mono text-xs text-gemini-subtext">
+                {{ health.gpu.memoryUsedMb }} / {{ health.gpu.memoryTotalMb }} MB ({{ vramPercent }}%) · GPU {{ health.gpu.utilizationPercent }}%
+              </span>
+            </div>
+            <div class="h-2.5 bg-gemini-surface rounded-full overflow-hidden">
+              <div
+                class="h-full rounded-full transition-all"
+                :class="vramPercent > 85 ? 'bg-red-500' : vramPercent > 60 ? 'bg-amber-500' : 'bg-gemini-blue'"
+                :style="{ width: `${vramPercent}%` }"
+              />
+            </div>
           </div>
-          <div class="h-2.5 bg-gemini-surface rounded-full overflow-hidden">
+
+          <div class="space-y-2">
+            <div class="flex items-center gap-2 text-sm font-medium text-gemini-text">
+              <Activity class="w-4 h-4 text-gemini-sparkle" />
+              Ollama Loaded Models
+            </div>
             <div
-              class="h-full rounded-full transition-all"
-              :class="vramPercent > 85 ? 'bg-red-500' : vramPercent > 60 ? 'bg-amber-500' : 'bg-gemini-blue'"
-              :style="{ width: `${vramPercent}%` }"
-            />
+              v-if="health?.ollamaModels && health.ollamaModels.length > 0"
+              class="flex flex-wrap gap-2"
+            >
+              <span
+                v-for="model in health.ollamaModels"
+                :key="model.name"
+                class="text-xs font-mono px-3 py-1 rounded-full bg-gemini-surface border border-gemini-border text-gemini-text"
+              >
+                {{ model.name }} ({{ model.sizeVramMb }} MB VRAM)
+              </span>
+            </div>
+            <p v-else class="text-xs text-gemini-subtext">
+              No Ollama models currently resident in VRAM.
+            </p>
           </div>
         </div>
 
-        <div class="space-y-2">
-          <div class="flex items-center gap-2 text-sm font-medium text-gemini-text">
-            <Activity class="w-4 h-4 text-gemini-sparkle" />
-            Ollama Loaded Models
-          </div>
-          <div
-            v-if="health?.ollamaModels && health.ollamaModels.length > 0"
-            class="flex flex-wrap gap-2"
+        <div
+          v-if="health?.disks && health.disks.length > 0"
+          class="pt-4 border-t border-gemini-border flex items-center gap-2.5 flex-wrap"
+        >
+          <span class="inline-flex items-center gap-1.5 text-xs font-medium text-gemini-subtext mr-1">
+            <HardDrive class="w-3.5 h-3.5" />
+            Storage
+          </span>
+          <span
+            v-for="disk in health.disks"
+            :key="disk.mount"
+            :title="`${disk.mount}: ${formatDiskSize(disk.usedGb)} used / ${formatDiskSize(disk.totalGb)} total (${formatDiskSize(disk.availGb)} free)`"
+            class="inline-flex items-center gap-2 text-xs font-mono px-3 py-1 rounded-full border"
+            :class="diskChipClass(disk.usedPercent)"
           >
-            <span
-              v-for="model in health.ollamaModels"
-              :key="model.name"
-              class="text-xs font-mono px-3 py-1 rounded-full bg-gemini-surface border border-gemini-border text-gemini-text"
-            >
-              {{ model.name }} ({{ model.sizeVramMb }} MB VRAM)
-            </span>
-          </div>
-          <p v-else class="text-xs text-gemini-subtext">
-            No Ollama models currently resident in VRAM.
-          </p>
+            <span class="font-semibold">{{ disk.mount }}</span>
+            <span>{{ disk.usedPercent }}% full</span>
+            <span class="opacity-70">({{ formatDiskSize(disk.availGb) }} free)</span>
+          </span>
         </div>
       </section>
 

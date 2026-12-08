@@ -1,5 +1,6 @@
 import type {
   ConfigValue,
+  DiskUsage,
   GpuStatus,
   LogEntry,
   OllamaLoadedModel,
@@ -9,6 +10,7 @@ import type {
 
 export type {
   ConfigValue,
+  DiskUsage,
   GpuStatus,
   LogEntry,
   OllamaLoadedModel,
@@ -32,6 +34,7 @@ export interface HealthResponse {
   >
   gpu?: GpuStatus | null
   ollamaModels?: OllamaLoadedModel[]
+  disks?: DiskUsage[]
 }
 
 const TOKEN_STORAGE_KEY = 'wolf_services_bearer_token'

@@ -102,3 +102,11 @@ export interface OllamaLoadedModel {
   sizeVramMb: number
   expiresAt: string | null
 }
+
+export interface DiskUsage {
+  mount: string
+  usedGb: number
+  availGb: number
+  totalGb: number
+  usedPercent: number
+}

@@ -1,4 +1,5 @@
-import type { GpuStatus, OllamaLoadedModel } from './types'
+import { existsSync, statfsSync } from 'node:fs'
+import type { DiskUsage, GpuStatus, OllamaLoadedModel } from './types'
 
 export async function getGpuStatus(timeoutMs = 2000): Promise<GpuStatus | null> {
   try {
@@ -81,4 +82,44 @@ export async function getOllamaLoadedModels(
   } catch {
     return []
   }
+}
+
+const DEFAULT_DISK_MOUNTS = ['/', '/mnt/world']
+const BYTES_PER_GIB = 1024 ** 3
+
+export function getDiskUsages(mounts?: string[]): DiskUsage[] {
+  const envMounts = process.env.WOLF_SERVICES_DISK_MOUNTS
+    ?.split(',')
+    .map((m) => m.trim())
+    .filter(Boolean)
+  const targetMounts = mounts ?? (envMounts && envMounts.length > 0 ? envMounts : DEFAULT_DISK_MOUNTS)
+
+  const results: DiskUsage[] = []
+  for (const mount of targetMounts) {
+    if (!existsSync(mount)) continue
+    try {
+      const stats = statfsSync(mount)
+      const blockSize = Number(stats.bsize)
+      const totalBlocks = Number(stats.blocks)
+      const freeBlocks = Number(stats.bfree)
+      const availBlocks = Number(stats.bavail)
+      if (!Number.isFinite(totalBlocks) || totalBlocks <= 0) continue
+
+      const usedBlocks = Math.max(0, totalBlocks - freeBlocks)
+      const nonRootTotal = usedBlocks + availBlocks
+      const usedPercent =
+        nonRootTotal > 0 ? Math.min(100, Math.ceil((usedBlocks / nonRootTotal) * 100)) : 0
+
+      results.push({
+        mount,
+        usedGb: Number(((usedBlocks * blockSize) / BYTES_PER_GIB).toFixed(1)),
+        availGb: Number(((availBlocks * blockSize) / BYTES_PER_GIB).toFixed(1)),
+        totalGb: Number(((totalBlocks * blockSize) / BYTES_PER_GIB).toFixed(1)),
+        usedPercent,
+      })
+    } catch {
+      // Skip unreadable mount
+    }
+  }
+  return results
 }
