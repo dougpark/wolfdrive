@@ -11,6 +11,7 @@ import {
 import BaseButton from '@/components/ui/BaseButton.vue'
 import GenealogyManageView from '@/components/genealogy/GenealogyManageView.vue'
 import GenealogyStoriesView from '@/components/genealogy/GenealogyStoriesView.vue'
+import GenealogyTimelineView from '@/components/genealogy/GenealogyTimelineView.vue'
 import GenealogyPersonInspector from '@/components/genealogy/GenealogyPersonInspector.vue'
 import GenealogyPersonEditorModal from '@/components/genealogy/GenealogyPersonEditorModal.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
@@ -175,6 +176,11 @@ onMounted(() => {
                     @clear-initial-story="pendingStoryId = null"
                 />
 
+                <GenealogyTimelineView
+                    v-else-if="activeTab === 'timeline'"
+                    @select-person="selectedPersonId = $event"
+                />
+
                 <div
                     v-else
                     class="rounded-3xl border border-gemini-border bg-gemini-card p-10 text-center shadow-sm"
@@ -183,12 +189,7 @@ onMounted(() => {
                         {{ activeTab }} View
                     </h2>
                     <p class="mt-2 text-sm text-gemini-subtext">
-                        <template v-if="activeTab === 'timeline'">
-                            The interactive Timeline Explorer with Time Curtain is scheduled for Phase 5.
-                        </template>
-                        <template v-else>
-                            The interactive Family Tree Explorer is scheduled for Phase 6.
-                        </template>
+                        The interactive Family Tree Explorer is scheduled for Phase 6.
                     </p>
                 </div>
             </div>
