@@ -1,5 +1,17 @@
 node_modules
 dist
 .git
+.env
+.env.*
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 *.log
+services/
+data/
+data-prod/
+data-research/
+docs/
+.venv/
+__pycache__/

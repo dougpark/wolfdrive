@@ -1,7 +1,7 @@
 # To Do
 - Tasks for the future
 
-# temp
+# Quick Actions
 - in /genealogy when the person card is showing and i click on a 'Stories' button it opens the story in the editor. is there a way to show a reader instead? it should have an edit button that then opens the editor. but the default view should be a reader panel.
 
 - Stories edit toolbar is missing all the icons

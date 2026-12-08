@@ -3,7 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { BookOpen, Paperclip, Plus, Search, Users } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import GenealogyPersonPickerModal from './GenealogyPersonPickerModal.vue'
 import GenealogyStoryEditor from './GenealogyStoryEditor.vue'
+import GenealogyStoryReader from './GenealogyStoryReader.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
 
 const props = defineProps<{
@@ -18,8 +20,10 @@ const emit = defineEmits<{
 const { people, stories, graphIndex, createStory } = useGenealogy()
 
 const activeStoryId = ref<string | null>(props.initialStoryId ?? null)
+const storyMode = ref<'read' | 'edit'>('read')
 const search = ref('')
 const personFilter = ref('')
+const personPickerOpen = ref(false)
 const statusFilter = ref<'all' | 'published' | 'draft'>('all')
 const creating = ref(false)
 const createError = ref<string | null>(null)
@@ -27,12 +31,17 @@ const createError = ref<string | null>(null)
 watch(
     () => props.initialStoryId,
     (next) => {
-        if (next) activeStoryId.value = next
+        if (next) {
+            activeStoryId.value = next
+            storyMode.value = 'read'
+        }
     },
 )
 
-const sortedPeople = computed(() =>
-    people.value.slice().sort((a, b) => a.displayName.localeCompare(b.displayName)),
+const selectedFilterPersonName = computed(() =>
+    personFilter.value
+        ? (graphIndex.value.personById.get(personFilter.value)?.displayName ?? 'All Family Members')
+        : 'All Family Members',
 )
 
 const filteredStories = computed(() => {
@@ -69,6 +78,7 @@ async function handleCreateStory(): Promise<void> {
             personIds: personFilter.value ? [personFilter.value] : [],
         })
         activeStoryId.value = created.id
+        storyMode.value = 'edit'
     } catch (err) {
         createError.value = err instanceof Error ? err.message : 'Failed to create story'
     } finally {
@@ -76,18 +86,37 @@ async function handleCreateStory(): Promise<void> {
     }
 }
 
-function closeEditor(): void {
+function openStoryReader(storyId: string): void {
+    activeStoryId.value = storyId
+    storyMode.value = 'read'
+}
+
+function closeToList(): void {
     activeStoryId.value = null
+    storyMode.value = 'read'
     emit('clearInitialStory')
+}
+
+function handlePersonFilterConfirm(personId: string | null): void {
+    personFilter.value = personId ?? ''
+    personPickerOpen.value = false
 }
 </script>
 
 <template>
-    <GenealogyStoryEditor
-        v-if="activeStoryId"
+    <GenealogyStoryReader
+        v-if="activeStoryId && storyMode === 'read'"
         :story-id="activeStoryId"
-        @back="closeEditor"
-        @deleted="closeEditor"
+        @back="closeToList"
+        @edit="storyMode = 'edit'"
+        @select-person="emit('selectPerson', $event)"
+    />
+
+    <GenealogyStoryEditor
+        v-else-if="activeStoryId && storyMode === 'edit'"
+        :story-id="activeStoryId"
+        @back="storyMode = 'read'"
+        @deleted="closeToList"
         @select-person="emit('selectPerson', $event)"
     />
 
@@ -108,16 +137,14 @@ function closeEditor(): void {
                     />
                 </div>
 
-                <select
-                    v-model="personFilter"
+                <BaseButton
+                    variant="secondary"
                     aria-label="Filter by family member"
-                    class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2.5 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
+                    @click="personPickerOpen = true"
                 >
-                    <option value="">All Family Members</option>
-                    <option v-for="p in sortedPeople" :key="p.id" :value="p.id">
-                        {{ p.displayName }}
-                    </option>
-                </select>
+                    <Users class="h-4 w-4 text-gemini-subtext" />
+                    {{ selectedFilterPersonName }}
+                </BaseButton>
 
                 <select
                     v-model="statusFilter"
@@ -149,7 +176,7 @@ function closeEditor(): void {
                 v-for="story in filteredStories"
                 :key="story.id"
                 class="flex cursor-pointer flex-col justify-between gap-3 rounded-2xl border border-gemini-border bg-gemini-card p-5 transition-all hover:border-gemini-blue hover:shadow-md"
-                @click="activeStoryId = story.id"
+                @click="openStoryReader(story.id)"
             >
                 <div>
                     <div class="flex items-start justify-between gap-2">
@@ -216,5 +243,16 @@ function closeEditor(): void {
                 Write First Story
             </BaseButton>
         </div>
+
+        <GenealogyPersonPickerModal
+            v-if="personPickerOpen"
+            title="Filter Stories by Family Member"
+            :people="people"
+            :selected-id="personFilter || null"
+            allow-clear
+            clear-label="All Family Members"
+            @close="personPickerOpen = false"
+            @confirm="handlePersonFilterConfirm"
+        />
     </div>
 </template>

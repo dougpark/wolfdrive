@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     BookOpen,
     Clock3,
+    Crosshair,
     Download,
     GitFork,
     RefreshCw,
@@ -16,6 +17,7 @@ import GenealogyTimelineView from '@/components/genealogy/GenealogyTimelineView.
 import GenealogyTreeView from '@/components/genealogy/GenealogyTreeView.vue'
 import GenealogyPersonInspector from '@/components/genealogy/GenealogyPersonInspector.vue'
 import GenealogyPersonEditorModal from '@/components/genealogy/GenealogyPersonEditorModal.vue'
+import GenealogyPersonPickerModal from '@/components/genealogy/GenealogyPersonPickerModal.vue'
 import GenealogyExportModal from '@/components/genealogy/GenealogyExportModal.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
 
@@ -30,6 +32,7 @@ const {
     people,
     unions,
     stories,
+    graphIndex,
     loading,
     loaded,
     error,
@@ -47,10 +50,18 @@ const editorOpen = ref(false)
 const editingPersonId = ref<string | null>(null)
 const pendingStoryId = ref<string | null>(null)
 const exportOpen = ref(false)
+const focusPickerOpen = ref(false)
 
-const sortedFocusChoices = computed(() =>
-    people.value.slice().sort((a, b) => a.displayName.localeCompare(b.displayName)),
-)
+const focusPersonLabel = computed(() => {
+    const person = focusPersonId.value ? graphIndex.value.personById.get(focusPersonId.value) : null
+    if (!person) return 'Select Focus Person…'
+    return person.birthYear ? `${person.displayName} (${person.birthYear})` : person.displayName
+})
+
+function handleFocusConfirm(personId: string | null): void {
+    if (personId) focusPersonId.value = personId
+    focusPickerOpen.value = false
+}
 
 function switchTab(tab: GenealogyTab): void {
     void router.push(tab === 'manage' ? '/genealogy' : `/genealogy/${tab}`)
@@ -104,17 +115,13 @@ onMounted(() => {
             </div>
 
             <div class="flex flex-wrap items-center gap-3">
-                <label class="flex items-center gap-2 text-xs font-medium text-gemini-subtext">
-                    Focus Person
-                    <select
-                        v-model="focusPersonId"
-                        class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
-                    >
-                        <option v-for="p in sortedFocusChoices" :key="p.id" :value="p.id">
-                            {{ p.displayName }}{{ p.birthYear ? ` (${p.birthYear})` : '' }}
-                        </option>
-                    </select>
-                </label>
+                <div class="flex items-center gap-2 text-xs font-medium text-gemini-subtext">
+                    <span>Focus Person</span>
+                    <BaseButton variant="secondary" @click="focusPickerOpen = true">
+                        <Crosshair class="h-4 w-4 text-gemini-blue" />
+                        {{ focusPersonLabel }}
+                    </BaseButton>
+                </div>
 
                 <BaseButton variant="secondary" @click="exportOpen = true">
                     <Download class="h-4 w-4" />
@@ -216,6 +223,16 @@ onMounted(() => {
             @close="editorOpen = false"
             @saved="handlePersonSaved"
             @deleted="handlePersonDeleted"
+        />
+
+        <!-- Focus Person Picker Modal -->
+        <GenealogyPersonPickerModal
+            v-if="focusPickerOpen"
+            title="Select Focus Person"
+            :people="people"
+            :selected-id="focusPersonId"
+            @close="focusPickerOpen = false"
+            @confirm="handleFocusConfirm"
         />
 
         <!-- Self-Contained HTML Archive Export Modal -->

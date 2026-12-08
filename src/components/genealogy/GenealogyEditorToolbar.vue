@@ -105,10 +105,10 @@ function selectCallout(type: 'info' | 'warning' | 'danger' | 'document'): void {
             variant="secondary"
             :title="btn.label"
             :aria-label="btn.label"
-            class="h-9 w-9 px-0 py-0"
+            class="h-9 w-9 !px-0 !py-0"
             @click="emit('command', btn.name)"
         >
-            <component :is="btn.icon" class="h-4 w-4" />
+            <component :is="btn.icon" class="h-4 w-4 shrink-0" />
         </BaseButton>
 
         <div class="mx-1 h-5 w-px bg-gemini-border" aria-hidden="true" />
@@ -120,10 +120,10 @@ function selectCallout(type: 'info' | 'warning' | 'danger' | 'document'): void {
                 title="Insert Callout Box"
                 aria-label="Insert Callout Box"
                 :aria-expanded="isCalloutMenuOpen"
-                class="h-9 w-9 px-0 py-0"
+                class="h-9 w-9 !px-0 !py-0"
                 @click="isCalloutMenuOpen = !isCalloutMenuOpen"
             >
-                <MessageSquareQuote class="h-4 w-4" />
+                <MessageSquareQuote class="h-4 w-4 shrink-0" />
             </BaseButton>
 
             <div
@@ -170,10 +170,10 @@ function selectCallout(type: 'info' | 'warning' | 'danger' | 'document'): void {
             variant="secondary"
             title="Insert Image Row (::: row)"
             aria-label="Insert Image Row"
-            class="h-9 w-9 px-0 py-0"
+            class="h-9 w-9 !px-0 !py-0"
             @click="emit('command', 'row')"
         >
-            <LayoutGrid class="h-4 w-4" />
+            <LayoutGrid class="h-4 w-4 shrink-0" />
         </BaseButton>
 
         <!-- Snippets Scratchpad -->
@@ -183,10 +183,10 @@ function selectCallout(type: 'info' | 'warning' | 'danger' | 'document'): void {
                 title="Snippets scratchpad"
                 aria-label="Snippets scratchpad"
                 :aria-expanded="isSnippetsOpen"
-                class="h-9 w-9 px-0 py-0"
+                class="h-9 w-9 !px-0 !py-0"
                 @click="isSnippetsOpen = !isSnippetsOpen"
             >
-                <StickyNote class="h-4 w-4" />
+                <StickyNote class="h-4 w-4 shrink-0" />
             </BaseButton>
 
             <div
@@ -200,10 +200,10 @@ function selectCallout(type: 'info' | 'warning' | 'danger' | 'document'): void {
                     <BaseButton
                         variant="secondary"
                         aria-label="Close snippets"
-                        class="h-7 w-7 px-0 py-0"
+                        class="h-7 w-7 !px-0 !py-0"
                         @click="isSnippetsOpen = false"
                     >
-                        <X class="h-3.5 w-3.5" />
+                        <X class="h-3.5 w-3.5 shrink-0" />
                     </BaseButton>
                 </div>
                 <textarea

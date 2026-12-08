@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Plus, Trash2 } from 'lucide-vue-next'
+import { Save, Search, Trash2 } from 'lucide-vue-next'
 import ModalShell from '@/components/ModalShell.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import GenealogyPersonPickerModal from './GenealogyPersonPickerModal.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
 import { getDerivedRelatives } from '@/services/genealogyGraph'
 import type {
@@ -123,12 +124,69 @@ watch(
     { immediate: true },
 )
 
+const LIVING_STATUS_OPTIONS: Array<{ value: LivingStatus; label: string }> = [
+    { value: 'living', label: 'Living' },
+    { value: 'deceased', label: 'Deceased' },
+    { value: 'unknown', label: 'Unknown' },
+]
+
+// Searchable person picker modal target
+const activePickerTarget = ref<'parent' | 'partner' | 'child' | null>(null)
+
 const otherPeople = computed(() =>
     people.value
         .filter((p) => p.id !== props.personId)
         .slice()
         .sort((a, b) => a.displayName.localeCompare(b.displayName)),
 )
+
+const isPersonFormDirty = computed(() => {
+    const person = currentPerson.value
+    if (!person) return form.displayName.trim().length > 0
+    return (
+        form.displayName.trim() !== person.displayName ||
+        form.givenName.trim() !== (person.givenName ?? '') ||
+        form.middleName.trim() !== (person.middleName ?? '') ||
+        form.surname.trim() !== (person.surname ?? '') ||
+        form.maidenName.trim() !== (person.maidenName ?? '') ||
+        form.nickname.trim() !== (person.nickname ?? '') ||
+        form.birthDate.trim() !== (person.birthDate ?? '') ||
+        form.deathDate.trim() !== (person.deathDate ?? '') ||
+        form.livingStatus !== person.livingStatus ||
+        form.primaryLocation.trim() !== (person.primaryLocation ?? '') ||
+        form.notes.trim() !== (person.notes ?? '')
+    )
+})
+
+function personLabelById(id: string, placeholder: string): string {
+    if (!id) return placeholder
+    const p = graphIndex.value.personById.get(id)
+    if (!p) return placeholder
+    return p.birthYear ? `${p.displayName} (${p.birthYear})` : p.displayName
+}
+
+const activePickerTitle = computed(() => {
+    if (activePickerTarget.value === 'parent') return 'Select Parent'
+    if (activePickerTarget.value === 'partner') return 'Select Partner / Spouse'
+    if (activePickerTarget.value === 'child') return 'Select Child'
+    return 'Select Person'
+})
+
+const activePickerSelectedId = computed(() => {
+    if (activePickerTarget.value === 'parent') return newParentId.value || null
+    if (activePickerTarget.value === 'partner') return newPartnerId.value || null
+    if (activePickerTarget.value === 'child') return newChildId.value || null
+    return null
+})
+
+function handlePickerConfirm(personId: string | null): void {
+    const target = activePickerTarget.value
+    activePickerTarget.value = null
+    if (!personId || !target) return
+    if (target === 'parent') newParentId.value = personId
+    else if (target === 'partner') newPartnerId.value = personId
+    else if (target === 'child') newChildId.value = personId
+}
 
 async function handleSave(): Promise<void> {
     if (!form.displayName.trim()) {
@@ -348,17 +406,25 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                             <BaseInput v-model="form.deathDate" placeholder="Leave blank if living" />
                         </label>
 
-                        <label class="flex flex-col gap-1.5 text-xs font-medium text-gemini-subtext">
-                            Living Status
-                            <select
-                                v-model="form.livingStatus"
-                                class="w-full rounded-xl border border-gemini-border bg-gemini-card px-3 py-2.5 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
+                        <div class="flex flex-col gap-1.5 text-xs font-medium text-gemini-subtext">
+                            <span>Living Status</span>
+                            <div
+                                class="flex flex-wrap items-center gap-1.5 pt-0.5"
+                                role="radiogroup"
+                                aria-label="Living Status"
                             >
-                                <option value="living">Living</option>
-                                <option value="deceased">Deceased</option>
-                                <option value="unknown">Unknown</option>
-                            </select>
-                        </label>
+                                <BaseButton
+                                    v-for="opt in LIVING_STATUS_OPTIONS"
+                                    :key="opt.value"
+                                    :variant="form.livingStatus === opt.value ? 'primary' : 'secondary'"
+                                    class="!rounded-full !px-3.5 !py-1.5 text-xs"
+                                    :aria-pressed="form.livingStatus === opt.value"
+                                    @click="form.livingStatus = opt.value"
+                                >
+                                    {{ opt.label }}
+                                </BaseButton>
+                            </div>
+                        </div>
                     </div>
 
                     <label class="flex flex-col gap-1.5 text-xs font-medium text-gemini-subtext">
@@ -396,10 +462,22 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                         <div v-else />
 
                         <div class="flex items-center gap-2">
+                            <span
+                                v-if="isPersonFormDirty && isEditMode"
+                                class="rounded-full bg-gemini-blue/15 px-2.5 py-1 text-xs font-medium text-gemini-blue"
+                            >
+                                Unsaved changes
+                            </span>
                             <BaseButton variant="secondary" @click="emit('close')">
                                 Cancel
                             </BaseButton>
-                            <BaseButton variant="primary" type="submit" :disabled="saving">
+                            <BaseButton
+                                variant="primary"
+                                type="submit"
+                                :disabled="saving"
+                                :class="isPersonFormDirty ? 'ring-2 ring-gemini-blue/30' : ''"
+                            >
+                                <Save class="h-4 w-4" />
                                 {{ saving ? 'Saving…' : isEditMode ? 'Save Changes' : 'Create Person' }}
                             </BaseButton>
                         </div>
@@ -420,9 +498,17 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
 
                     <!-- Parents -->
                     <section class="flex flex-col gap-3">
-                        <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
-                            Parents
-                        </h3>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
+                                Parents
+                            </h3>
+                            <span
+                                v-if="newParentId"
+                                class="rounded-full bg-gemini-blue/15 px-2.5 py-0.5 text-xs font-medium text-gemini-blue"
+                            >
+                                Ready — click Save Parent
+                            </span>
+                        </div>
                         <div v-if="relatives.parents.length > 0" class="flex flex-col gap-2">
                             <div
                                 v-for="{ edge, person } in relatives.parents"
@@ -443,16 +529,20 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                                 </BaseButton>
                             </div>
                         </div>
-                        <div class="flex flex-wrap gap-2">
-                            <select
-                                v-model="newParentId"
-                                class="min-w-48 flex-1 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
+                        <div
+                            class="flex flex-wrap gap-2 rounded-2xl border p-2.5 transition-colors"
+                            :class="newParentId
+                                ? 'border-gemini-blue bg-gemini-blue/5'
+                                : 'border-gemini-border bg-gemini-surface/50'"
+                        >
+                            <BaseButton
+                                variant="secondary"
+                                class="min-w-48 flex-1 !justify-start"
+                                @click="activePickerTarget = 'parent'"
                             >
-                                <option value="">Select parent…</option>
-                                <option v-for="p in otherPeople" :key="p.id" :value="p.id">
-                                    {{ p.displayName }}{{ p.birthYear ? ` (${p.birthYear})` : '' }}
-                                </option>
-                            </select>
+                                <Search class="h-4 w-4 shrink-0 text-gemini-subtext" />
+                                <span class="truncate">{{ personLabelById(newParentId, 'Select parent…') }}</span>
+                            </BaseButton>
                             <select
                                 v-model="newParentType"
                                 class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
@@ -463,18 +553,31 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                                 <option value="foster">Foster</option>
                                 <option value="unknown">Unknown</option>
                             </select>
-                            <BaseButton :disabled="!newParentId" @click="handleAddParent">
-                                <Plus class="h-4 w-4" />
-                                Add Parent
+                            <BaseButton
+                                :variant="newParentId ? 'primary' : 'secondary'"
+                                :disabled="!newParentId"
+                                :class="newParentId ? 'ring-2 ring-gemini-blue/30' : ''"
+                                @click="handleAddParent"
+                            >
+                                <Save class="h-4 w-4" />
+                                Save Parent
                             </BaseButton>
                         </div>
                     </section>
 
                     <!-- Unions -->
                     <section class="flex flex-col gap-3">
-                        <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
-                            Partners &amp; Unions
-                        </h3>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
+                                Partners &amp; Unions
+                            </h3>
+                            <span
+                                v-if="newPartnerId"
+                                class="rounded-full bg-gemini-blue/15 px-2.5 py-0.5 text-xs font-medium text-gemini-blue"
+                            >
+                                Ready — click Save Union
+                            </span>
+                        </div>
                         <div v-if="relatives.unions.length > 0" class="flex flex-col gap-2">
                             <div
                                 v-for="{ union, partner } in relatives.unions"
@@ -499,56 +602,75 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                                 </BaseButton>
                             </div>
                         </div>
-                        <div class="grid grid-cols-1 gap-2 md:grid-cols-3">
-                            <select
-                                v-model="newPartnerId"
-                                class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none md:col-span-2"
-                            >
-                                <option value="">Select partner…</option>
-                                <option v-for="p in otherPeople" :key="p.id" :value="p.id">
-                                    {{ p.displayName }}{{ p.birthYear ? ` (${p.birthYear})` : '' }}
-                                </option>
-                            </select>
-                            <select
-                                v-model="newUnionType"
-                                class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
-                            >
-                                <option value="marriage">Marriage</option>
-                                <option value="partnership">Partnership</option>
-                                <option value="coparent">Co-parents</option>
-                                <option value="other">Other</option>
-                            </select>
-                            <select
-                                v-model="newUnionStatus"
-                                class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
-                            >
-                                <option value="active">Active</option>
-                                <option value="divorced">Divorced</option>
-                                <option value="widowed">Widowed</option>
-                                <option value="separated">Separated</option>
-                                <option value="unknown">Unknown</option>
-                            </select>
-                            <BaseInput v-model="newUnionStartDate" placeholder="Start date (e.g. 1995-06-10)" />
-                            <BaseInput v-model="newUnionEndDate" placeholder="End / divorce date" />
-                        </div>
-                        <div class="flex flex-wrap gap-2">
-                            <BaseInput
-                                v-model="newUnionLocation"
-                                placeholder="Location (optional)"
-                                class="flex-1"
-                            />
-                            <BaseButton :disabled="!newPartnerId" @click="handleAddUnion">
-                                <Plus class="h-4 w-4" />
-                                Add Union
-                            </BaseButton>
+                        <div
+                            class="flex flex-col gap-2 rounded-2xl border p-2.5 transition-colors"
+                            :class="newPartnerId
+                                ? 'border-gemini-blue bg-gemini-blue/5'
+                                : 'border-gemini-border bg-gemini-surface/50'"
+                        >
+                            <div class="grid grid-cols-1 gap-2 md:grid-cols-3">
+                                <BaseButton
+                                    variant="secondary"
+                                    class="!justify-start md:col-span-2"
+                                    @click="activePickerTarget = 'partner'"
+                                >
+                                    <Search class="h-4 w-4 shrink-0 text-gemini-subtext" />
+                                    <span class="truncate">{{ personLabelById(newPartnerId, 'Select partner…') }}</span>
+                                </BaseButton>
+                                <select
+                                    v-model="newUnionType"
+                                    class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
+                                >
+                                    <option value="marriage">Marriage</option>
+                                    <option value="partnership">Partnership</option>
+                                    <option value="coparent">Co-parents</option>
+                                    <option value="other">Other</option>
+                                </select>
+                                <select
+                                    v-model="newUnionStatus"
+                                    class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
+                                >
+                                    <option value="active">Active</option>
+                                    <option value="divorced">Divorced</option>
+                                    <option value="widowed">Widowed</option>
+                                    <option value="separated">Separated</option>
+                                    <option value="unknown">Unknown</option>
+                                </select>
+                                <BaseInput v-model="newUnionStartDate" placeholder="Start date (e.g. 1995-06-10)" />
+                                <BaseInput v-model="newUnionEndDate" placeholder="End / divorce date" />
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <BaseInput
+                                    v-model="newUnionLocation"
+                                    placeholder="Location (optional)"
+                                    class="flex-1"
+                                />
+                                <BaseButton
+                                    :variant="newPartnerId ? 'primary' : 'secondary'"
+                                    :disabled="!newPartnerId"
+                                    :class="newPartnerId ? 'ring-2 ring-gemini-blue/30' : ''"
+                                    @click="handleAddUnion"
+                                >
+                                    <Save class="h-4 w-4" />
+                                    Save Union
+                                </BaseButton>
+                            </div>
                         </div>
                     </section>
 
                     <!-- Children -->
                     <section class="flex flex-col gap-3">
-                        <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
-                            Children
-                        </h3>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
+                                Children
+                            </h3>
+                            <span
+                                v-if="newChildId"
+                                class="rounded-full bg-gemini-blue/15 px-2.5 py-0.5 text-xs font-medium text-gemini-blue"
+                            >
+                                Ready — click Save Child
+                            </span>
+                        </div>
                         <div v-if="relatives.children.length > 0" class="flex flex-col gap-2">
                             <div
                                 v-for="{ edge, person } in relatives.children"
@@ -569,16 +691,20 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                                 </BaseButton>
                             </div>
                         </div>
-                        <div class="flex flex-wrap gap-2">
-                            <select
-                                v-model="newChildId"
-                                class="min-w-48 flex-1 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
+                        <div
+                            class="flex flex-wrap gap-2 rounded-2xl border p-2.5 transition-colors"
+                            :class="newChildId
+                                ? 'border-gemini-blue bg-gemini-blue/5'
+                                : 'border-gemini-border bg-gemini-surface/50'"
+                        >
+                            <BaseButton
+                                variant="secondary"
+                                class="min-w-48 flex-1 !justify-start"
+                                @click="activePickerTarget = 'child'"
                             >
-                                <option value="">Select child…</option>
-                                <option v-for="p in otherPeople" :key="p.id" :value="p.id">
-                                    {{ p.displayName }}{{ p.birthYear ? ` (${p.birthYear})` : '' }}
-                                </option>
-                            </select>
+                                <Search class="h-4 w-4 shrink-0 text-gemini-subtext" />
+                                <span class="truncate">{{ personLabelById(newChildId, 'Select child…') }}</span>
+                            </BaseButton>
                             <select
                                 v-model="newChildType"
                                 class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none"
@@ -589,18 +715,31 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                                 <option value="foster">Foster</option>
                                 <option value="unknown">Unknown</option>
                             </select>
-                            <BaseButton :disabled="!newChildId" @click="handleAddChild">
-                                <Plus class="h-4 w-4" />
-                                Add Child
+                            <BaseButton
+                                :variant="newChildId ? 'primary' : 'secondary'"
+                                :disabled="!newChildId"
+                                :class="newChildId ? 'ring-2 ring-gemini-blue/30' : ''"
+                                @click="handleAddChild"
+                            >
+                                <Save class="h-4 w-4" />
+                                Save Child
                             </BaseButton>
                         </div>
                     </section>
 
                     <!-- Life Events -->
                     <section class="flex flex-col gap-3">
-                        <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
-                            Life Events
-                        </h3>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <h3 class="text-sm font-semibold tracking-tight text-gemini-text">
+                                Life Events
+                            </h3>
+                            <span
+                                v-if="newEventTitle.trim()"
+                                class="rounded-full bg-gemini-blue/15 px-2.5 py-0.5 text-xs font-medium text-gemini-blue"
+                            >
+                                Ready — click Save Event
+                            </span>
+                        </div>
                         <div v-if="personEvents.length > 0" class="flex flex-col gap-2">
                             <div
                                 v-for="ev in personEvents"
@@ -622,7 +761,12 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                                 </BaseButton>
                             </div>
                         </div>
-                        <div class="grid grid-cols-1 gap-2 md:grid-cols-3">
+                        <div
+                            class="grid grid-cols-1 gap-2 rounded-2xl border p-2.5 transition-colors md:grid-cols-3"
+                            :class="newEventTitle.trim()
+                                ? 'border-gemini-blue bg-gemini-blue/5'
+                                : 'border-gemini-border bg-gemini-surface/50'"
+                        >
                             <BaseInput
                                 v-model="newEventTitle"
                                 placeholder="Event title (e.g. Moved to Fort Worth)"
@@ -642,13 +786,28 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                             </select>
                             <BaseInput v-model="newEventDate" placeholder="Date (YYYY-MM-DD or YYYY)" />
                             <BaseInput v-model="newEventLocation" placeholder="Location" />
-                            <BaseButton :disabled="!newEventTitle.trim()" @click="handleAddEvent">
-                                <Plus class="h-4 w-4" />
-                                Add Event
+                            <BaseButton
+                                :variant="newEventTitle.trim() ? 'primary' : 'secondary'"
+                                :disabled="!newEventTitle.trim()"
+                                :class="newEventTitle.trim() ? 'ring-2 ring-gemini-blue/30' : ''"
+                                @click="handleAddEvent"
+                            >
+                                <Save class="h-4 w-4" />
+                                Save Event
                             </BaseButton>
                         </div>
                     </section>
                 </div>
+
+                <!-- Searchable Person Picker Modal -->
+                <GenealogyPersonPickerModal
+                    v-if="activePickerTarget"
+                    :title="activePickerTitle"
+                    :people="otherPeople"
+                    :selected-id="activePickerSelectedId"
+                    @close="activePickerTarget = null"
+                    @confirm="handlePickerConfirm"
+                />
             </div>
         </template>
     </ModalShell>

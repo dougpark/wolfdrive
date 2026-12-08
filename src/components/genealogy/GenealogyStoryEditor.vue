@@ -17,6 +17,7 @@ import {
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import GenealogyEditorToolbar from './GenealogyEditorToolbar.vue'
+import GenealogyPersonPickerModal from './GenealogyPersonPickerModal.vue'
 import { useGenealogy } from '@/composables/useGenealogy'
 import {
     applyMarkdownCommand,
@@ -62,7 +63,7 @@ const bodyMd = ref('')
 const linkedPersonIds = ref<string[]>([])
 const attachments = ref<GenealogyAttachment[]>([])
 const updatedAt = ref<string | null>(null)
-const personPickerId = ref('')
+const personPickerOpen = ref(false)
 
 const editorHost = ref<HTMLElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -251,13 +252,13 @@ async function handleDeleteAttachment(attId: string): Promise<void> {
     }
 }
 
-function addLinkedPerson(): void {
-    if (!personPickerId.value) return
-    if (!linkedPersonIds.value.includes(personPickerId.value)) {
-        linkedPersonIds.value = [...linkedPersonIds.value, personPickerId.value]
+function handleLinkPersonConfirm(personId: string | null): void {
+    personPickerOpen.value = false
+    if (!personId) return
+    if (!linkedPersonIds.value.includes(personId)) {
+        linkedPersonIds.value = [...linkedPersonIds.value, personId]
         markDirty()
     }
-    personPickerId.value = ''
 }
 
 function removeLinkedPerson(personId: string): void {
@@ -306,7 +307,7 @@ onBeforeUnmount(() => {
             <div class="flex items-center gap-3">
                 <BaseButton variant="secondary" @click="emit('back')">
                     <ArrowLeft class="h-4 w-4" />
-                    All Stories
+                    Back to Reader
                 </BaseButton>
                 <span v-if="dirty" class="text-xs font-medium text-gemini-purple">
                     Unsaved changes
@@ -332,9 +333,14 @@ onBeforeUnmount(() => {
                     </BaseButton>
                 </template>
 
-                <BaseButton variant="primary" :disabled="saving" @click="handleSave">
+                <BaseButton
+                    variant="primary"
+                    :disabled="saving"
+                    :class="dirty ? 'ring-2 ring-gemini-blue/30' : ''"
+                    @click="handleSave"
+                >
                     <Save class="h-4 w-4" />
-                    {{ saving ? 'Saving…' : 'Save Story' }}
+                    {{ saving ? 'Saving…' : dirty ? 'Save Story*' : 'Save Story' }}
                 </BaseButton>
             </div>
         </div>
@@ -408,28 +414,25 @@ onBeforeUnmount(() => {
                         </button>
                     </div>
 
-                    <div class="flex items-center gap-2">
-                        <select
-                            v-model="personPickerId"
-                            aria-label="Link family member"
-                            class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-1.5 text-xs text-gemini-text focus:border-gemini-blue focus:outline-none"
-                        >
-                            <option value="">Link family member…</option>
-                            <option v-for="p in availablePeople" :key="p.id" :value="p.id">
-                                {{ p.displayName }}{{ p.birthYear ? ` (${p.birthYear})` : '' }}
-                            </option>
-                        </select>
-                        <BaseButton
-                            variant="secondary"
-                            :disabled="!personPickerId"
-                            class="px-3 py-1.5 text-xs"
-                            @click="addLinkedPerson"
-                        >
-                            <Plus class="h-3.5 w-3.5" />
-                            Link
-                        </BaseButton>
-                    </div>
+                    <BaseButton
+                        variant="secondary"
+                        :disabled="availablePeople.length === 0"
+                        class="!px-3 !py-1.5 text-xs"
+                        @click="personPickerOpen = true"
+                    >
+                        <Plus class="h-3.5 w-3.5" />
+                        Link Family Member
+                    </BaseButton>
                 </div>
+
+                <GenealogyPersonPickerModal
+                    v-if="personPickerOpen"
+                    title="Link Family Member to Story"
+                    :people="availablePeople"
+                    confirm-label="Link Person"
+                    @close="personPickerOpen = false"
+                    @confirm="handleLinkPersonConfirm"
+                />
             </div>
         </div>
 
