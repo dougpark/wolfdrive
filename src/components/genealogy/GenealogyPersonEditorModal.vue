@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { Save, Search, Trash2 } from 'lucide-vue-next'
+import { Save, Search, Trash2, UserPlus } from 'lucide-vue-next'
 import ModalShell from '@/components/ModalShell.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -68,7 +68,18 @@ const form = reactive({
 const saving = ref(false)
 const formError = ref<string | null>(null)
 const relError = ref<string | null>(null)
+const relNotice = ref<string | null>(null)
 const confirmingDelete = ref(false)
+
+// Quick Add Person modal state
+const showQuickAddModal = ref(false)
+const quickAddName = ref('')
+const quickAddSaving = ref(false)
+const quickAddError = ref<string | null>(null)
+
+// Track last synced person version so background graph reloads don't wipe unsaved edits
+const lastSyncedPersonId = ref<string | null>(null)
+const lastSyncedUpdatedAt = ref<string | null>(null)
 
 // Inline relationship form states
 const newParentId = ref('')
@@ -91,9 +102,19 @@ const newEventLocation = ref('')
 
 watch(
     () => [props.personId, currentPerson.value] as const,
-    ([, person]) => {
+    ([nextId, person]) => {
+        const samePerson =
+            nextId === lastSyncedPersonId.value &&
+            (person?.updatedAt ?? null) === lastSyncedUpdatedAt.value
+        if (samePerson && nextId !== null) {
+            return
+        }
+        lastSyncedPersonId.value = nextId
+        lastSyncedUpdatedAt.value = person?.updatedAt ?? null
+
         formError.value = null
         relError.value = null
+        relNotice.value = null
         confirmingDelete.value = false
         if (person) {
             form.displayName = person.displayName
@@ -336,6 +357,39 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
         relError.value = err instanceof Error ? err.message : 'Failed to remove event'
     }
 }
+
+function openQuickAddModal(): void {
+    quickAddName.value = ''
+    quickAddError.value = null
+    showQuickAddModal.value = true
+}
+
+function closeQuickAddModal(): void {
+    if (quickAddSaving.value) return
+    showQuickAddModal.value = false
+    quickAddError.value = null
+}
+
+async function handleQuickAddPerson(): Promise<void> {
+    const trimmed = quickAddName.value.trim()
+    if (!trimmed) {
+        quickAddError.value = 'Full Name is required.'
+        return
+    }
+    quickAddSaving.value = true
+    quickAddError.value = null
+    try {
+        const created = await createPerson({ displayName: trimmed })
+        showQuickAddModal.value = false
+        quickAddName.value = ''
+        relError.value = null
+        relNotice.value = `Added "${created.displayName}" — now available in Parent, Spouse, and Child pickers.`
+    } catch (err) {
+        quickAddError.value = err instanceof Error ? err.message : 'Failed to add person'
+    } finally {
+        quickAddSaving.value = false
+    }
+}
 </script>
 
 <template>
@@ -495,6 +549,30 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                     >
                         {{ relError }}
                     </p>
+                    <p
+                        v-if="relNotice"
+                        class="rounded-xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-xs font-medium text-gemini-blue"
+                    >
+                        {{ relNotice }}
+                    </p>
+
+                    <!-- Quick Add Person Row (clearly separated from Delete Person above) -->
+                    <div
+                        class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gemini-border bg-gemini-surface px-4 py-3"
+                    >
+                        <div class="min-w-0">
+                            <p class="text-sm font-semibold tracking-tight text-gemini-text">
+                                Family Relationships
+                            </p>
+                            <p class="text-xs text-gemini-subtext">
+                                Need to link a parent, spouse, or child who isn't in the tree yet?
+                            </p>
+                        </div>
+                        <BaseButton variant="primary" @click="openQuickAddModal">
+                            <UserPlus class="h-4 w-4" />
+                            Add Person
+                        </BaseButton>
+                    </div>
 
                     <!-- Parents -->
                     <section class="flex flex-col gap-3">
@@ -808,6 +886,62 @@ async function handleRemoveEvent(eventId: string): Promise<void> {
                     @close="activePickerTarget = null"
                     @confirm="handlePickerConfirm"
                 />
+
+                <!-- Quick Add Person Modal -->
+                <ModalShell
+                    v-if="showQuickAddModal"
+                    title="Quick Add Person"
+                    @close="closeQuickAddModal"
+                >
+                    <template #header>
+                        <div>
+                            <h2 class="text-lg font-semibold tracking-tight text-gemini-text">
+                                Quick Add Person
+                            </h2>
+                            <p class="mt-0.5 text-xs text-gemini-subtext">
+                                Create a quick record so you can link them as a parent, spouse, or child right away.
+                            </p>
+                        </div>
+                    </template>
+
+                    <template #body>
+                        <form class="flex flex-col gap-4" @submit.prevent="handleQuickAddPerson">
+                            <p
+                                v-if="quickAddError"
+                                class="rounded-xl border border-gemini-border bg-gemini-surface px-4 py-2.5 text-sm font-medium text-gemini-purple"
+                            >
+                                {{ quickAddError }}
+                            </p>
+
+                            <label class="flex flex-col gap-1.5 text-xs font-medium text-gemini-subtext">
+                                Full Name *
+                                <BaseInput
+                                    v-model="quickAddName"
+                                    placeholder="e.g. Mary Elizabeth Park"
+                                    required
+                                />
+                            </label>
+
+                            <div class="flex items-center justify-end gap-2 pt-2">
+                                <BaseButton
+                                    variant="secondary"
+                                    :disabled="quickAddSaving"
+                                    @click="closeQuickAddModal"
+                                >
+                                    Cancel
+                                </BaseButton>
+                                <BaseButton
+                                    variant="primary"
+                                    type="submit"
+                                    :disabled="quickAddSaving || !quickAddName.trim()"
+                                >
+                                    <UserPlus class="h-4 w-4" />
+                                    {{ quickAddSaving ? 'Adding…' : 'Add Person' }}
+                                </BaseButton>
+                            </div>
+                        </form>
+                    </template>
+                </ModalShell>
             </div>
         </template>
     </ModalShell>

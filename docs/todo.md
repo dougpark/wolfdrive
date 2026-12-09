@@ -69,6 +69,7 @@ Kapell brings together data from across the open web to show who's behind the so
 - DONE Amperfy iPhone music player and Macos
 
 # Voice Stories
-- manage audio files
-- speech to text
-- generate stories from transcriptions
+- DONE manage audio files
+- DONE speech to text
+- DONE generate stories from transcriptions
+- Copy and link story to genealogy person
