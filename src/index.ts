@@ -3015,10 +3015,7 @@ app.post('/api/settings/ignore/preview/:id/accept', async (c) => {
     }
 })
 
-const statusApi = createStatusApi(db, {
-    adminToken: process.env.STATUS_ADMIN_TOKEN,
-    readToken: process.env.STATUS_READ_TOKEN,
-})
+const statusApi = createStatusApi(db)
 app.route('/api/status/v1', statusApi.app)
 app.all('/api/status/*', c => c.json({ error: 'Unknown status endpoint' }, 404))
 

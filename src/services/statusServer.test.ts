@@ -13,8 +13,6 @@ import { createStatusApi } from './statusApi'
 import { sweepStatusRetention } from './statusServer'
 import { validateEvent } from './statusValidation'
 
-const admin = 'test-admin-token-with-at-least-32-characters'
-const reader = 'test-reader-token-with-at-least-32-characters'
 const BASE = '/api/status/v1'
 let sqlite: Database
 let database: ReturnType<typeof drizzle<typeof schema>>
@@ -28,14 +26,17 @@ beforeEach(() => {
     database = drizzle(sqlite, { schema })
     migrate(database, { migrationsFolder: new URL('../../drizzle', import.meta.url).pathname })
     time = originalTime
-    app = new Hono().route(BASE, createStatusApi(database, { adminToken: admin, readToken: reader, now: () => time }).app)
+    app = new Hono().route(BASE, createStatusApi(database, { now: () => time }).app)
 })
 afterEach(() => sqlite.close())
 
-async function request(path: string, method = 'GET', body?: unknown, credential = admin): Promise<Response> {
+async function request(path: string, method = 'GET', body?: unknown, credential?: string): Promise<Response> {
+    const headers: Record<string, string> = {}
+    if (credential) headers.Authorization = `Bearer ${credential}`
+    if (body !== undefined) headers['Content-Type'] = 'application/json'
     return app.request(`${BASE}${path}`, {
         method,
-        headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' },
+        headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
 }
@@ -94,14 +95,11 @@ describe('universal status API', () => {
         expect(database.select().from(schema.statusEvents).all()).toHaveLength(4)
     })
 
-    test('manual resolution is admin-only and validates run identity, state, and reason', async () => {
+    test('manual resolution validates run identity, state, and reason', async () => {
         const reporting = await register()
         const id = crypto.randomUUID()
         await report(reporting, event('started', id, 0))
         const path = `/jobs/backup/runs/${id}/fail`
-        expect((await request(path, 'POST', { reason: 'Interrupted' }, reader)).status).toBe(403)
-        expect((await request(path, 'POST', { reason: 'Interrupted' }, reporting)).status).toBe(401)
-        expect((await request(path, 'POST', { reason: 'Interrupted' }, '')).status).toBe(401)
         for (const body of [{}, { reason: '' }, { reason: ' ' }, { reason: 5 }, { reason: 'x'.repeat(1025) }, { reason: 'Interrupted', outcome: 'succeeded' }]) {
             expect((await request(path, 'POST', body)).status).toBe(400)
         }
@@ -127,12 +125,9 @@ describe('universal status API', () => {
         expect(job.needsAttention).toBe(true)
     })
 
-    test('dashboard endpoint is read-only and accessible without a token while admin routes remain protected', async () => {
-        expect((await request('/dashboard', 'GET', undefined, '')).status).toBe(200)
-        expect((await request('/dashboard', 'POST', {}, '')).status).toBe(403)
-        expect((await request('/jobs', 'GET', undefined, '')).status).toBe(401)
-        expect((await request('/jobs/backup/runs', 'GET', undefined, '')).status).toBe(401)
-        expect((await request('/jobs/backup/token', 'POST', undefined, '')).status).toBe(401)
+    test('dashboard endpoint is read-only and accessible without a token', async () => {
+        expect((await request('/dashboard', 'GET')).status).toBe(200)
+        expect((await request('/dashboard', 'POST', {})).status).toBe(403)
     })
 
     test('dashboard lists exact dashboard-tagged jobs only, without logs or metadata', async () => {
@@ -146,7 +141,7 @@ describe('universal status API', () => {
         await report(reporting, event('started', id, 0), 'visible')
         time += 1000
         await report(reporting, event('completed', id, 1, { outcome: 'succeeded', message: 'private details', metadata: { secret: 'private' }, log: 'private log' }), 'visible')
-        const response = await request('/dashboard', 'GET', undefined, '')
+        const response = await request('/dashboard', 'GET')
         expect(response.headers.get('Cache-Control')).toBe('no-store')
         const result = await response.json() as DashboardSummary
         expect(result.jobs.map(job => job.id)).toEqual(['unknown', 'visible'])
@@ -162,7 +157,7 @@ describe('universal status API', () => {
             id: `dashboard-${index}`, name: `Job ${index}`, tags: ['dashboard'], mode: 'manual' as const,
             tokenHash: 'test-only-unused-hash', createdAt: time,
         }))).run()
-        const response = await request('/dashboard', 'GET', undefined, '')
+        const response = await request('/dashboard', 'GET')
         expect((await response.json() as DashboardSummary).jobs).toHaveLength(105)
     })
 
@@ -174,29 +169,24 @@ describe('universal status API', () => {
         await report(reporting, event('started', crypto.randomUUID(), 0), 'failed')
         await register('paused', { tags: ['dashboard'] })
         await request('/jobs/paused', 'PATCH', { paused: true })
-        const response = await request('/dashboard', 'GET', undefined, '')
+        const response = await request('/dashboard', 'GET')
         const jobs = (await response.json() as DashboardSummary).jobs
         expect(jobs.find(job => job.id === 'failed')).toMatchObject({ needsAttention: true, lastOutcome: 'failed', activeRunCount: 1, activeRunStartedAt: time })
         expect(jobs.find(job => job.id === 'paused')).toMatchObject({ needsAttention: false, conditions: ['paused'] })
     })
 
-    test('separates administrator, reader, and per-job reporting permissions', async () => {
+    test('enforces per-job reporting tokens and rotation without exposing token hashes', async () => {
         const reporting = await register()
         const other = await register('other')
-        expect((await request('/jobs', 'GET', undefined, '')).status).toBe(401)
-        expect((await request('/jobs', 'GET', undefined, reporting)).status).toBe(401)
-        expect((await request('/jobs/backup/token', 'POST', undefined, reader)).status).toBe(403)
-        const response = await request('/jobs', 'GET', undefined, reader)
+        const response = await request('/jobs', 'GET')
         const json = await response.json() as StatusJobPage
-        expect(json.canManage).toBe(false)
+        expect(json.canManage).toBe(true)
         expect(JSON.stringify(json)).not.toContain('tokenHash')
         expect(JSON.stringify(json)).not.toContain(reporting)
         expect((await report(other, event('started', crypto.randomUUID(), 0))).status).toBe(401)
         const rotated = await (await request('/jobs/backup/token', 'POST')).json() as { reportingToken: string }
         expect((await report(reporting, event('started', crypto.randomUUID(), 0))).status).toBe(401)
         expect((await report(rotated.reportingToken, event('started', crypto.randomUUID(), 0))).status).toBe(201)
-        const disabled = createStatusApi(database).app
-        expect((await disabled.request('/jobs')).status).toBe(503)
     })
 
     test('accepts arbitrary job metadata and completion without a start or exit code', async () => {
@@ -263,8 +253,8 @@ describe('universal status API', () => {
         })
         await report(reporting, event('started', crypto.randomUUID(), 0))
         time += 70000
-        const restarted = createStatusApi(database, { adminToken: admin, now: () => time }).app
-        const response = await restarted.request('/jobs', { headers: { Authorization: `Bearer ${admin}` } })
+        const restarted = createStatusApi(database, { now: () => time }).app
+        const response = await restarted.request('/jobs')
         const job = (await response.json() as StatusJobPage).items[0]!
         expect(job.conditions).toEqual(expect.arrayContaining(['late', 'stale', 'overdue']))
         expect(job.missedStarts).toBe(1)
@@ -361,10 +351,10 @@ describe('universal status API', () => {
 
     test('surfaces database unavailability as a logged 503 instead of a healthy empty list', async () => {
         const brokenSqlite = new Database(':memory:')
-        const broken = createStatusApi(drizzle(brokenSqlite, { schema }), { adminToken: admin }).app
+        const broken = createStatusApi(drizzle(brokenSqlite, { schema })).app
         const log = spyOn(console, 'error').mockImplementation(() => {})
         try {
-            const response = await broken.request('/jobs', { headers: { Authorization: `Bearer ${admin}` } })
+            const response = await broken.request('/jobs')
             expect(response.status).toBe(503)
             expect(await response.json()).toMatchObject({ error: expect.stringContaining('storage') })
             expect(log).toHaveBeenCalled()
@@ -463,7 +453,7 @@ describe('Bash producer wrapper', () => {
     test('reports a real command and preserves its failing exit code and local output', async () => {
         const reporting = await register()
         // The production adapter is tested over HTTP, not only Hono's in-process request helper.
-        const httpApi = createStatusApi(database, { adminToken: admin }).app
+        const httpApi = createStatusApi(database).app
         const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: new Hono().route(BASE, httpApi).fetch })
         const directory = mkdtempSync(join(tmpdir(), 'wolf-status-test-'))
         try {

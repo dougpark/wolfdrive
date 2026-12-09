@@ -8,14 +8,11 @@ import type { StatusDatabase } from './statusServer'
 import { MAX_EVENT_BYTES, StatusError, validateEvent, validateJobConfig, validateJobId } from './statusValidation'
 
 interface StatusOptions {
-    adminToken?: string
-    readToken?: string
     now?: () => number
 }
-type Variables = { canManage: boolean }
 
 export function createStatusApi(database: StatusDatabase, options: StatusOptions = {}) {
-    const app = new Hono<{ Variables: Variables }>()
+    const app = new Hono()
     const now = options.now ?? Date.now
     const counters: StatusJobPage['ingestion'] = { rejectedEvents: 0, storageErrors: 0, lastAcceptedAt: null, lastSweepAt: null }
     const buckets = new Map<string, { tokens: number; at: number }>()
@@ -39,21 +36,7 @@ export function createStatusApi(database: StatusDatabase, options: StatusOptions
         if (path === '/dashboard') {
             c.header('Cache-Control', 'no-store')
             if (c.req.method !== 'GET') throw new StatusError('Dashboard access is read-only', 403)
-            await next()
-            return
         }
-        if (c.req.method === 'POST' && /^\/jobs\/[^/]+\/events$/.test(path)) {
-            await next()
-            return
-        }
-        const admin = options.adminToken
-        if (!admin || admin.length < 32) throw new StatusError('Set STATUS_ADMIN_TOKEN to at least 32 characters to enable Status', 503)
-        const supplied = token(c.req.header('Authorization'))
-        const canManage = supplied !== '' && tokenMatches(supplied, hashToken(admin))
-        const canRead = options.readToken && options.readToken.length >= 32 && supplied !== '' && tokenMatches(supplied, hashToken(options.readToken))
-        if (!canManage && !canRead) throw new StatusError('Status authorization required', 401)
-        if (c.req.method !== 'GET' && !canManage) throw new StatusError('Administrator token required', 403)
-        c.set('canManage', canManage)
         await next()
     })
 
@@ -146,7 +129,7 @@ export function createStatusApi(database: StatusDatabase, options: StatusOptions
             .sort((a, b) => Number(b.needsAttention) - Number(a.needsAttention) || a.name.localeCompare(b.name))
         const result: StatusJobPage = {
             ...page, items: summaries.slice(page.offset, page.offset + page.limit), total: summaries.length,
-            evaluatedAt: time, canManage: c.get('canManage'), ingestion: { ...counters },
+            evaluatedAt: time, canManage: true, ingestion: { ...counters },
         }
         return c.json(result)
     })

@@ -9,8 +9,7 @@ import { useStatus } from '@/composables/useStatus'
 import type { StatusEventRecord, StatusJobConfig, StatusJobSummary, StatusPage, StatusRun } from '@/types/status'
 
 const status = useStatus()
-const { token, page, error, actionError, busy, storageError, lastRefresh } = status
-const tokenInput = ref('')
+const { page, error, actionError, busy, lastRefresh } = status
 const search = ref('')
 const filter = ref('')
 const mode = ref('')
@@ -50,20 +49,6 @@ async function refresh() {
         search: search.value, condition: filter.value, mode: mode.value,
         archived: String(archived.value), offset: String(offset.value), limit: '50',
     }))
-}
-async function connect() {
-    status.connect(tokenInput.value)
-    tokenInput.value = ''
-    offset.value = 0
-    await refresh()
-}
-function disconnect() {
-    detailVersion++
-    selectedJob.value = null
-    showEditor.value = false
-    reportingToken.value = ''
-    failingRun.value = null
-    status.disconnect()
 }
 function edit(job: StatusJobSummary | null) {
     editingJob.value = job
@@ -141,7 +126,7 @@ async function failRun() {
     failingRun.value = null
     await refresh()
 }
-function visibility() { if (!document.hidden && token.value) void refresh() }
+function visibility() { if (!document.hidden) void refresh() }
 watch([search, filter, mode, archived], () => {
     offset.value = 0
     clearTimeout(debounce)
@@ -169,22 +154,14 @@ onBeforeUnmount(() => {
                 <Activity class="h-6 w-6 text-gemini-blue" />
                 <div><h1 class="text-2xl font-semibold tracking-tight">Homelab status</h1><p class="text-sm leading-relaxed text-gemini-subtext">Jobs, runs, and service heartbeats.</p></div>
             </div>
-            <div v-if="token" class="flex gap-2">
+            <div class="flex gap-2">
                 <BaseButton @click="refresh"><RefreshCw class="h-4 w-4" />Refresh</BaseButton>
-                <BaseButton v-if="page?.canManage" variant="primary" @click="edit(null)"><Plus class="h-4 w-4" />Register job</BaseButton>
-                <BaseButton @click="disconnect">Lock</BaseButton>
+                <BaseButton variant="primary" @click="edit(null)"><Plus class="h-4 w-4" />Register job</BaseButton>
             </div>
         </header>
-        <form v-if="!token || (!page && error)" class="space-y-4 rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm" @submit.prevent="connect">
-            <h2 class="font-medium">Unlock Status</h2>
-            <p class="text-sm leading-relaxed text-gemini-subtext">Configure STATUS_ADMIN_TOKEN on the server, then enter it here. STATUS_READ_TOKEN grants read-only access. This browser remembers your token across visits. Lock removes the saved token. Use HTTPS for network access.</p>
-            <label class="block text-sm">Status access token<BaseInput v-model="tokenInput" type="password" required autocomplete="off" /></label>
-            <BaseButton variant="primary" type="submit">Unlock</BaseButton>
-        </form>
-        <p v-if="token && !page && !error" class="text-sm text-gemini-subtext">Loading saved Status access...</p>
-        <p v-if="storageError" role="alert" class="text-sm text-gemini-purple">{{ storageError }}</p>
+        <p v-if="!page && !error" class="text-sm text-gemini-subtext">Loading Status...</p>
         <div v-if="error" role="alert" class="flex items-start gap-3 rounded-xl border border-gemini-purple bg-gemini-surface p-4 text-gemini-purple">
-            <AlertTriangle class="h-5 w-5 shrink-0" /><div><p class="font-medium">Status unavailable or access denied. Displayed data may be stale.</p><p>{{ error }}</p><p>Last successful refresh: {{ date(lastRefresh) }}</p></div>
+            <AlertTriangle class="h-5 w-5 shrink-0" /><div><p class="font-medium">Status unavailable. Displayed data may be stale.</p><p>{{ error }}</p><p>Last successful refresh: {{ date(lastRefresh) }}</p></div>
         </div>
         <p v-if="actionError && !showEditor" role="alert" class="text-gemini-purple">{{ actionError }}</p>
         <template v-if="page">

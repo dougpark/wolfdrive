@@ -26,8 +26,6 @@ services:
       - VOCAL_ANALYZER_URL=${VOCAL_ANALYZER_URL:-http://vocal-analyzer:8090}
       - MEDIA_HOST_PATH=${MEDIA_HOST_PATH:-/mnt/world/Production}
       - MEDIA_CONTAINER_PATH=/media
-      - STATUS_ADMIN_TOKEN=${STATUS_ADMIN_TOKEN:-}
-      - STATUS_READ_TOKEN=${STATUS_READ_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
