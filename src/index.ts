@@ -3503,5 +3503,6 @@ app.get('*', serveStatic({ path: './dist/index.html' }))
 export default {
     port: Number(process.env.PORT) || 3005,
     hostname: process.env.HOST || '0.0.0.0',
+    idleTimeout: 120,
     fetch: app.fetch,
 }

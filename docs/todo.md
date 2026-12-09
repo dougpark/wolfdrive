@@ -68,3 +68,7 @@ Kapell brings together data from across the open web to show who's behind the so
 # iphone music player
 - DONE Amperfy iPhone music player and Macos
 
+# Voice Stories
+- manage audio files
+- speech to text
+- generate stories from transcriptions

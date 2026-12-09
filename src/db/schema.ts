@@ -14,6 +14,7 @@ import type {
     VoiceRecordingStatus,
     VoiceSpeakerMap,
     VoiceSpeakerStat,
+    VoiceWorkflowStatus,
 } from '../types/voice'
 
 export const statusJobs = sqliteTable('status_jobs', {
@@ -684,6 +685,7 @@ export const voiceRecordings = sqliteTable('voice_recordings', {
     fileMtimeMs: integer('file_mtime_ms').notNull().default(0),
     durationSec: real('duration_sec'),
     status: text('status').$type<VoiceRecordingStatus>().notNull().default('unprocessed'),
+    workflowStatus: text('workflow_status').$type<VoiceWorkflowStatus>().notNull().default('new'),
     engine: text('engine'),
     diarizeModel: text('diarize_model'),
     markdownRelPath: text('markdown_rel_path'),
@@ -701,6 +703,7 @@ export const voiceRecordings = sqliteTable('voice_recordings', {
     uniqueIndex('voice_recordings_filename_idx').on(table.filename),
     uniqueIndex('voice_recordings_slug_idx').on(table.slug),
     index('voice_recordings_status_idx').on(table.status),
+    index('voice_recordings_workflow_status_idx').on(table.workflowStatus),
 ])
 
 // 3. Example: User-bound eBook Progress

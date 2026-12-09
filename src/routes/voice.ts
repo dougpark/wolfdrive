@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+    appendFileSync,
     existsSync,
     mkdirSync,
     readdirSync,
@@ -22,6 +23,7 @@ import type {
     VoiceSegment,
     VoiceSpeakerMap,
     VoiceStoryStyle,
+    VoiceWorkflowStatus,
 } from '../types/voice'
 import {
     applySpeakerMapToMarkdown,
@@ -56,6 +58,70 @@ function getMimeType(filename: string): string {
     return MIME_BY_EXT[extname(filename).toLowerCase()] || 'application/octet-stream'
 }
 
+const VALID_WORKFLOW_STATUSES = new Set<VoiceWorkflowStatus>([
+    'new',
+    'in_work',
+    'completed',
+    'rejected',
+])
+
+const DEFAULT_UPLOAD_CHUNK_BYTES = 16 * 1024 * 1024
+const UPLOAD_SESSION_TTL_MS = 6 * 60 * 60 * 1000
+
+function autoAdvanceWorkflowStatus(current: VoiceWorkflowStatus | null | undefined): VoiceWorkflowStatus {
+    return !current || current === 'new' ? 'in_work' : current
+}
+
+function sanitizeUploadFilename(rawName: string): {
+    filename: string
+    stem: string
+    ext: string
+    isVideo: boolean
+} | null {
+    const base = basename(rawName.trim().replace(/\\/g, '/')).replace(/[\u0000-\u001f]/g, '')
+    const cleaned = base.replace(/^\.+/, '').trim()
+    if (!cleaned) return null
+
+    const ext = extname(cleaned).toLowerCase()
+    const isAudio = SUPPORTED_AUDIO_EXTENSIONS.has(ext)
+    const isVideo = SUPPORTED_VIDEO_EXTENSIONS.has(ext)
+    if (!isAudio && !isVideo) return null
+
+    const rawStem = cleaned.slice(0, -ext.length).trim()
+    const safeStem = rawStem.replace(/[/\\:*?"<>|]+/g, '-').replace(/^\.+/, '').trim() || 'recording'
+    return {
+        filename: `${safeStem}${ext}`,
+        stem: safeStem,
+        ext,
+        isVideo,
+    }
+}
+
+function resolveUniqueFilename(dir: string, desiredFilename: string): string {
+    if (!existsSync(join(dir, desiredFilename))) {
+        return desiredFilename
+    }
+    const ext = extname(desiredFilename)
+    const stem = desiredFilename.slice(0, -ext.length)
+    let suffix = 2
+    while (existsSync(join(dir, `${stem}-${suffix}${ext}`))) {
+        suffix++
+    }
+    return `${stem}-${suffix}${ext}`
+}
+
+interface UploadSession {
+    id: string
+    sanitizedFilename: string
+    stem: string
+    ext: string
+    isVideo: boolean
+    totalSize: number
+    receivedBytes: number
+    tempPath: string
+    createdAtMs: number
+}
+
 export interface VoiceAppOptions {
     audioDir?: string
     transcriber?: VoiceTranscriberClient
@@ -74,6 +140,32 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
 
     const activeJobs = new Set<string>()
     const activeStoryJobs = new Set<string>()
+    const uploadSessions = new Map<string, UploadSession>()
+
+    function cleanupStaleUploads(): void {
+        const now = Date.now()
+        for (const [id, session] of uploadSessions.entries()) {
+            if (now - session.createdAtMs > UPLOAD_SESSION_TTL_MS) {
+                if (existsSync(session.tempPath)) {
+                    try {
+                        unlinkSync(session.tempPath)
+                    } catch {
+                        // ignore cleanup errors
+                    }
+                }
+                uploadSessions.delete(id)
+            }
+        }
+    }
+
+    function safeUnlink(absPath: string | null | undefined): void {
+        if (!absPath || !existsSync(absPath)) return
+        try {
+            unlinkSync(absPath)
+        } catch {
+            // ignore missing/unlink races
+        }
+    }
 
     function ensureDirectories(): void {
         mkdirSync(audioDir, { recursive: true })
@@ -150,6 +242,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
             sizeBytes: row.sizeBytes,
             durationSec: row.durationSec,
             status: row.status,
+            workflowStatus: row.workflowStatus ?? 'new',
             engine: row.engine,
             diarizeModel: row.diarizeModel,
             speakerCount: Array.isArray(row.speakersJson) ? row.speakersJson.length : 0,
@@ -313,6 +406,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
                 .set({
                     durationSec: result.durationSec,
                     status: nextStatus,
+                    workflowStatus: autoAdvanceWorkflowStatus(row.workflowStatus),
                     engine: result.engine,
                     diarizeModel: result.diarizeModel,
                     markdownRelPath: mdRel,
@@ -405,6 +499,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
                     storyRelPath: storyRel,
                     extractedMetadataJson: result.metadata as unknown as Record<string, unknown>,
                     status: nextStatus,
+                    workflowStatus: autoAdvanceWorkflowStatus(row.workflowStatus),
                     errorMessage: null,
                     updatedAt: nowIso,
                 })
@@ -819,6 +914,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
             .set({
                 speakerMapJson: cleanedMap,
                 markdownRelPath: existingMd || segments.length > 0 ? mdRel : row.markdownRelPath,
+                workflowStatus: autoAdvanceWorkflowStatus(row.workflowStatus),
                 updatedAt: new Date().toISOString(),
             })
             .where(eq(voiceRecordings.id, id))
@@ -855,6 +951,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
             .set({
                 markdownRelPath: mdRel,
                 status: nextStatus,
+                workflowStatus: autoAdvanceWorkflowStatus(row.workflowStatus),
                 updatedAt: new Date().toISOString(),
             })
             .where(eq(voiceRecordings.id, id))
@@ -899,6 +996,7 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
             .set({
                 storyRelPath: storyRel,
                 status: nextStatus,
+                workflowStatus: autoAdvanceWorkflowStatus(row.workflowStatus),
                 updatedAt: new Date().toISOString(),
             })
             .where(eq(voiceRecordings.id, id))
@@ -908,6 +1006,249 @@ export function createVoiceApp(database: DbClient, options: VoiceAppOptions = {}
             .from(voiceRecordings)
             .where(eq(voiceRecordings.id, id))
         return c.json({ recording: toDetail(updated!) })
+    })
+
+    app.patch('/recordings/:id/workflow', async (c) => {
+        const id = c.req.param('id')
+        const [row] = await database
+            .select()
+            .from(voiceRecordings)
+            .where(eq(voiceRecordings.id, id))
+        if (!row) {
+            return c.json({ error: 'Recording not found' }, 404)
+        }
+
+        const body = (await c.req.json().catch(() => null)) as {
+            workflowStatus?: unknown
+        } | null
+        const workflowStatus =
+            typeof body?.workflowStatus === 'string'
+                ? (body.workflowStatus as VoiceWorkflowStatus)
+                : null
+
+        if (!workflowStatus || !VALID_WORKFLOW_STATUSES.has(workflowStatus)) {
+            return c.json(
+                { error: 'workflowStatus must be one of: new, in_work, completed, rejected' },
+                400,
+            )
+        }
+
+        await database
+            .update(voiceRecordings)
+            .set({
+                workflowStatus,
+                updatedAt: new Date().toISOString(),
+            })
+            .where(eq(voiceRecordings.id, id))
+
+        const [updated] = await database
+            .select()
+            .from(voiceRecordings)
+            .where(eq(voiceRecordings.id, id))
+        return c.json({ recording: toDetail(updated!) })
+    })
+
+    app.delete('/recordings/:id', async (c) => {
+        const id = c.req.param('id')
+        const [row] = await database
+            .select()
+            .from(voiceRecordings)
+            .where(eq(voiceRecordings.id, id))
+        if (!row) {
+            return c.json({ error: 'Recording not found' }, 404)
+        }
+        if (activeJobs.has(id) || activeStoryJobs.has(id)) {
+            return c.json(
+                { error: 'Cannot delete a recording while transcription or story generation is running.' },
+                409,
+            )
+        }
+
+        const filesToRemove = new Set<string>([
+            join(audioDir, row.filename),
+            join(audioDir, `markdown/${row.slug}.md`),
+            join(audioDir, `markdown/${row.slug}.segments.json`),
+            join(audioDir, `stories/${row.slug}.md`),
+        ])
+        if (row.markdownRelPath) filesToRemove.add(join(audioDir, row.markdownRelPath))
+        if (row.segmentsRelPath) filesToRemove.add(join(audioDir, row.segmentsRelPath))
+        if (row.storyRelPath) filesToRemove.add(join(audioDir, row.storyRelPath))
+
+        for (const absPath of filesToRemove) {
+            safeUnlink(absPath)
+        }
+
+        await database.delete(voiceRecordings).where(eq(voiceRecordings.id, id))
+
+        return c.json({ deleted: true, id, filename: row.filename })
+    })
+
+    app.post('/uploads/init', async (c) => {
+        ensureDirectories()
+        cleanupStaleUploads()
+
+        const body = (await c.req.json().catch(() => null)) as {
+            filename?: unknown
+            sizeBytes?: unknown
+        } | null
+        const rawFilename = typeof body?.filename === 'string' ? body.filename : ''
+        const sizeBytes =
+            typeof body?.sizeBytes === 'number' && Number.isFinite(body.sizeBytes) && body.sizeBytes >= 0
+                ? Math.trunc(body.sizeBytes)
+                : -1
+
+        const parsed = sanitizeUploadFilename(rawFilename)
+        if (!parsed) {
+            return c.json(
+                {
+                    error: 'Unsupported file type. Upload an audio (.m4a, .mp3, .wav, .flac, .ogg, .aac, .opus, .webm) or video (.mov, .mp4, .m4v, .mkv, .avi) file.',
+                },
+                400,
+            )
+        }
+        if (sizeBytes < 0) {
+            return c.json({ error: 'sizeBytes must be a non-negative number' }, 400)
+        }
+
+        const uploadId = randomUUID()
+        const tempPath = join(audioDir, `.upload-${uploadId}${parsed.ext}`)
+        writeFileSync(tempPath, new Uint8Array(0))
+
+        uploadSessions.set(uploadId, {
+            id: uploadId,
+            sanitizedFilename: parsed.filename,
+            stem: parsed.stem,
+            ext: parsed.ext,
+            isVideo: parsed.isVideo,
+            totalSize: sizeBytes,
+            receivedBytes: 0,
+            tempPath,
+            createdAtMs: Date.now(),
+        })
+
+        return c.json({
+            uploadId,
+            chunkSize: DEFAULT_UPLOAD_CHUNK_BYTES,
+            isVideo: parsed.isVideo,
+        })
+    })
+
+    app.post('/uploads/:uploadId/chunk', async (c) => {
+        const uploadId = c.req.param('uploadId')
+        const session = uploadSessions.get(uploadId)
+        if (!session) {
+            return c.json({ error: 'Upload session not found or expired' }, 404)
+        }
+
+        const offsetHeader = c.req.header('x-chunk-offset')
+        if (offsetHeader !== undefined) {
+            const offset = Number.parseInt(offsetHeader, 10)
+            if (!Number.isFinite(offset) || offset !== session.receivedBytes) {
+                return c.json(
+                    {
+                        error: `Chunk offset mismatch (expected ${session.receivedBytes}, got ${offsetHeader})`,
+                        expectedOffset: session.receivedBytes,
+                    },
+                    409,
+                )
+            }
+        }
+
+        const buf = new Uint8Array(await c.req.arrayBuffer())
+        if (session.receivedBytes + buf.byteLength > session.totalSize) {
+            return c.json({ error: 'Uploaded data exceeds declared file size' }, 400)
+        }
+
+        appendFileSync(session.tempPath, buf)
+        session.receivedBytes += buf.byteLength
+
+        return c.json({
+            uploadId,
+            receivedBytes: session.receivedBytes,
+            totalSize: session.totalSize,
+        })
+    })
+
+    app.post('/uploads/:uploadId/complete', async (c) => {
+        const uploadId = c.req.param('uploadId')
+        const session = uploadSessions.get(uploadId)
+        if (!session) {
+            return c.json({ error: 'Upload session not found or expired' }, 404)
+        }
+
+        if (session.receivedBytes !== session.totalSize) {
+            return c.json(
+                {
+                    error: `Upload incomplete (${session.receivedBytes} of ${session.totalSize} bytes received)`,
+                },
+                400,
+            )
+        }
+
+        uploadSessions.delete(uploadId)
+        ensureDirectories()
+
+        let finalFilename: string
+        let extractionMode: 'copy' | 'aac' | null = null
+
+        if (session.isVideo) {
+            finalFilename = resolveUniqueFilename(audioDir, `${session.stem}.m4a`)
+            const targetAudioPath = join(audioDir, finalFilename)
+            const tempAudioPath = join(audioDir, `.extract-${uploadId}.m4a`)
+            try {
+                const extracted = await extractAudio(session.tempPath, tempAudioPath)
+                extractionMode = extracted.mode
+                renameSync(tempAudioPath, targetAudioPath)
+            } catch (err) {
+                safeUnlink(tempAudioPath)
+                return c.json(
+                    {
+                        error: err instanceof Error ? err.message : 'Failed to extract audio from uploaded video',
+                    },
+                    500,
+                )
+            } finally {
+                safeUnlink(session.tempPath)
+            }
+        } else {
+            finalFilename = resolveUniqueFilename(audioDir, session.sanitizedFilename)
+            try {
+                renameSync(session.tempPath, join(audioDir, finalFilename))
+            } catch (err) {
+                safeUnlink(session.tempPath)
+                return c.json(
+                    {
+                        error: err instanceof Error ? err.message : 'Failed to finalize uploaded audio file',
+                    },
+                    500,
+                )
+            }
+        }
+
+        const rows = await syncRecordingsFromDisk()
+        const newRow = rows.find((r) => r.filename === finalFilename) ?? null
+
+        return c.json(
+            {
+                filename: finalFilename,
+                extractedFromVideo: session.isVideo,
+                extractionMode,
+                recording: newRow ? toDetail(newRow) : null,
+                recordings: rows.map(toSummary),
+                pendingVideos: listPendingVideos(),
+            },
+            201,
+        )
+    })
+
+    app.delete('/uploads/:uploadId', (c) => {
+        const uploadId = c.req.param('uploadId')
+        const session = uploadSessions.get(uploadId)
+        if (session) {
+            safeUnlink(session.tempPath)
+            uploadSessions.delete(uploadId)
+        }
+        return c.json({ cancelled: true, uploadId })
     })
 
     return app

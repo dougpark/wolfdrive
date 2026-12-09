@@ -7,7 +7,20 @@ import type {
     VoiceServiceHealth,
     VoiceSpeakerMap,
     VoiceStoryStyle,
+    VoiceWorkflowStatus,
 } from '@/types/voice'
+
+export interface VoiceUploadItem {
+    localId: string
+    uploadId: string | null
+    filename: string
+    savedFilename: string | null
+    sizeBytes: number
+    uploadedBytes: number
+    isVideo: boolean
+    phase: 'queued' | 'uploading' | 'extracting' | 'done' | 'error' | 'cancelled'
+    error: string | null
+}
 
 export function useVoiceStories() {
     const recordings = ref<VoiceRecordingSummary[]>([])
@@ -23,9 +36,13 @@ export function useVoiceStories() {
     const savingMarkdown = ref(false)
     const savingStory = ref(false)
     const savingSpeakers = ref(false)
+    const updatingWorkflow = ref(false)
+    const deletingRecording = ref(false)
     const extractingVideo = ref<string | null>(null)
     const deletingVideo = ref<string | null>(null)
+    const uploads = ref<VoiceUploadItem[]>([])
     const errorMessage = ref<string | null>(null)
+    const uploadControllers = new Map<string, AbortController>()
 
     async function fetchOllamaModels(): Promise<void> {
         try {
@@ -108,6 +125,7 @@ export function useVoiceStories() {
                 sizeBytes: detail.sizeBytes,
                 durationSec: detail.durationSec,
                 status: detail.status,
+                workflowStatus: detail.workflowStatus,
                 engine: detail.engine,
                 diarizeModel: detail.diarizeModel,
                 speakerCount: detail.speakerCount,
@@ -318,6 +336,214 @@ export function useVoiceStories() {
         }
     }
 
+    async function updateWorkflowStatus(
+        id: string,
+        workflowStatus: VoiceWorkflowStatus,
+    ): Promise<VoiceRecordingDetail | null> {
+        updatingWorkflow.value = true
+        errorMessage.value = null
+        try {
+            const res = await fetch(`/api/voice/recordings/${encodeURIComponent(id)}/workflow`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ workflowStatus }),
+            })
+            const data = (await res.json()) as { recording?: VoiceRecordingDetail; error?: string }
+            if (!res.ok) {
+                throw new Error(data.error || `Failed to update status (${res.status})`)
+            }
+            if (data.recording) {
+                if (activeRecording.value?.id === data.recording.id) {
+                    activeRecording.value = data.recording
+                }
+                syncSummaryFromDetail(data.recording)
+                return data.recording
+            }
+            return null
+        } catch (err) {
+            errorMessage.value = err instanceof Error ? err.message : 'Failed to update status'
+            return null
+        } finally {
+            updatingWorkflow.value = false
+        }
+    }
+
+    async function deleteRecording(id: string): Promise<boolean> {
+        deletingRecording.value = true
+        errorMessage.value = null
+        try {
+            const res = await fetch(`/api/voice/recordings/${encodeURIComponent(id)}`, {
+                method: 'DELETE',
+            })
+            const data = (await res.json()) as { deleted?: boolean; error?: string }
+            if (!res.ok) {
+                throw new Error(data.error || `Failed to delete recording (${res.status})`)
+            }
+            recordings.value = recordings.value.filter((r) => r.id !== id)
+            if (activeRecording.value?.id === id) {
+                activeRecording.value = null
+            }
+            return true
+        } catch (err) {
+            errorMessage.value = err instanceof Error ? err.message : 'Failed to delete recording'
+            return false
+        } finally {
+            deletingRecording.value = false
+        }
+    }
+
+    function dismissUpload(localId: string): void {
+        uploads.value = uploads.value.filter((u) => u.localId !== localId)
+    }
+
+    async function cancelUpload(localId: string): Promise<void> {
+        const item = uploads.value.find((u) => u.localId === localId)
+        if (!item) return
+        item.phase = 'cancelled'
+        const controller = uploadControllers.get(localId)
+        if (controller) {
+            controller.abort()
+            uploadControllers.delete(localId)
+        }
+        if (item.uploadId) {
+            await fetch(`/api/voice/uploads/${encodeURIComponent(item.uploadId)}`, {
+                method: 'DELETE',
+            }).catch(() => {})
+        }
+    }
+
+    async function uploadSingleFile(
+        file: File,
+        item: VoiceUploadItem,
+    ): Promise<VoiceRecordingDetail | null> {
+        const controller = new AbortController()
+        uploadControllers.set(item.localId, controller)
+        try {
+            item.phase = 'uploading'
+            const initRes = await fetch('/api/voice/uploads/init', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    filename: file.name,
+                    sizeBytes: file.size,
+                }),
+                signal: controller.signal,
+            })
+            const initData = (await initRes.json()) as {
+                uploadId?: string
+                chunkSize?: number
+                isVideo?: boolean
+                error?: string
+            }
+            if (!initRes.ok || !initData.uploadId) {
+                throw new Error(initData.error || `Upload init failed (${initRes.status})`)
+            }
+
+            item.uploadId = initData.uploadId
+            item.isVideo = Boolean(initData.isVideo)
+            const chunkSize = initData.chunkSize || 16 * 1024 * 1024
+
+            let offset = 0
+            while (offset < file.size) {
+                if (controller.signal.aborted) return null
+                const end = Math.min(offset + chunkSize, file.size)
+                const slice = file.slice(offset, end)
+                const chunkRes = await fetch(
+                    `/api/voice/uploads/${encodeURIComponent(initData.uploadId)}/chunk`,
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/octet-stream',
+                            'X-Chunk-Offset': String(offset),
+                        },
+                        body: slice,
+                        signal: controller.signal,
+                    },
+                )
+                const chunkData = (await chunkRes.json().catch(() => ({}))) as {
+                    receivedBytes?: number
+                    error?: string
+                }
+                if (!chunkRes.ok) {
+                    throw new Error(chunkData.error || `Chunk upload failed (${chunkRes.status})`)
+                }
+                offset = chunkData.receivedBytes ?? end
+                item.uploadedBytes = offset
+            }
+
+            if (controller.signal.aborted) return null
+            if (item.isVideo) {
+                item.phase = 'extracting'
+            }
+
+            const completeRes = await fetch(
+                `/api/voice/uploads/${encodeURIComponent(initData.uploadId)}/complete`,
+                {
+                    method: 'POST',
+                    signal: controller.signal,
+                },
+            )
+            const completeData = (await completeRes.json()) as {
+                filename?: string
+                recording?: VoiceRecordingDetail | null
+                recordings?: VoiceRecordingSummary[]
+                pendingVideos?: VoicePendingVideo[]
+                error?: string
+            }
+            if (!completeRes.ok) {
+                throw new Error(completeData.error || `Failed to finalize upload (${completeRes.status})`)
+            }
+
+            if (completeData.recordings) recordings.value = completeData.recordings
+            if (completeData.pendingVideos) pendingVideos.value = completeData.pendingVideos
+            item.savedFilename = completeData.filename ?? file.name
+            item.uploadedBytes = file.size
+            item.phase = 'done'
+            return completeData.recording ?? null
+        } catch (err) {
+            if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+                item.phase = 'cancelled'
+                return null
+            }
+            item.phase = 'error'
+            item.error = err instanceof Error ? err.message : 'Upload failed'
+            return null
+        } finally {
+            uploadControllers.delete(item.localId)
+        }
+    }
+
+    async function uploadFiles(files: File[]): Promise<VoiceRecordingDetail | null> {
+        if (files.length === 0) return null
+        errorMessage.value = null
+
+        const entries: Array<{ file: File; item: VoiceUploadItem }> = files.map((file) => {
+            const item: VoiceUploadItem = {
+                localId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                uploadId: null,
+                filename: file.name,
+                savedFilename: null,
+                sizeBytes: file.size,
+                uploadedBytes: 0,
+                isVideo: /\.(mov|mp4|m4v|mkv|avi)$/i.test(file.name),
+                phase: 'queued',
+                error: null,
+            }
+            uploads.value.unshift(item)
+            return { file, item: uploads.value[0]! }
+        })
+
+        let lastRecording: VoiceRecordingDetail | null = null
+        for (const entry of entries) {
+            if (entry.item.phase === 'cancelled') continue
+            const rec = await uploadSingleFile(entry.file, entry.item)
+            if (rec) {
+                lastRecording = rec
+            }
+        }
+        return lastRecording
+    }
+
     async function unloadGpuModels(): Promise<void> {
         try {
             await fetch('/api/voice/unload', { method: 'POST' })
@@ -341,8 +567,11 @@ export function useVoiceStories() {
         savingMarkdown,
         savingStory,
         savingSpeakers,
+        updatingWorkflow,
+        deletingRecording,
         extractingVideo,
         deletingVideo,
+        uploads,
         errorMessage,
         fetchHealth,
         fetchOllamaModels,
@@ -353,6 +582,11 @@ export function useVoiceStories() {
         saveSpeakerMap,
         saveMarkdown,
         saveStory,
+        updateWorkflowStatus,
+        deleteRecording,
+        uploadFiles,
+        cancelUpload,
+        dismissUpload,
         extractVideoAudio,
         deleteVideoFile,
         unloadGpuModels,

@@ -21,15 +21,23 @@ import {
     Save,
     Sparkles,
     Trash2,
+    Upload,
     UserCheck,
     Users,
     Volume2,
+    X,
 } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
+import ModalShell from '@/components/ModalShell.vue'
 import { useVoiceStories } from '@/composables/useVoiceStories'
 import { renderGenealogyMarkdown } from '@/services/genealogyMarkdown'
-import type { VoiceRecordingStatus, VoiceSpeakerMap, VoiceStoryStyle } from '@/types/voice'
+import type {
+    VoiceRecordingStatus,
+    VoiceSpeakerMap,
+    VoiceStoryStyle,
+    VoiceWorkflowStatus,
+} from '@/types/voice'
 
 const {
     recordings,
@@ -45,8 +53,11 @@ const {
     savingMarkdown,
     savingStory,
     savingSpeakers,
+    updatingWorkflow,
+    deletingRecording,
     extractingVideo,
     deletingVideo,
+    uploads,
     errorMessage,
     fetchHealth,
     fetchOllamaModels,
@@ -57,6 +68,11 @@ const {
     saveSpeakerMap,
     saveMarkdown,
     saveStory,
+    updateWorkflowStatus,
+    deleteRecording,
+    uploadFiles,
+    cancelUpload,
+    dismissUpload,
     extractVideoAudio,
     deleteVideoFile,
     unloadGpuModels,
@@ -79,6 +95,73 @@ const saveNotice = ref<string | null>(null)
 const speakerInputs = ref<Record<string, string>>({})
 const enableDiarization = ref(true)
 const confirmingVideoDelete = ref<string | null>(null)
+const showDeleteRecordingModal = ref(false)
+const fileInputEl = ref<HTMLInputElement | null>(null)
+const dragDepth = ref(0)
+const isDraggingFiles = computed(() => dragDepth.value > 0)
+
+type RecordingFilter = 'active' | 'completed' | 'rejected' | 'all'
+const listFilter = ref<RecordingFilter>('active')
+
+const WORKFLOW_OPTIONS: Array<{ value: VoiceWorkflowStatus; label: string }> = [
+    { value: 'new', label: 'New' },
+    { value: 'in_work', label: 'In Work' },
+    { value: 'completed', label: 'Completed' },
+    { value: 'rejected', label: 'Rejected' },
+]
+
+const ACCEPT_UPLOAD_TYPES =
+    '.m4a,.mp3,.wav,.flac,.ogg,.aac,.opus,.webm,.mov,.mp4,.m4v,.mkv,.avi,audio/*,video/*'
+
+const filterCounts = computed(() => {
+    let active = 0
+    let completed = 0
+    let rejected = 0
+    for (const r of recordings.value) {
+        if (r.workflowStatus === 'completed') completed++
+        else if (r.workflowStatus === 'rejected') rejected++
+        else active++
+    }
+    return {
+        active,
+        completed,
+        rejected,
+        all: recordings.value.length,
+    }
+})
+
+const filteredRecordings = computed(() => {
+    switch (listFilter.value) {
+        case 'active':
+            return recordings.value.filter(
+                (r) => r.workflowStatus !== 'completed' && r.workflowStatus !== 'rejected',
+            )
+        case 'completed':
+            return recordings.value.filter((r) => r.workflowStatus === 'completed')
+        case 'rejected':
+            return recordings.value.filter((r) => r.workflowStatus === 'rejected')
+        case 'all':
+            return recordings.value
+    }
+})
+
+function workflowLabel(wf: VoiceWorkflowStatus): string {
+    switch (wf) {
+        case 'new':
+            return 'New'
+        case 'in_work':
+            return 'In Work'
+        case 'completed':
+            return 'Completed'
+        case 'rejected':
+            return 'Rejected'
+    }
+}
+
+function uploadProgressPercent(uploaded: number, total: number): number {
+    if (total <= 0) return 0
+    return Math.min(100, Math.round((uploaded / total) * 100))
+}
 
 const storyStyle = ref<VoiceStoryStyle>('memoir')
 const selectedStoryModel = ref('')
@@ -350,6 +433,115 @@ async function handleDeleteVideo(filename: string): Promise<void> {
     }
 }
 
+async function selectNextActiveRecording(excludeId: string): Promise<void> {
+    const activeList = recordings.value.filter(
+        (r) => r.id !== excludeId && r.workflowStatus !== 'completed' && r.workflowStatus !== 'rejected',
+    )
+    if (activeList.length > 0) {
+        await selectRecording(activeList[0]!.id)
+    } else {
+        stopPlayback()
+        activeRecording.value = null
+        syncDraftsFromActive()
+    }
+}
+
+async function handleSetWorkflowStatus(nextStatus: VoiceWorkflowStatus): Promise<void> {
+    if (!activeRecording.value || activeRecording.value.workflowStatus === nextStatus) return
+    const currentId = activeRecording.value.id
+    const currentFilename = activeRecording.value.filename
+    saveNotice.value = null
+    const updated = await updateWorkflowStatus(currentId, nextStatus)
+    if (!updated) return
+
+    if (nextStatus === 'completed') {
+        saveNotice.value = `Marked "${currentFilename}" complete.`
+        if (listFilter.value === 'active') {
+            await selectNextActiveRecording(currentId)
+        }
+    } else if (nextStatus === 'rejected') {
+        saveNotice.value = `Marked "${currentFilename}" rejected.`
+        if (listFilter.value === 'active') {
+            await selectNextActiveRecording(currentId)
+        }
+    } else {
+        saveNotice.value = `Updated "${currentFilename}" to ${workflowLabel(nextStatus)}.`
+    }
+}
+
+async function handleConfirmDeleteRecording(): Promise<void> {
+    if (!activeRecording.value) return
+    const targetId = activeRecording.value.id
+    const targetFilename = activeRecording.value.filename
+    stopPlayback()
+    const ok = await deleteRecording(targetId)
+    showDeleteRecordingModal.value = false
+    if (!ok) return
+
+    saveNotice.value = `Deleted "${targetFilename}" and its associated files from storage.`
+    const nextList = filteredRecordings.value
+    if (nextList.length > 0) {
+        await selectRecording(nextList[0]!.id)
+    } else {
+        syncDraftsFromActive()
+    }
+}
+
+function triggerFilePicker(): void {
+    fileInputEl.value?.click()
+}
+
+async function handleSelectedFiles(fileList: FileList | File[]): Promise<void> {
+    const files = Array.from(fileList)
+    if (files.length === 0) return
+    saveNotice.value = null
+    const uploaded = await uploadFiles(files)
+    if (uploaded) {
+        if (listFilter.value !== 'active' && listFilter.value !== 'all') {
+            listFilter.value = 'active'
+        }
+        await selectRecording(uploaded.id)
+        saveNotice.value = `Uploaded "${uploaded.filename}" to audio storage.`
+    }
+}
+
+function onFileInputChange(event: Event): void {
+    const input = event.target as HTMLInputElement
+    if (input.files && input.files.length > 0) {
+        void handleSelectedFiles(input.files)
+    }
+    input.value = ''
+}
+
+function onDropZoneDragEnter(event: DragEvent): void {
+    if (!event.dataTransfer?.types?.includes('Files')) return
+    event.preventDefault()
+    dragDepth.value++
+}
+
+function onDropZoneDragOver(event: DragEvent): void {
+    if (!event.dataTransfer?.types?.includes('Files')) return
+    event.preventDefault()
+    if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'copy'
+    }
+}
+
+function onDropZoneDragLeave(event: DragEvent): void {
+    if (!event.dataTransfer?.types?.includes('Files')) return
+    event.preventDefault()
+    dragDepth.value = Math.max(0, dragDepth.value - 1)
+}
+
+function onDropZoneDrop(event: DragEvent): void {
+    event.preventDefault()
+    dragDepth.value = 0
+    const dropped = event.dataTransfer?.files
+    if (dropped && dropped.length > 0) {
+        void handleSelectedFiles(dropped)
+    }
+}
+
 async function handleGenerateStory(): Promise<void> {
     if (!activeRecording.value) return
     saveNotice.value = null
@@ -429,8 +621,9 @@ onMounted(async () => {
     if (!selectedStoryModel.value) {
         selectedStoryModel.value = defaultStoryModel.value
     }
-    if (recordings.value.length > 0 && !activeRecording.value) {
-        await selectRecording(recordings.value[0]!.id)
+    const initial = filteredRecordings.value[0] ?? recordings.value[0]
+    if (initial && !activeRecording.value) {
+        await selectRecording(initial.id)
     }
 })
 
@@ -510,15 +703,154 @@ onBeforeUnmount(() => {
         <div class="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12">
             <!-- Left Sidebar: Audio Recordings List -->
             <section
-                class="flex min-h-0 flex-col rounded-3xl border border-gemini-border bg-gemini-card p-5 shadow-sm lg:col-span-3"
+                class="relative flex min-h-0 flex-col rounded-3xl border bg-gemini-card p-5 shadow-sm transition-colors lg:col-span-3"
+                :class="isDraggingFiles ? 'border-gemini-blue bg-gemini-blue/5' : 'border-gemini-border'"
+                @dragenter="onDropZoneDragEnter"
+                @dragover="onDropZoneDragOver"
+                @dragleave="onDropZoneDragLeave"
+                @drop="onDropZoneDrop"
             >
-                <div class="mb-4 flex items-center justify-between gap-2">
-                    <h2 class="text-sm font-semibold tracking-tight text-gemini-text">
-                        Recordings ({{ recordings.length }})
-                    </h2>
-                    <span v-if="audioDir" class="truncate text-xs text-gemini-subtext" :title="audioDir">
-                        /audio
-                    </span>
+                <input
+                    ref="fileInputEl"
+                    type="file"
+                    multiple
+                    :accept="ACCEPT_UPLOAD_TYPES"
+                    class="hidden"
+                    @change="onFileInputChange"
+                />
+
+                <!-- Drag-and-Drop Overlay -->
+                <div
+                    v-if="isDraggingFiles"
+                    class="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-gemini-blue bg-gemini-card/95 p-6 text-center"
+                >
+                    <Upload class="h-7 w-7 text-gemini-blue" />
+                    <p class="text-sm font-semibold text-gemini-text">
+                        Drop audio or video files here
+                    </p>
+                    <p class="text-xs text-gemini-subtext">
+                        Audio saves directly to storage; videos auto-extract to .m4a and discard the video.
+                    </p>
+                </div>
+
+                <div class="mb-3 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <h2 class="text-sm font-semibold tracking-tight text-gemini-text">
+                            Recordings ({{ filteredRecordings.length }})
+                        </h2>
+                        <span v-if="audioDir" class="block truncate text-xs text-gemini-subtext" :title="audioDir">
+                            Drop audio or video files
+                        </span>
+                    </div>
+                    <BaseButton
+                        variant="secondary"
+                        class="!px-3 !py-1.5 text-xs"
+                        title="Upload audio or video files"
+                        @click="triggerFilePicker"
+                    >
+                        <Upload class="h-3.5 w-3.5" />
+                        Upload
+                    </BaseButton>
+                </div>
+
+                <!-- Compact Workflow Filter Strip -->
+                <div class="mb-4 flex flex-wrap gap-1.5">
+                    <BaseButton
+                        :variant="listFilter === 'active' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs"
+                        @click="listFilter = 'active'"
+                    >
+                        Active ({{ filterCounts.active }})
+                    </BaseButton>
+                    <BaseButton
+                        :variant="listFilter === 'completed' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs"
+                        @click="listFilter = 'completed'"
+                    >
+                        Completed ({{ filterCounts.completed }})
+                    </BaseButton>
+                    <BaseButton
+                        :variant="listFilter === 'rejected' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs"
+                        @click="listFilter = 'rejected'"
+                    >
+                        Rejected ({{ filterCounts.rejected }})
+                    </BaseButton>
+                    <BaseButton
+                        :variant="listFilter === 'all' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs"
+                        @click="listFilter = 'all'"
+                    >
+                        All ({{ filterCounts.all }})
+                    </BaseButton>
+                </div>
+
+                <!-- Active / Recent Uploads Progress -->
+                <div
+                    v-if="uploads.length > 0"
+                    class="mb-4 flex flex-col gap-2 rounded-2xl border border-gemini-border bg-gemini-surface p-3"
+                >
+                    <div
+                        v-for="item in uploads"
+                        :key="item.localId"
+                        class="flex flex-col gap-1.5 rounded-xl border border-gemini-border bg-gemini-card p-2.5 text-xs"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="truncate font-medium text-gemini-text" :title="item.filename">
+                                {{ item.savedFilename || item.filename }}
+                            </span>
+                            <BaseButton
+                                v-if="item.phase === 'uploading' || item.phase === 'queued'"
+                                variant="secondary"
+                                class="!px-2 !py-0.5 text-xs"
+                                @click="cancelUpload(item.localId)"
+                            >
+                                Cancel
+                            </BaseButton>
+                            <BaseButton
+                                v-else-if="item.phase !== 'extracting'"
+                                variant="secondary"
+                                class="!p-1 text-xs"
+                                aria-label="Dismiss upload notice"
+                                @click="dismissUpload(item.localId)"
+                            >
+                                <X class="h-3 w-3" />
+                            </BaseButton>
+                        </div>
+
+                        <div v-if="item.phase === 'uploading'" class="flex flex-col gap-1">
+                            <div class="h-1.5 w-full overflow-hidden rounded-full bg-gemini-surface">
+                                <div
+                                    class="h-full rounded-full bg-gemini-blue transition-all"
+                                    :style="{ width: `${uploadProgressPercent(item.uploadedBytes, item.sizeBytes)}%` }"
+                                />
+                            </div>
+                            <div class="flex items-center justify-between text-gemini-subtext">
+                                <span>{{ formatBytes(item.uploadedBytes) }} / {{ formatBytes(item.sizeBytes) }}</span>
+                                <span>{{ uploadProgressPercent(item.uploadedBytes, item.sizeBytes) }}%</span>
+                            </div>
+                        </div>
+
+                        <div
+                            v-else-if="item.phase === 'extracting'"
+                            class="flex items-center gap-1.5 text-gemini-blue"
+                        >
+                            <Loader2 class="h-3.5 w-3.5 animate-spin" />
+                            Extracting audio to .m4a and removing video…
+                        </div>
+
+                        <p v-else-if="item.phase === 'done'" class="text-gemini-blue">
+                            {{ item.isVideo ? 'Audio extracted & saved' : 'Upload complete' }}
+                        </p>
+
+                        <p v-else-if="item.phase === 'cancelled'" class="text-gemini-subtext">
+                            Upload cancelled
+                        </p>
+
+                        <p v-else-if="item.phase === 'error'" class="text-gemini-text">
+                            {{ item.error || 'Upload failed' }}
+                        </p>
+                    </div>
                 </div>
 
                 <!-- Detected Video Files (Extract Audio / Delete Video) -->
@@ -617,12 +949,19 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div v-else-if="recordings.length === 0" class="py-8 text-sm text-gemini-subtext">
-                    No audio files found in <code>{{ audioDir || 'data-prod/audio' }}</code>. Drop <code>.m4a</code>, <code>.wav</code>, or <code>.mp3</code> recordings there and click Refresh.
+                    No audio files found in <code>{{ audioDir || 'data-prod/audio' }}</code>. Drag and drop audio or video files here, or click Upload.
+                </div>
+
+                <div v-else-if="filteredRecordings.length === 0" class="py-8 text-sm text-gemini-subtext">
+                    No {{ listFilter }} recordings.
+                    <span v-if="listFilter === 'active' && filterCounts.completed > 0">
+                        Click Completed ({{ filterCounts.completed }}) above to view finished recordings.
+                    </span>
                 </div>
 
                 <div v-else class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
                     <BaseButton
-                        v-for="rec in recordings"
+                        v-for="rec in filteredRecordings"
                         :key="rec.id"
                         variant="secondary"
                         class="!justify-start !px-3.5 !py-3 text-left"
@@ -634,8 +973,31 @@ onBeforeUnmount(() => {
                         <div class="flex w-full min-w-0 flex-col gap-1">
                             <div class="flex items-center justify-between gap-2">
                                 <span class="flex min-w-0 items-center gap-2 font-medium text-gemini-text">
-                                    <FileAudio class="h-4 w-4 shrink-0 text-gemini-blue" />
-                                    <span class="truncate">{{ rec.filename }}</span>
+                                    <CheckCircle2
+                                        v-if="rec.workflowStatus === 'completed'"
+                                        class="h-4 w-4 shrink-0 text-gemini-blue"
+                                    />
+                                    <FileAudio
+                                        v-else
+                                        class="h-4 w-4 shrink-0"
+                                        :class="rec.workflowStatus === 'rejected' ? 'text-gemini-subtext' : 'text-gemini-blue'"
+                                    />
+                                    <span
+                                        class="truncate"
+                                        :class="rec.workflowStatus === 'rejected' ? 'line-through text-gemini-subtext' : ''"
+                                    >
+                                        {{ rec.filename }}
+                                    </span>
+                                </span>
+                                <span
+                                    class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
+                                    :class="rec.workflowStatus === 'new'
+                                        ? 'bg-gemini-blue/10 text-gemini-blue'
+                                        : rec.workflowStatus === 'in_work'
+                                            ? 'bg-gemini-purple/10 text-gemini-purple'
+                                            : 'bg-gemini-surface text-gemini-subtext'"
+                                >
+                                    {{ workflowLabel(rec.workflowStatus) }}
                                 </span>
                             </div>
                             <div class="flex flex-wrap items-center gap-2 text-xs text-gemini-subtext">
@@ -717,6 +1079,51 @@ onBeforeUnmount(() => {
                                                 ? 'Re-transcribe'
                                                 : 'Transcribe Audio'
                                     }}
+                                </BaseButton>
+                            </div>
+                        </div>
+
+                        <!-- Workflow Status & Delete Bar -->
+                        <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gemini-border pt-4">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="mr-1 text-xs font-medium text-gemini-subtext">Workflow:</span>
+                                <BaseButton
+                                    v-for="opt in WORKFLOW_OPTIONS"
+                                    :key="opt.value"
+                                    :variant="activeRecording.workflowStatus === opt.value ? 'primary' : 'secondary'"
+                                    class="!rounded-full !px-3 !py-1 text-xs"
+                                    :disabled="updatingWorkflow"
+                                    @click="handleSetWorkflowStatus(opt.value)"
+                                >
+                                    {{ opt.label }}
+                                </BaseButton>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-2">
+                                <BaseButton
+                                    v-if="activeRecording.workflowStatus !== 'completed'"
+                                    variant="primary"
+                                    class="!px-3.5 !py-1.5 text-xs"
+                                    :disabled="updatingWorkflow"
+                                    @click="handleSetWorkflowStatus('completed')"
+                                >
+                                    <CheckCircle2 class="h-3.5 w-3.5" />
+                                    Mark Complete
+                                </BaseButton>
+
+                                <BaseButton
+                                    variant="secondary"
+                                    class="!px-3 !py-1.5 text-xs"
+                                    :disabled="
+                                        deletingRecording ||
+                                        activeRecording.status === 'transcribing' ||
+                                        activeRecording.status === 'generating_story'
+                                    "
+                                    title="Permanently delete this recording and its transcript/story files"
+                                    @click="showDeleteRecordingModal = true"
+                                >
+                                    <Trash2 class="h-3.5 w-3.5" />
+                                    Delete
                                 </BaseButton>
                             </div>
                         </div>
@@ -1169,5 +1576,52 @@ onBeforeUnmount(() => {
                 </template>
             </section>
         </div>
+
+        <!-- Delete Recording Confirmation Modal -->
+        <ModalShell
+            v-if="showDeleteRecordingModal && activeRecording"
+            title="Delete Recording from Storage"
+            @close="showDeleteRecordingModal = false"
+        >
+            <template #body>
+                <div class="flex flex-col gap-4 text-sm text-gemini-text">
+                    <p class="leading-relaxed">
+                        Permanently delete <strong class="font-semibold">{{ activeRecording.filename }}</strong>?
+                        This cannot be undone and will remove the following from disk:
+                    </p>
+                    <ul class="list-disc space-y-1 rounded-2xl border border-gemini-border bg-gemini-surface px-6 py-3 text-xs text-gemini-subtext">
+                        <li>Audio file: <code class="font-mono text-gemini-text">{{ activeRecording.filename }}</code></li>
+                        <li v-if="activeRecording.hasMarkdown">
+                            Transcript markdown &amp; speaker segments (<code class="font-mono text-gemini-text">{{ activeRecording.markdownPath }}</code>)
+                        </li>
+                        <li v-if="activeRecording.hasStory">
+                            Draft story (<code class="font-mono text-gemini-text">{{ activeRecording.storyPath }}</code>)
+                        </li>
+                        <li>Voice recording database entry</li>
+                    </ul>
+                    <p v-if="activeRecording.genealogyStoryId" class="text-xs text-gemini-subtext">
+                        Note: Any already-published Genealogy story linked to this recording will be kept.
+                    </p>
+                    <div class="mt-2 flex items-center justify-end gap-3">
+                        <BaseButton
+                            variant="secondary"
+                            :disabled="deletingRecording"
+                            @click="showDeleteRecordingModal = false"
+                        >
+                            Cancel
+                        </BaseButton>
+                        <BaseButton
+                            variant="primary"
+                            :disabled="deletingRecording"
+                            @click="handleConfirmDeleteRecording"
+                        >
+                            <Loader2 v-if="deletingRecording" class="h-4 w-4 animate-spin" />
+                            <Trash2 v-else class="h-4 w-4" />
+                            {{ deletingRecording ? 'Deleting…' : 'Delete Permanently' }}
+                        </BaseButton>
+                    </div>
+                </div>
+            </template>
+        </ModalShell>
     </div>
 </template>

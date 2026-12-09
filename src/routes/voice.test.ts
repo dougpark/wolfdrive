@@ -368,4 +368,207 @@ describe('voice-to-text API routes', () => {
             'Missiles Over El Paso',
         )
     })
+
+    test('workflow status defaults to new, auto-advances to in_work, and updates via PATCH', async () => {
+        const { app } = createTestContext()
+
+        const listRes = await app.request('/recordings')
+        const listBody = (await listRes.json()) as { recordings: VoiceRecordingSummary[] }
+        expect(listBody.recordings).toHaveLength(1)
+        const recId = listBody.recordings[0]!.id
+        expect(listBody.recordings[0]!.workflowStatus).toBe('new')
+
+        // Editing markdown auto-advances new -> in_work
+        const mdRes = await app.request(`/recordings/${recId}/markdown`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: '# Draft notes\n' }),
+        })
+        expect(mdRes.status).toBe(200)
+        const mdBody = (await mdRes.json()) as { recording: VoiceRecordingDetail }
+        expect(mdBody.recording.workflowStatus).toBe('in_work')
+
+        // Explicit workflow status transitions
+        for (const nextStatus of ['completed', 'rejected', 'new', 'in_work'] as const) {
+            const wfRes = await app.request(`/recordings/${recId}/workflow`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ workflowStatus: nextStatus }),
+            })
+            expect(wfRes.status).toBe(200)
+            const wfBody = (await wfRes.json()) as { recording: VoiceRecordingDetail }
+            expect(wfBody.recording.workflowStatus).toBe(nextStatus)
+        }
+
+        // Invalid workflowStatus returns 400
+        const badRes = await app.request(`/recordings/${recId}/workflow`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workflowStatus: 'archived' }),
+        })
+        expect(badRes.status).toBe(400)
+
+        // Marking completed is preserved on subsequent edits
+        await app.request(`/recordings/${recId}/workflow`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ workflowStatus: 'completed' }),
+        })
+        const mdRes2 = await app.request(`/recordings/${recId}/markdown`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: '# Updated after complete\n' }),
+        })
+        const mdBody2 = (await mdRes2.json()) as { recording: VoiceRecordingDetail }
+        expect(mdBody2.recording.workflowStatus).toBe('completed')
+    })
+
+    test('DELETE /recordings/:id removes audio, markdown, segments, story, and DB row', async () => {
+        const { app, audioDir } = createTestContext()
+
+        const listRes = await app.request('/recordings')
+        const listBody = (await listRes.json()) as { recordings: VoiceRecordingSummary[] }
+        const recId = listBody.recordings[0]!.id
+
+        await app.request(`/recordings/${recId}/transcribe?sync=1`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ diarize: true }),
+        })
+        await app.request(`/recordings/${recId}/story`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: '# Story to delete\n' }),
+        })
+
+        expect(existsSync(join(audioDir, 'Grandad elPaso.m4a'))).toBe(true)
+        expect(existsSync(join(audioDir, 'markdown', 'grandad-elpaso.md'))).toBe(true)
+        expect(existsSync(join(audioDir, 'markdown', 'grandad-elpaso.segments.json'))).toBe(true)
+        expect(existsSync(join(audioDir, 'stories', 'grandad-elpaso.md'))).toBe(true)
+
+        const delRes = await app.request(`/recordings/${recId}`, { method: 'DELETE' })
+        expect(delRes.status).toBe(200)
+        expect(existsSync(join(audioDir, 'Grandad elPaso.m4a'))).toBe(false)
+        expect(existsSync(join(audioDir, 'markdown', 'grandad-elpaso.md'))).toBe(false)
+        expect(existsSync(join(audioDir, 'markdown', 'grandad-elpaso.segments.json'))).toBe(false)
+        expect(existsSync(join(audioDir, 'stories', 'grandad-elpaso.md'))).toBe(false)
+
+        // Subsequent list does not resurrect the recording
+        const afterRes = await app.request('/recordings')
+        const afterBody = (await afterRes.json()) as { recordings: VoiceRecordingSummary[] }
+        expect(afterBody.recordings).toHaveLength(0)
+    })
+
+    test('chunked audio upload writes file, auto-renames collisions, and supports cancellation', async () => {
+        const { app, audioDir } = createTestContext()
+        writeFileSync(join(audioDir, 'interview.m4a'), 'existing-audio')
+
+        const payload = new TextEncoder().encode('chunk-one-chunk-two')
+        const part1 = payload.slice(0, 10)
+        const part2 = payload.slice(10)
+
+        const initRes = await app.request('/uploads/init', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: 'interview.m4a', sizeBytes: payload.byteLength }),
+        })
+        expect(initRes.status).toBe(200)
+        const { uploadId, isVideo } = (await initRes.json()) as {
+            uploadId: string
+            isVideo: boolean
+        }
+        expect(isVideo).toBe(false)
+
+        // Offset mismatch returns 409
+        const badOffsetRes = await app.request(`/uploads/${uploadId}/chunk`, {
+            method: 'POST',
+            headers: { 'X-Chunk-Offset': '5' },
+            body: part1,
+        })
+        expect(badOffsetRes.status).toBe(409)
+
+        const c1 = await app.request(`/uploads/${uploadId}/chunk`, {
+            method: 'POST',
+            headers: { 'X-Chunk-Offset': '0' },
+            body: part1,
+        })
+        expect(c1.status).toBe(200)
+
+        const c2 = await app.request(`/uploads/${uploadId}/chunk`, {
+            method: 'POST',
+            headers: { 'X-Chunk-Offset': String(part1.byteLength) },
+            body: part2,
+        })
+        expect(c2.status).toBe(200)
+
+        const compRes = await app.request(`/uploads/${uploadId}/complete`, { method: 'POST' })
+        expect(compRes.status).toBe(201)
+        const compBody = (await compRes.json()) as {
+            filename: string
+            extractedFromVideo: boolean
+            recording: VoiceRecordingDetail | null
+        }
+        expect(compBody.filename).toBe('interview-2.m4a')
+        expect(compBody.extractedFromVideo).toBe(false)
+        expect(compBody.recording?.workflowStatus).toBe('new')
+        expect(readFileSync(join(audioDir, 'interview-2.m4a'), 'utf-8')).toBe('chunk-one-chunk-two')
+
+        // Cancelled upload removes temporary file
+        const cancelInit = await app.request('/uploads/init', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: 'abort-me.mp3', sizeBytes: 100 }),
+        })
+        const { uploadId: cancelId } = (await cancelInit.json()) as { uploadId: string }
+        expect(existsSync(join(audioDir, `.upload-${cancelId}.mp3`))).toBe(true)
+
+        const cancelRes = await app.request(`/uploads/${cancelId}`, { method: 'DELETE' })
+        expect(cancelRes.status).toBe(200)
+        expect(existsSync(join(audioDir, `.upload-${cancelId}.mp3`))).toBe(false)
+    })
+
+    test('chunked video upload auto-extracts to .m4a and immediately deletes temp video', async () => {
+        const { app, audioDir } = createTestContext()
+
+        const payload = new TextEncoder().encode('raw-video-bytes')
+        const initRes = await app.request('/uploads/init', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: 'Family Reunion.mov', sizeBytes: payload.byteLength }),
+        })
+        expect(initRes.status).toBe(200)
+        const { uploadId, isVideo } = (await initRes.json()) as {
+            uploadId: string
+            isVideo: boolean
+        }
+        expect(isVideo).toBe(true)
+
+        const chunkRes = await app.request(`/uploads/${uploadId}/chunk`, {
+            method: 'POST',
+            headers: { 'X-Chunk-Offset': '0' },
+            body: payload,
+        })
+        expect(chunkRes.status).toBe(200)
+
+        const compRes = await app.request(`/uploads/${uploadId}/complete`, { method: 'POST' })
+        expect(compRes.status).toBe(201)
+        const compBody = (await compRes.json()) as {
+            filename: string
+            extractedFromVideo: boolean
+            extractionMode: string
+            recording: VoiceRecordingDetail | null
+            pendingVideos: VoicePendingVideo[]
+        }
+
+        expect(compBody.filename).toBe('Family Reunion.m4a')
+        expect(compBody.extractedFromVideo).toBe(true)
+        expect(compBody.extractionMode).toBe('copy')
+        expect(compBody.recording?.filename).toBe('Family Reunion.m4a')
+        expect(compBody.pendingVideos).toHaveLength(0)
+        expect(existsSync(join(audioDir, `.upload-${uploadId}.mov`))).toBe(false)
+        expect(existsSync(join(audioDir, 'Family Reunion.mov'))).toBe(false)
+        expect(readFileSync(join(audioDir, 'Family Reunion.m4a'), 'utf-8')).toBe(
+            'mock-m4a-audio-bytes',
+        )
+    })
 })

@@ -7,6 +7,8 @@ export type VoiceRecordingStatus =
     | 'published'
     | 'error'
 
+export type VoiceWorkflowStatus = 'new' | 'in_work' | 'completed' | 'rejected'
+
 export interface VoiceSegment {
     id: number
     start: number
@@ -93,6 +95,7 @@ export interface VoiceRecordingSummary {
     sizeBytes: number
     durationSec: number | null
     status: VoiceRecordingStatus
+    workflowStatus: VoiceWorkflowStatus
     engine: string | null
     diarizeModel: string | null
     speakerCount: number
