@@ -295,7 +295,7 @@ async function togglePlay(): Promise<void> {
     if (!el) return
     sampleStopAt.value = null
     if (el.paused) {
-        await el.play().catch(() => {})
+        await el.play().catch(() => { })
     } else {
         el.pause()
     }
@@ -309,7 +309,7 @@ function seekTo(seconds: number, autoPlay = true): void {
     currentTime.value = clamped
     sampleStopAt.value = null
     if (autoPlay && el.paused) {
-        void el.play().catch(() => {})
+        void el.play().catch(() => { })
     }
 }
 
@@ -323,7 +323,7 @@ function playSpeakerSample(start: number, end: number): void {
     el.currentTime = Math.max(0, start)
     currentTime.value = Math.max(0, start)
     sampleStopAt.value = Math.max(start + 1.5, Math.min(end, start + 8))
-    void el.play().catch(() => {})
+    void el.play().catch(() => { })
 }
 
 function cyclePlaybackRate(): void {
@@ -648,14 +648,14 @@ onBeforeUnmount(() => {
                     </h1>
                 </div>
                 <p class="mt-1 text-sm text-gemini-subtext">
-                    Transcribe family interviews with speaker detection, review alongside audio, and craft genealogy stories.
+                    Transcribe family interviews with speaker detection, review alongside audio, and craft genealogy
+                    stories.
                 </p>
             </div>
 
             <div class="flex flex-wrap items-center gap-3">
                 <div
-                    class="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-surface px-3 py-2 text-xs text-gemini-subtext"
-                >
+                    class="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-surface px-3 py-2 text-xs text-gemini-subtext">
                     <Cpu class="h-4 w-4 shrink-0 text-gemini-blue" />
                     <span v-if="serviceHealth?.reachable" class="font-medium text-gemini-text">
                         GPU Ready · {{ serviceHealth.gpuName || 'CUDA' }}
@@ -665,16 +665,13 @@ onBeforeUnmount(() => {
                             Transcription service offline ({{ serviceHealth?.url || ':7866' }})
                         </span>
                         <span class="mt-0.5 text-gemini-subtext">
-                            Start the voice service on the server by running <code class="font-mono font-medium text-gemini-text">just voice-start</code> in a terminal.
+                            Will start automatically as needed with WolfServices.
                         </span>
                     </div>
                 </div>
 
-                <BaseButton
-                    v-if="serviceHealth?.asrLoaded || serviceHealth?.diarizeLoaded"
-                    variant="secondary"
-                    @click="unloadGpuModels"
-                >
+                <BaseButton v-if="serviceHealth?.asrLoaded || serviceHealth?.diarizeLoaded" variant="secondary"
+                    @click="unloadGpuModels">
                     Release VRAM
                 </BaseButton>
 
@@ -686,16 +683,12 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Alerts -->
-        <div
-            v-if="errorMessage"
-            class="rounded-2xl border border-gemini-border bg-gemini-surface px-4 py-3 text-sm text-gemini-text"
-        >
+        <div v-if="errorMessage"
+            class="rounded-2xl border border-gemini-border bg-gemini-surface px-4 py-3 text-sm text-gemini-text">
             {{ errorMessage }}
         </div>
-        <div
-            v-if="saveNotice"
-            class="rounded-2xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-sm text-gemini-blue"
-        >
+        <div v-if="saveNotice"
+            class="rounded-2xl border border-gemini-blue/30 bg-gemini-blue/10 px-4 py-2.5 text-sm text-gemini-blue">
             {{ saveNotice }}
         </div>
 
@@ -705,25 +698,14 @@ onBeforeUnmount(() => {
             <section
                 class="relative flex min-h-0 flex-col rounded-3xl border bg-gemini-card p-5 shadow-sm transition-colors lg:col-span-3"
                 :class="isDraggingFiles ? 'border-gemini-blue bg-gemini-blue/5' : 'border-gemini-border'"
-                @dragenter="onDropZoneDragEnter"
-                @dragover="onDropZoneDragOver"
-                @dragleave="onDropZoneDragLeave"
-                @drop="onDropZoneDrop"
-            >
-                <input
-                    ref="fileInputEl"
-                    type="file"
-                    multiple
-                    :accept="ACCEPT_UPLOAD_TYPES"
-                    class="hidden"
-                    @change="onFileInputChange"
-                />
+                @dragenter="onDropZoneDragEnter" @dragover="onDropZoneDragOver" @dragleave="onDropZoneDragLeave"
+                @drop="onDropZoneDrop">
+                <input ref="fileInputEl" type="file" multiple :accept="ACCEPT_UPLOAD_TYPES" class="hidden"
+                    @change="onFileInputChange" />
 
                 <!-- Drag-and-Drop Overlay -->
-                <div
-                    v-if="isDraggingFiles"
-                    class="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-gemini-blue bg-gemini-card/95 p-6 text-center"
-                >
+                <div v-if="isDraggingFiles"
+                    class="pointer-events-none absolute inset-2 z-20 flex flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-gemini-blue bg-gemini-card/95 p-6 text-center">
                     <Upload class="h-7 w-7 text-gemini-blue" />
                     <p class="text-sm font-semibold text-gemini-text">
                         Drop audio or video files here
@@ -742,12 +724,8 @@ onBeforeUnmount(() => {
                             Drop audio or video files
                         </span>
                     </div>
-                    <BaseButton
-                        variant="secondary"
-                        class="!px-3 !py-1.5 text-xs"
-                        title="Upload audio or video files"
-                        @click="triggerFilePicker"
-                    >
+                    <BaseButton variant="secondary" class="!px-3 !py-1.5 text-xs" title="Upload audio or video files"
+                        @click="triggerFilePicker">
                         <Upload class="h-3.5 w-3.5" />
                         Upload
                     </BaseButton>
@@ -755,75 +733,47 @@ onBeforeUnmount(() => {
 
                 <!-- Compact Workflow Filter Strip -->
                 <div class="mb-4 flex flex-wrap gap-1.5">
-                    <BaseButton
-                        :variant="listFilter === 'active' ? 'primary' : 'secondary'"
-                        class="!rounded-full !px-2.5 !py-1 text-xs"
-                        @click="listFilter = 'active'"
-                    >
+                    <BaseButton :variant="listFilter === 'active' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs" @click="listFilter = 'active'">
                         Active ({{ filterCounts.active }})
                     </BaseButton>
-                    <BaseButton
-                        :variant="listFilter === 'completed' ? 'primary' : 'secondary'"
-                        class="!rounded-full !px-2.5 !py-1 text-xs"
-                        @click="listFilter = 'completed'"
-                    >
+                    <BaseButton :variant="listFilter === 'completed' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs" @click="listFilter = 'completed'">
                         Completed ({{ filterCounts.completed }})
                     </BaseButton>
-                    <BaseButton
-                        :variant="listFilter === 'rejected' ? 'primary' : 'secondary'"
-                        class="!rounded-full !px-2.5 !py-1 text-xs"
-                        @click="listFilter = 'rejected'"
-                    >
+                    <BaseButton :variant="listFilter === 'rejected' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs" @click="listFilter = 'rejected'">
                         Rejected ({{ filterCounts.rejected }})
                     </BaseButton>
-                    <BaseButton
-                        :variant="listFilter === 'all' ? 'primary' : 'secondary'"
-                        class="!rounded-full !px-2.5 !py-1 text-xs"
-                        @click="listFilter = 'all'"
-                    >
+                    <BaseButton :variant="listFilter === 'all' ? 'primary' : 'secondary'"
+                        class="!rounded-full !px-2.5 !py-1 text-xs" @click="listFilter = 'all'">
                         All ({{ filterCounts.all }})
                     </BaseButton>
                 </div>
 
                 <!-- Active / Recent Uploads Progress -->
-                <div
-                    v-if="uploads.length > 0"
-                    class="mb-4 flex flex-col gap-2 rounded-2xl border border-gemini-border bg-gemini-surface p-3"
-                >
-                    <div
-                        v-for="item in uploads"
-                        :key="item.localId"
-                        class="flex flex-col gap-1.5 rounded-xl border border-gemini-border bg-gemini-card p-2.5 text-xs"
-                    >
+                <div v-if="uploads.length > 0"
+                    class="mb-4 flex flex-col gap-2 rounded-2xl border border-gemini-border bg-gemini-surface p-3">
+                    <div v-for="item in uploads" :key="item.localId"
+                        class="flex flex-col gap-1.5 rounded-xl border border-gemini-border bg-gemini-card p-2.5 text-xs">
                         <div class="flex items-center justify-between gap-2">
                             <span class="truncate font-medium text-gemini-text" :title="item.filename">
                                 {{ item.savedFilename || item.filename }}
                             </span>
-                            <BaseButton
-                                v-if="item.phase === 'uploading' || item.phase === 'queued'"
-                                variant="secondary"
-                                class="!px-2 !py-0.5 text-xs"
-                                @click="cancelUpload(item.localId)"
-                            >
+                            <BaseButton v-if="item.phase === 'uploading' || item.phase === 'queued'" variant="secondary"
+                                class="!px-2 !py-0.5 text-xs" @click="cancelUpload(item.localId)">
                                 Cancel
                             </BaseButton>
-                            <BaseButton
-                                v-else-if="item.phase !== 'extracting'"
-                                variant="secondary"
-                                class="!p-1 text-xs"
-                                aria-label="Dismiss upload notice"
-                                @click="dismissUpload(item.localId)"
-                            >
+                            <BaseButton v-else-if="item.phase !== 'extracting'" variant="secondary" class="!p-1 text-xs"
+                                aria-label="Dismiss upload notice" @click="dismissUpload(item.localId)">
                                 <X class="h-3 w-3" />
                             </BaseButton>
                         </div>
 
                         <div v-if="item.phase === 'uploading'" class="flex flex-col gap-1">
                             <div class="h-1.5 w-full overflow-hidden rounded-full bg-gemini-surface">
-                                <div
-                                    class="h-full rounded-full bg-gemini-blue transition-all"
-                                    :style="{ width: `${uploadProgressPercent(item.uploadedBytes, item.sizeBytes)}%` }"
-                                />
+                                <div class="h-full rounded-full bg-gemini-blue transition-all"
+                                    :style="{ width: `${uploadProgressPercent(item.uploadedBytes, item.sizeBytes)}%` }" />
                             </div>
                             <div class="flex items-center justify-between text-gemini-subtext">
                                 <span>{{ formatBytes(item.uploadedBytes) }} / {{ formatBytes(item.sizeBytes) }}</span>
@@ -831,10 +781,7 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <div
-                            v-else-if="item.phase === 'extracting'"
-                            class="flex items-center gap-1.5 text-gemini-blue"
-                        >
+                        <div v-else-if="item.phase === 'extracting'" class="flex items-center gap-1.5 text-gemini-blue">
                             <Loader2 class="h-3.5 w-3.5 animate-spin" />
                             Extracting audio to .m4a and removing video…
                         </div>
@@ -854,20 +801,16 @@ onBeforeUnmount(() => {
                 </div>
 
                 <!-- Detected Video Files (Extract Audio / Delete Video) -->
-                <div
-                    v-if="pendingVideos.length > 0"
-                    class="mb-4 flex flex-col gap-2.5 rounded-2xl border border-gemini-blue/40 bg-gemini-blue/5 p-3.5"
-                >
-                    <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-blue">
+                <div v-if="pendingVideos.length > 0"
+                    class="mb-4 flex flex-col gap-2.5 rounded-2xl border border-gemini-blue/40 bg-gemini-blue/5 p-3.5">
+                    <div
+                        class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-blue">
                         <Film class="h-4 w-4 shrink-0" />
                         Video Files ({{ pendingVideos.length }})
                     </div>
 
-                    <div
-                        v-for="vid in pendingVideos"
-                        :key="vid.filename"
-                        class="flex flex-col gap-2 rounded-xl border border-gemini-border bg-gemini-card p-3"
-                    >
+                    <div v-for="vid in pendingVideos" :key="vid.filename"
+                        class="flex flex-col gap-2 rounded-xl border border-gemini-border bg-gemini-card p-3">
                         <div class="min-w-0">
                             <p class="truncate text-xs font-medium text-gemini-text" :title="vid.filename">
                                 {{ vid.filename }}
@@ -881,34 +824,21 @@ onBeforeUnmount(() => {
                         </div>
 
                         <div v-if="confirmingVideoDelete === vid.filename" class="flex flex-wrap items-center gap-1.5">
-                            <BaseButton
-                                variant="primary"
-                                class="!px-2.5 !py-1.5 text-xs"
-                                :disabled="deletingVideo === vid.filename"
-                                @click="handleDeleteVideo(vid.filename)"
-                            >
+                            <BaseButton variant="primary" class="!px-2.5 !py-1.5 text-xs"
+                                :disabled="deletingVideo === vid.filename" @click="handleDeleteVideo(vid.filename)">
                                 {{ deletingVideo === vid.filename ? 'Deleting…' : 'Confirm Delete' }}
                             </BaseButton>
-                            <BaseButton
-                                variant="secondary"
-                                class="!px-2.5 !py-1.5 text-xs"
-                                @click="confirmingVideoDelete = null"
-                            >
+                            <BaseButton variant="secondary" class="!px-2.5 !py-1.5 text-xs"
+                                @click="confirmingVideoDelete = null">
                                 Cancel
                             </BaseButton>
                         </div>
 
                         <div v-else class="flex flex-wrap items-center gap-1.5">
-                            <BaseButton
-                                :variant="vid.targetAudioExists ? 'secondary' : 'primary'"
-                                class="!px-2.5 !py-1.5 text-xs"
-                                :disabled="extractingVideo === vid.filename"
-                                @click="handleExtractVideo(vid.filename, false)"
-                            >
-                                <Loader2
-                                    v-if="extractingVideo === vid.filename"
-                                    class="h-3.5 w-3.5 animate-spin"
-                                />
+                            <BaseButton :variant="vid.targetAudioExists ? 'secondary' : 'primary'"
+                                class="!px-2.5 !py-1.5 text-xs" :disabled="extractingVideo === vid.filename"
+                                @click="handleExtractVideo(vid.filename, false)">
+                                <Loader2 v-if="extractingVideo === vid.filename" class="h-3.5 w-3.5 animate-spin" />
                                 <FileAudio v-else class="h-3.5 w-3.5" />
                                 {{
                                     extractingVideo === vid.filename
@@ -919,23 +849,17 @@ onBeforeUnmount(() => {
                                 }}
                             </BaseButton>
 
-                            <BaseButton
-                                v-if="!vid.targetAudioExists"
-                                variant="secondary"
-                                class="!px-2.5 !py-1.5 text-xs"
-                                :disabled="extractingVideo === vid.filename"
+                            <BaseButton v-if="!vid.targetAudioExists" variant="secondary"
+                                class="!px-2.5 !py-1.5 text-xs" :disabled="extractingVideo === vid.filename"
                                 title="Extract audio to .m4a and remove the original video file"
-                                @click="handleExtractVideo(vid.filename, true)"
-                            >
+                                @click="handleExtractVideo(vid.filename, true)">
                                 Extract &amp; Delete
                             </BaseButton>
 
-                            <BaseButton
-                                :variant="vid.targetAudioExists ? 'primary' : 'secondary'"
+                            <BaseButton :variant="vid.targetAudioExists ? 'primary' : 'secondary'"
                                 class="!px-2.5 !py-1.5 text-xs"
                                 :disabled="deletingVideo === vid.filename || extractingVideo === vid.filename"
-                                @click="confirmingVideoDelete = vid.filename"
-                            >
+                                @click="confirmingVideoDelete = vid.filename">
                                 <Trash2 class="h-3.5 w-3.5" />
                                 Delete Video
                             </BaseButton>
@@ -943,13 +867,15 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
 
-                <div v-if="loadingList && recordings.length === 0" class="flex items-center gap-2 py-8 text-sm text-gemini-subtext">
+                <div v-if="loadingList && recordings.length === 0"
+                    class="flex items-center gap-2 py-8 text-sm text-gemini-subtext">
                     <Loader2 class="h-4 w-4 animate-spin" />
                     Scanning audio folder…
                 </div>
 
                 <div v-else-if="recordings.length === 0" class="py-8 text-sm text-gemini-subtext">
-                    No audio files found in <code>{{ audioDir || 'data-prod/audio' }}</code>. Drag and drop audio or video files here, or click Upload.
+                    No audio files found in <code>{{ audioDir || 'data-prod/audio' }}</code>. Drag and drop audio or
+                    video files here, or click Upload.
                 </div>
 
                 <div v-else-if="filteredRecordings.length === 0" class="py-8 text-sm text-gemini-subtext">
@@ -960,43 +886,27 @@ onBeforeUnmount(() => {
                 </div>
 
                 <div v-else class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
-                    <BaseButton
-                        v-for="rec in filteredRecordings"
-                        :key="rec.id"
-                        variant="secondary"
-                        class="!justify-start !px-3.5 !py-3 text-left"
-                        :class="activeRecording?.id === rec.id
+                    <BaseButton v-for="rec in filteredRecordings" :key="rec.id" variant="secondary"
+                        class="!justify-start !px-3.5 !py-3 text-left" :class="activeRecording?.id === rec.id
                             ? '!border-gemini-blue !bg-gemini-blue/10'
-                            : 'hover:border-gemini-blue/60'"
-                        @click="selectRecording(rec.id)"
-                    >
+                            : 'hover:border-gemini-blue/60'" @click="selectRecording(rec.id)">
                         <div class="flex w-full min-w-0 flex-col gap-1">
                             <div class="flex items-center justify-between gap-2">
                                 <span class="flex min-w-0 items-center gap-2 font-medium text-gemini-text">
-                                    <CheckCircle2
-                                        v-if="rec.workflowStatus === 'completed'"
-                                        class="h-4 w-4 shrink-0 text-gemini-blue"
-                                    />
-                                    <FileAudio
-                                        v-else
-                                        class="h-4 w-4 shrink-0"
-                                        :class="rec.workflowStatus === 'rejected' ? 'text-gemini-subtext' : 'text-gemini-blue'"
-                                    />
-                                    <span
-                                        class="truncate"
-                                        :class="rec.workflowStatus === 'rejected' ? 'line-through text-gemini-subtext' : ''"
-                                    >
+                                    <CheckCircle2 v-if="rec.workflowStatus === 'completed'"
+                                        class="h-4 w-4 shrink-0 text-gemini-blue" />
+                                    <FileAudio v-else class="h-4 w-4 shrink-0"
+                                        :class="rec.workflowStatus === 'rejected' ? 'text-gemini-subtext' : 'text-gemini-blue'" />
+                                    <span class="truncate"
+                                        :class="rec.workflowStatus === 'rejected' ? 'line-through text-gemini-subtext' : ''">
                                         {{ rec.filename }}
                                     </span>
                                 </span>
-                                <span
-                                    class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium"
-                                    :class="rec.workflowStatus === 'new'
-                                        ? 'bg-gemini-blue/10 text-gemini-blue'
-                                        : rec.workflowStatus === 'in_work'
-                                            ? 'bg-gemini-purple/10 text-gemini-purple'
-                                            : 'bg-gemini-surface text-gemini-subtext'"
-                                >
+                                <span class="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium" :class="rec.workflowStatus === 'new'
+                                    ? 'bg-gemini-blue/10 text-gemini-blue'
+                                    : rec.workflowStatus === 'in_work'
+                                        ? 'bg-gemini-purple/10 text-gemini-purple'
+                                        : 'bg-gemini-surface text-gemini-subtext'">
                                     {{ workflowLabel(rec.workflowStatus) }}
                                 </span>
                             </div>
@@ -1004,10 +914,8 @@ onBeforeUnmount(() => {
                                 <span>{{ formatBytes(rec.sizeBytes) }}</span>
                                 <span v-if="rec.durationSec">· {{ formatClock(rec.durationSec) }}</span>
                                 <span v-if="rec.speakerCount > 0">· {{ rec.speakerCount }} spk</span>
-                                <span
-                                    class="ml-auto rounded-full bg-gemini-surface px-2 py-0.5 text-xs font-medium"
-                                    :class="rec.status === 'transcribing' ? 'text-gemini-blue' : 'text-gemini-subtext'"
-                                >
+                                <span class="ml-auto rounded-full bg-gemini-surface px-2 py-0.5 text-xs font-medium"
+                                    :class="rec.status === 'transcribing' ? 'text-gemini-blue' : 'text-gemini-subtext'">
                                     {{ statusLabel(rec.status) }}
                                 </span>
                             </div>
@@ -1018,27 +926,18 @@ onBeforeUnmount(() => {
 
             <!-- Right Workspace: Player + Transcript + Story -->
             <section class="flex min-h-0 flex-col gap-6 lg:col-span-9">
-                <div
-                    v-if="!activeRecording"
-                    class="flex flex-1 items-center justify-center rounded-3xl border border-gemini-border bg-gemini-card p-8 text-sm text-gemini-subtext shadow-sm"
-                >
+                <div v-if="!activeRecording"
+                    class="flex flex-1 items-center justify-center rounded-3xl border border-gemini-border bg-gemini-card p-8 text-sm text-gemini-subtext shadow-sm">
                     Select a recording on the left to listen, transcribe, and review its story.
                 </div>
 
                 <template v-else>
                     <!-- Audio Player & Action Card -->
                     <div class="rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
-                        <audio
-                            ref="audioEl"
-                            :key="activeRecording.id"
-                            :src="activeRecording.audioUrl"
-                            preload="metadata"
-                            @play="isPlaying = true"
-                            @pause="isPlaying = false"
-                            @ended="isPlaying = false; sampleStopAt = null"
-                            @timeupdate="onAudioTimeUpdate"
-                            @loadedmetadata="onAudioLoadedMetadata"
-                        />
+                        <audio ref="audioEl" :key="activeRecording.id" :src="activeRecording.audioUrl"
+                            preload="metadata" @play="isPlaying = true" @pause="isPlaying = false"
+                            @ended="isPlaying = false; sampleStopAt = null" @timeupdate="onAudioTimeUpdate"
+                            @loadedmetadata="onAudioLoadedMetadata" />
 
                         <div class="flex flex-wrap items-center justify-between gap-4">
                             <div class="min-w-0">
@@ -1048,29 +947,23 @@ onBeforeUnmount(() => {
                                 <p class="mt-0.5 text-xs text-gemini-subtext">
                                     Status: {{ statusLabel(activeRecording.status) }}
                                     <span v-if="activeRecording.engine"> · {{ activeRecording.engine }}</span>
-                                    <span v-if="activeRecording.diarizeModel"> + {{ activeRecording.diarizeModel }}</span>
+                                    <span v-if="activeRecording.diarizeModel"> + {{ activeRecording.diarizeModel
+                                    }}</span>
                                 </p>
                             </div>
 
                             <div class="flex flex-wrap items-center gap-3">
                                 <label class="flex cursor-pointer items-center gap-2 text-xs text-gemini-subtext">
-                                    <input
-                                        v-model="enableDiarization"
-                                        type="checkbox"
-                                        class="h-4 w-4 rounded border-gemini-border accent-gemini-blue"
-                                    />
+                                    <input v-model="enableDiarization" type="checkbox"
+                                        class="h-4 w-4 rounded border-gemini-border accent-gemini-blue" />
                                     Detect speakers
                                 </label>
 
-                                <BaseButton
-                                    variant="primary"
+                                <BaseButton variant="primary"
                                     :disabled="activeRecording.status === 'transcribing' || !serviceHealth?.reachable"
-                                    @click="handleTranscribe"
-                                >
-                                    <Loader2
-                                        v-if="activeRecording.status === 'transcribing'"
-                                        class="h-4 w-4 animate-spin"
-                                    />
+                                    @click="handleTranscribe">
+                                    <Loader2 v-if="activeRecording.status === 'transcribing'"
+                                        class="h-4 w-4 animate-spin" />
                                     <Mic v-else class="h-4 w-4" />
                                     {{
                                         activeRecording.status === 'transcribing'
@@ -1084,44 +977,31 @@ onBeforeUnmount(() => {
                         </div>
 
                         <!-- Workflow Status & Delete Bar -->
-                        <div class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gemini-border pt-4">
+                        <div
+                            class="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-gemini-border pt-4">
                             <div class="flex flex-wrap items-center gap-1.5">
                                 <span class="mr-1 text-xs font-medium text-gemini-subtext">Workflow:</span>
-                                <BaseButton
-                                    v-for="opt in WORKFLOW_OPTIONS"
-                                    :key="opt.value"
+                                <BaseButton v-for="opt in WORKFLOW_OPTIONS" :key="opt.value"
                                     :variant="activeRecording.workflowStatus === opt.value ? 'primary' : 'secondary'"
-                                    class="!rounded-full !px-3 !py-1 text-xs"
-                                    :disabled="updatingWorkflow"
-                                    @click="handleSetWorkflowStatus(opt.value)"
-                                >
+                                    class="!rounded-full !px-3 !py-1 text-xs" :disabled="updatingWorkflow"
+                                    @click="handleSetWorkflowStatus(opt.value)">
                                     {{ opt.label }}
                                 </BaseButton>
                             </div>
 
                             <div class="flex flex-wrap items-center gap-2">
-                                <BaseButton
-                                    v-if="activeRecording.workflowStatus !== 'completed'"
-                                    variant="primary"
-                                    class="!px-3.5 !py-1.5 text-xs"
-                                    :disabled="updatingWorkflow"
-                                    @click="handleSetWorkflowStatus('completed')"
-                                >
+                                <BaseButton v-if="activeRecording.workflowStatus !== 'completed'" variant="primary"
+                                    class="!px-3.5 !py-1.5 text-xs" :disabled="updatingWorkflow"
+                                    @click="handleSetWorkflowStatus('completed')">
                                     <CheckCircle2 class="h-3.5 w-3.5" />
                                     Mark Complete
                                 </BaseButton>
 
-                                <BaseButton
-                                    variant="secondary"
-                                    class="!px-3 !py-1.5 text-xs"
-                                    :disabled="
-                                        deletingRecording ||
-                                        activeRecording.status === 'transcribing' ||
-                                        activeRecording.status === 'generating_story'
-                                    "
-                                    title="Permanently delete this recording and its transcript/story files"
-                                    @click="showDeleteRecordingModal = true"
-                                >
+                                <BaseButton variant="secondary" class="!px-3 !py-1.5 text-xs" :disabled="deletingRecording ||
+                                    activeRecording.status === 'transcribing' ||
+                                    activeRecording.status === 'generating_story'
+                                    " title="Permanently delete this recording and its transcript/story files"
+                                    @click="showDeleteRecordingModal = true">
                                     <Trash2 class="h-3.5 w-3.5" />
                                     Delete
                                 </BaseButton>
@@ -1154,71 +1034,50 @@ onBeforeUnmount(() => {
                                 <span class="font-mono text-xs text-gemini-subtext">
                                     {{ formatClock(currentTime) }}
                                 </span>
-                                <input
-                                    type="range"
-                                    min="0"
-                                    :max="audioDuration || activeRecording.durationSec || 100"
-                                    step="0.25"
-                                    :value="currentTime"
-                                    aria-label="Seek audio position"
-                                    class="h-2 flex-1 cursor-pointer accent-gemini-blue"
-                                    @input="onSeekInput"
-                                />
+                                <input type="range" min="0" :max="audioDuration || activeRecording.durationSec || 100"
+                                    step="0.25" :value="currentTime" aria-label="Seek audio position"
+                                    class="h-2 flex-1 cursor-pointer accent-gemini-blue" @input="onSeekInput" />
                                 <span class="font-mono text-xs text-gemini-subtext">
                                     {{ formatClock(audioDuration || activeRecording.durationSec) }}
                                 </span>
                             </div>
                         </div>
 
-                        <p
-                            v-if="activeRecording.errorMessage"
-                            class="mt-3 rounded-xl bg-gemini-surface px-3 py-2 text-xs text-gemini-subtext"
-                        >
+                        <p v-if="activeRecording.errorMessage"
+                            class="mt-3 rounded-xl bg-gemini-surface px-3 py-2 text-xs text-gemini-subtext">
                             Note: {{ activeRecording.errorMessage }}
                         </p>
 
                         <!-- Speaker Identification Strip -->
-                        <div
-                            v-if="activeRecording.speakers.length > 0"
-                            class="mt-5 rounded-2xl border p-4 transition-colors"
-                            :class="speakersDirty
+                        <div v-if="activeRecording.speakers.length > 0"
+                            class="mt-5 rounded-2xl border p-4 transition-colors" :class="speakersDirty
                                 ? 'border-gemini-blue bg-gemini-blue/5'
-                                : 'border-gemini-border bg-gemini-surface'"
-                        >
+                                : 'border-gemini-border bg-gemini-surface'">
                             <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-                                <div class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
+                                <div
+                                    class="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
                                     <Users class="h-4 w-4 text-gemini-blue" />
                                     Detected Speakers ({{ activeRecording.speakers.length }})
-                                    <span
-                                        v-if="speakersDirty"
-                                        class="rounded-full bg-gemini-blue/15 px-2.5 py-0.5 text-xs font-medium normal-case tracking-normal text-gemini-blue"
-                                    >
+                                    <span v-if="speakersDirty"
+                                        class="rounded-full bg-gemini-blue/15 px-2.5 py-0.5 text-xs font-medium normal-case tracking-normal text-gemini-blue">
                                         Unapplied name changes
                                     </span>
                                 </div>
-                                <BaseButton
-                                    :variant="speakersDirty ? 'primary' : 'secondary'"
+                                <BaseButton :variant="speakersDirty ? 'primary' : 'secondary'"
                                     :disabled="savingSpeakers || !speakersDirty"
                                     :class="speakersDirty ? 'ring-2 ring-gemini-blue/30' : ''"
-                                    @click="handleSaveSpeakers"
-                                >
+                                    @click="handleSaveSpeakers">
                                     <Save class="h-4 w-4" />
                                     {{ savingSpeakers ? 'Applying…' : 'Apply Names to Transcript' }}
                                 </BaseButton>
                             </div>
 
                             <div class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                                <div
-                                    v-for="sp in activeRecording.speakers"
-                                    :key="sp.speaker"
-                                    class="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-card p-2.5"
-                                >
-                                    <BaseButton
-                                        variant="secondary"
-                                        class="!px-2.5 !py-2 shrink-0"
+                                <div v-for="sp in activeRecording.speakers" :key="sp.speaker"
+                                    class="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-card p-2.5">
+                                    <BaseButton variant="secondary" class="!px-2.5 !py-2 shrink-0"
                                         :title="`Play sample of ${sp.speaker} (${formatClock(sp.sampleStart)})`"
-                                        @click="playSpeakerSample(sp.sampleStart, sp.sampleEnd)"
-                                    >
+                                        @click="playSpeakerSample(sp.sampleStart, sp.sampleEnd)">
                                         <Volume2 class="h-4 w-4 text-gemini-blue" />
                                     </BaseButton>
                                     <div class="min-w-0 flex-1">
@@ -1226,12 +1085,10 @@ onBeforeUnmount(() => {
                                             <span class="font-mono font-medium text-gemini-text">{{ sp.speaker }}</span>
                                             <span>{{ formatClock(sp.totalSeconds) }}</span>
                                         </div>
-                                        <BaseInput
-                                            :model-value="speakerInputs[sp.speaker] ?? ''"
+                                        <BaseInput :model-value="speakerInputs[sp.speaker] ?? ''"
                                             :placeholder="`Name for ${sp.speaker}`"
                                             @update:model-value="(val) => { speakerInputs[sp.speaker] = val; saveNotice = null }"
-                                            @keydown.enter="speakersDirty && !savingSpeakers && handleSaveSpeakers()"
-                                        />
+                                            @keydown.enter="speakersDirty && !savingSpeakers && handleSaveSpeakers()" />
                                     </div>
                                 </div>
                             </div>
@@ -1241,7 +1098,8 @@ onBeforeUnmount(() => {
                     <!-- Side-by-Side Transcript & Story Panels -->
                     <div class="grid min-h-0 flex-1 grid-cols-1 gap-6 xl:grid-cols-2">
                         <!-- Transcript Panel -->
-                        <div class="flex min-h-96 flex-col rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
+                        <div
+                            class="flex min-h-96 flex-col rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
                             <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
                                 <div class="flex items-center gap-2">
                                     <FileText class="h-5 w-5 text-gemini-blue" />
@@ -1251,52 +1109,36 @@ onBeforeUnmount(() => {
                                 </div>
 
                                 <div class="flex items-center gap-2">
-                                    <BaseButton
-                                        v-if="activeRecording.segments.length > 0"
+                                    <BaseButton v-if="activeRecording.segments.length > 0"
                                         :variant="transcriptMode === 'interactive' ? 'primary' : 'secondary'"
-                                        @click="transcriptMode = 'interactive'"
-                                    >
+                                        @click="transcriptMode = 'interactive'">
                                         Interactive
                                     </BaseButton>
-                                    <BaseButton
-                                        :variant="transcriptMode === 'edit' ? 'primary' : 'secondary'"
-                                        @click="transcriptMode = 'edit'"
-                                    >
+                                    <BaseButton :variant="transcriptMode === 'edit' ? 'primary' : 'secondary'"
+                                        @click="transcriptMode = 'edit'">
                                         Edit Markdown
                                     </BaseButton>
-                                    <BaseButton
-                                        v-if="transcriptMode === 'edit'"
-                                        variant="primary"
-                                        :disabled="savingMarkdown || !markdownDirty"
-                                        @click="handleSaveMarkdown"
-                                    >
+                                    <BaseButton v-if="transcriptMode === 'edit'" variant="primary"
+                                        :disabled="savingMarkdown || !markdownDirty" @click="handleSaveMarkdown">
                                         <Save class="h-4 w-4" />
                                         {{ savingMarkdown ? 'Saving…' : 'Save' }}
                                     </BaseButton>
                                 </div>
                             </div>
 
-                            <div
-                                v-if="loadingDetail"
-                                class="flex flex-1 items-center justify-center gap-2 text-sm text-gemini-subtext"
-                            >
+                            <div v-if="loadingDetail"
+                                class="flex flex-1 items-center justify-center gap-2 text-sm text-gemini-subtext">
                                 <Loader2 class="h-4 w-4 animate-spin" />
                                 Loading transcript…
                             </div>
 
-                            <div
-                                v-else-if="transcriptMode === 'interactive' && activeRecording.segments.length > 0"
-                                class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1"
-                            >
-                                <div
-                                    v-for="seg in activeRecording.segments"
-                                    :key="seg.id"
-                                    class="cursor-pointer rounded-xl border p-3.5 transition-all"
-                                    :class="activeSegmentId === seg.id
+                            <div v-else-if="transcriptMode === 'interactive' && activeRecording.segments.length > 0"
+                                class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
+                                <div v-for="seg in activeRecording.segments" :key="seg.id"
+                                    class="cursor-pointer rounded-xl border p-3.5 transition-all" :class="activeSegmentId === seg.id
                                         ? 'border-gemini-blue bg-gemini-blue/10'
                                         : 'border-gemini-border bg-gemini-surface/50 hover:border-gemini-blue/60'"
-                                    @click="seekTo(seg.start, true)"
-                                >
+                                    @click="seekTo(seg.start, true)">
                                     <div class="mb-1 flex items-center gap-2 text-xs">
                                         <span class="rounded-md bg-gemini-card px-2 py-0.5 font-mono text-gemini-blue">
                                             {{ formatClock(seg.start) }}
@@ -1311,17 +1153,15 @@ onBeforeUnmount(() => {
                                 </div>
                             </div>
 
-                            <textarea
-                                v-else
-                                v-model="markdownDraft"
+                            <textarea v-else v-model="markdownDraft"
                                 placeholder="Click 'Transcribe Audio' above to generate a speaker-labeled Markdown transcript, or paste/edit Markdown here…"
                                 class="min-h-80 flex-1 resize-none rounded-2xl border border-gemini-border bg-gemini-surface p-4 font-mono text-sm leading-relaxed text-gemini-text focus:border-gemini-blue focus:outline-none"
-                                @input="markdownDirty = true; saveNotice = null"
-                            />
+                                @input="markdownDirty = true; saveNotice = null" />
                         </div>
 
                         <!-- Story Panel -->
-                        <div class="flex min-h-96 flex-col gap-4 rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
+                        <div
+                            class="flex min-h-96 flex-col gap-4 rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                                 <div class="flex items-center gap-2">
                                     <BookOpen class="h-5 w-5 text-gemini-purple" />
@@ -1331,23 +1171,16 @@ onBeforeUnmount(() => {
                                 </div>
 
                                 <div class="flex items-center gap-2">
-                                    <BaseButton
-                                        :variant="storyMode === 'preview' ? 'primary' : 'secondary'"
-                                        @click="storyMode = 'preview'"
-                                    >
+                                    <BaseButton :variant="storyMode === 'preview' ? 'primary' : 'secondary'"
+                                        @click="storyMode = 'preview'">
                                         Preview
                                     </BaseButton>
-                                    <BaseButton
-                                        :variant="storyMode === 'edit' ? 'primary' : 'secondary'"
-                                        @click="storyMode = 'edit'"
-                                    >
+                                    <BaseButton :variant="storyMode === 'edit' ? 'primary' : 'secondary'"
+                                        @click="storyMode = 'edit'">
                                         Edit
                                     </BaseButton>
-                                    <BaseButton
-                                        variant="primary"
-                                        :disabled="savingStory || !storyDirty"
-                                        @click="handleSaveStory"
-                                    >
+                                    <BaseButton variant="primary" :disabled="savingStory || !storyDirty"
+                                        @click="handleSaveStory">
                                         <Save class="h-4 w-4" />
                                         {{ savingStory ? 'Saving…' : 'Save' }}
                                     </BaseButton>
@@ -1355,34 +1188,24 @@ onBeforeUnmount(() => {
                             </div>
 
                             <!-- AI Story Generator Controls -->
-                            <div class="flex flex-col gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-4">
+                            <div
+                                class="flex flex-col gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-4">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
                                     <div class="flex flex-wrap items-center gap-1.5">
-                                        <BaseButton
-                                            v-for="opt in STORY_STYLE_OPTIONS"
-                                            :key="opt.value"
+                                        <BaseButton v-for="opt in STORY_STYLE_OPTIONS" :key="opt.value"
                                             :variant="storyStyle === opt.value ? 'primary' : 'secondary'"
-                                            class="!rounded-full !px-3 !py-1 text-xs"
-                                            @click="storyStyle = opt.value"
-                                        >
+                                            class="!rounded-full !px-3 !py-1 text-xs" @click="storyStyle = opt.value">
                                             {{ opt.label }}
                                         </BaseButton>
                                     </div>
 
-                                    <BaseButton
-                                        variant="primary"
-                                        :disabled="
-                                            !activeRecording.hasMarkdown ||
-                                            activeRecording.status === 'generating_story' ||
-                                            activeRecording.status === 'transcribing' ||
-                                            !ollamaReachable
-                                        "
-                                        @click="handleGenerateStory"
-                                    >
-                                        <Loader2
-                                            v-if="activeRecording.status === 'generating_story'"
-                                            class="h-4 w-4 animate-spin"
-                                        />
+                                    <BaseButton variant="primary" :disabled="!activeRecording.hasMarkdown ||
+                                        activeRecording.status === 'generating_story' ||
+                                        activeRecording.status === 'transcribing' ||
+                                        !ollamaReachable
+                                        " @click="handleGenerateStory">
+                                        <Loader2 v-if="activeRecording.status === 'generating_story'"
+                                            class="h-4 w-4 animate-spin" />
                                         <Sparkles v-else class="h-4 w-4" />
                                         {{
                                             activeRecording.status === 'generating_story'
@@ -1395,82 +1218,61 @@ onBeforeUnmount(() => {
                                 </div>
 
                                 <div class="flex flex-wrap items-center gap-2">
-                                    <select
-                                        v-model="selectedStoryModel"
-                                        aria-label="Ollama story model"
-                                        class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs text-gemini-text focus:border-gemini-blue focus:outline-none"
-                                    >
+                                    <select v-model="selectedStoryModel" aria-label="Ollama story model"
+                                        class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs text-gemini-text focus:border-gemini-blue focus:outline-none">
                                         <option v-if="ollamaModels.length === 0" :value="defaultStoryModel">
                                             {{ defaultStoryModel }} (Ollama offline)
                                         </option>
-                                        <option
-                                            v-for="m in ollamaModels"
-                                            :key="m.name"
-                                            :value="m.name"
-                                        >
+                                        <option v-for="m in ollamaModels" :key="m.name" :value="m.name">
                                             {{ m.name }}{{ m.parameterSize ? ` (${m.parameterSize})` : '' }}
                                         </option>
                                     </select>
 
-                                    <BaseInput
-                                        v-model="storyInstructions"
+                                    <BaseInput v-model="storyInstructions"
                                         placeholder="Optional focus note (e.g. Focus on the El Paso missile stories)…"
-                                        class="min-w-48 flex-1 !py-2 text-xs"
-                                    />
+                                        class="min-w-48 flex-1 !py-2 text-xs" />
                                 </div>
                             </div>
 
                             <!-- Extracted Story Analysis Card -->
-                            <div
-                                v-if="activeRecording.extractedMetadata"
-                                class="rounded-2xl border border-gemini-border bg-gemini-surface/70 p-4"
-                            >
+                            <div v-if="activeRecording.extractedMetadata"
+                                class="rounded-2xl border border-gemini-border bg-gemini-surface/70 p-4">
                                 <div class="flex items-center justify-between gap-2">
-                                    <div class="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
+                                    <div
+                                        class="flex flex-wrap items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gemini-subtext">
                                         <UserCheck class="h-4 w-4 text-gemini-blue" />
                                         Story Analysis
-                                        <span
-                                            v-if="activeRecording.extractedMetadata.primarySubject"
-                                            class="inline-flex items-center gap-1 rounded-full bg-gemini-blue/10 px-2.5 py-0.5 text-xs font-medium normal-case tracking-normal text-gemini-blue"
-                                        >
+                                        <span v-if="activeRecording.extractedMetadata.primarySubject"
+                                            class="inline-flex items-center gap-1 rounded-full bg-gemini-blue/10 px-2.5 py-0.5 text-xs font-medium normal-case tracking-normal text-gemini-blue">
                                             {{
                                                 activeRecording.extractedMetadata.primarySubject.matchedPersonName ||
                                                 activeRecording.extractedMetadata.primarySubject.name
                                             }}
                                             <CheckCircle2
                                                 v-if="activeRecording.extractedMetadata.primarySubject.matchedPersonId"
-                                                class="h-3.5 w-3.5"
-                                                title="Matched in Genealogy tree"
-                                            />
+                                                class="h-3.5 w-3.5" title="Matched in Genealogy tree" />
                                         </span>
                                     </div>
-                                    <BaseButton
-                                        variant="secondary"
-                                        class="!px-2.5 !py-1 text-xs"
-                                        @click="analysisExpanded = !analysisExpanded"
-                                    >
+                                    <BaseButton variant="secondary" class="!px-2.5 !py-1 text-xs"
+                                        @click="analysisExpanded = !analysisExpanded">
                                         <ChevronUp v-if="analysisExpanded" class="h-3.5 w-3.5" />
                                         <ChevronDown v-else class="h-3.5 w-3.5" />
                                         {{ analysisExpanded ? 'Hide' : 'Details' }}
                                     </BaseButton>
                                 </div>
 
-                                <div v-if="analysisExpanded" class="mt-3 flex flex-col gap-2.5 text-xs text-gemini-text">
-                                    <p
-                                        v-if="activeRecording.extractedMetadata.summary"
-                                        class="leading-relaxed text-gemini-subtext"
-                                    >
+                                <div v-if="analysisExpanded"
+                                    class="mt-3 flex flex-col gap-2.5 text-xs text-gemini-text">
+                                    <p v-if="activeRecording.extractedMetadata.summary"
+                                        class="leading-relaxed text-gemini-subtext">
                                         {{ activeRecording.extractedMetadata.summary }}
                                     </p>
 
                                     <div class="flex flex-wrap items-center gap-3 text-gemini-subtext">
-                                        <span
-                                            v-if="
-                                                activeRecording.extractedMetadata.timePeriod.label ||
-                                                activeRecording.extractedMetadata.timePeriod.eventDate
-                                            "
-                                            class="inline-flex items-center gap-1"
-                                        >
+                                        <span v-if="
+                                            activeRecording.extractedMetadata.timePeriod.label ||
+                                            activeRecording.extractedMetadata.timePeriod.eventDate
+                                        " class="inline-flex items-center gap-1">
                                             <Calendar class="h-3.5 w-3.5 text-gemini-blue" />
                                             {{
                                                 activeRecording.extractedMetadata.timePeriod.label ||
@@ -1478,40 +1280,29 @@ onBeforeUnmount(() => {
                                             }}
                                         </span>
 
-                                        <span
-                                            v-if="activeRecording.extractedMetadata.locations.length > 0"
-                                            class="inline-flex items-center gap-1"
-                                        >
+                                        <span v-if="activeRecording.extractedMetadata.locations.length > 0"
+                                            class="inline-flex items-center gap-1">
                                             <MapPin class="h-3.5 w-3.5 text-gemini-blue" />
                                             {{ activeRecording.extractedMetadata.locations.join(' • ') }}
                                         </span>
                                     </div>
 
-                                    <div
-                                        v-if="activeRecording.extractedMetadata.mentionedPeople.length > 0"
-                                        class="flex flex-wrap items-center gap-1.5"
-                                    >
+                                    <div v-if="activeRecording.extractedMetadata.mentionedPeople.length > 0"
+                                        class="flex flex-wrap items-center gap-1.5">
                                         <span class="font-medium text-gemini-subtext">People:</span>
-                                        <span
-                                            v-for="p in activeRecording.extractedMetadata.mentionedPeople"
+                                        <span v-for="p in activeRecording.extractedMetadata.mentionedPeople"
                                             :key="`${p.name}-${p.role}`"
-                                            class="inline-flex items-center gap-1 rounded-full border border-gemini-border bg-gemini-card px-2.5 py-0.5"
-                                        >
+                                            class="inline-flex items-center gap-1 rounded-full border border-gemini-border bg-gemini-card px-2.5 py-0.5">
                                             {{ p.matchedPersonName || p.name }}
-                                            <CheckCircle2
-                                                v-if="p.matchedPersonId"
-                                                class="h-3 w-3 text-gemini-blue"
-                                            />
+                                            <CheckCircle2 v-if="p.matchedPersonId" class="h-3 w-3 text-gemini-blue" />
                                         </span>
                                     </div>
 
                                     <div v-if="activeRecording.extractedMetadata.keyEvents.length > 0">
                                         <p class="mb-1 font-medium text-gemini-subtext">Key Events:</p>
                                         <ul class="list-disc space-y-1 pl-4 text-gemini-text">
-                                            <li
-                                                v-for="ev in activeRecording.extractedMetadata.keyEvents"
-                                                :key="ev.title"
-                                            >
+                                            <li v-for="ev in activeRecording.extractedMetadata.keyEvents"
+                                                :key="ev.title">
                                                 <span class="font-medium">{{ ev.title }}</span>
                                                 <span v-if="ev.approximateDate" class="text-gemini-subtext">
                                                     ({{ ev.approximateDate }})
@@ -1521,18 +1312,14 @@ onBeforeUnmount(() => {
                                         </ul>
                                     </div>
 
-                                    <div
-                                        v-if="activeRecording.extractedMetadata.possibleTranscriptCorrections.length > 0"
-                                        class="rounded-xl border border-gemini-border bg-gemini-card p-2.5"
-                                    >
+                                    <div v-if="activeRecording.extractedMetadata.possibleTranscriptCorrections.length > 0"
+                                        class="rounded-xl border border-gemini-border bg-gemini-card p-2.5">
                                         <p class="mb-1 font-medium text-gemini-subtext">
                                             Possible Transcript Slips to Review:
                                         </p>
                                         <ul class="space-y-1">
-                                            <li
-                                                v-for="corr in activeRecording.extractedMetadata.possibleTranscriptCorrections"
-                                                :key="`${corr.heard}-${corr.suggested}`"
-                                            >
+                                            <li v-for="corr in activeRecording.extractedMetadata.possibleTranscriptCorrections"
+                                                :key="`${corr.heard}-${corr.suggested}`">
                                                 <span class="font-mono text-gemini-subtext">“{{ corr.heard }}”</span>
                                                 →
                                                 <span class="font-medium text-gemini-text">“{{ corr.suggested }}”</span>
@@ -1545,32 +1332,26 @@ onBeforeUnmount(() => {
                                 </div>
                             </div>
 
-                            <div
-                                v-if="!storyDraft.trim() && storyMode === 'preview'"
-                                class="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-gemini-border bg-gemini-surface p-8 text-center"
-                            >
+                            <div v-if="!storyDraft.trim() && storyMode === 'preview'"
+                                class="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-gemini-border bg-gemini-surface p-8 text-center">
                                 <Sparkles class="h-6 w-6 text-gemini-purple" />
                                 <p class="text-sm font-medium text-gemini-text">
                                     No story saved yet
                                 </p>
                                 <p class="max-w-sm text-xs leading-relaxed text-gemini-subtext">
-                                    Click Generate Story above to analyze the transcript with Ollama, or switch to Edit to write manually.
+                                    Click Generate Story above to analyze the transcript with Ollama, or switch to Edit
+                                    to write manually.
                                 </p>
                             </div>
 
-                            <div
-                                v-else-if="storyMode === 'preview'"
+                            <div v-else-if="storyMode === 'preview'"
                                 class="prose prose-sm max-w-none flex-1 overflow-y-auto rounded-2xl border border-gemini-border bg-gemini-surface p-5 leading-relaxed text-gemini-text"
-                                v-html="renderedStoryHtml"
-                            />
+                                v-html="renderedStoryHtml" />
 
-                            <textarea
-                                v-else
-                                v-model="storyDraft"
+                            <textarea v-else v-model="storyDraft"
                                 placeholder="Click 'Generate Story' above or write/edit the finished family story here. Saved to data-prod/audio/stories/<slug>.md…"
                                 class="min-h-80 flex-1 resize-none rounded-2xl border border-gemini-border bg-gemini-surface p-4 text-sm leading-relaxed text-gemini-text focus:border-gemini-blue focus:outline-none"
-                                @input="storyDirty = true; saveNotice = null"
-                            />
+                                @input="storyDirty = true; saveNotice = null" />
                         </div>
                     </div>
                 </template>
@@ -1578,24 +1359,25 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- Delete Recording Confirmation Modal -->
-        <ModalShell
-            v-if="showDeleteRecordingModal && activeRecording"
-            title="Delete Recording from Storage"
-            @close="showDeleteRecordingModal = false"
-        >
+        <ModalShell v-if="showDeleteRecordingModal && activeRecording" title="Delete Recording from Storage"
+            @close="showDeleteRecordingModal = false">
             <template #body>
                 <div class="flex flex-col gap-4 text-sm text-gemini-text">
                     <p class="leading-relaxed">
                         Permanently delete <strong class="font-semibold">{{ activeRecording.filename }}</strong>?
                         This cannot be undone and will remove the following from disk:
                     </p>
-                    <ul class="list-disc space-y-1 rounded-2xl border border-gemini-border bg-gemini-surface px-6 py-3 text-xs text-gemini-subtext">
-                        <li>Audio file: <code class="font-mono text-gemini-text">{{ activeRecording.filename }}</code></li>
+                    <ul
+                        class="list-disc space-y-1 rounded-2xl border border-gemini-border bg-gemini-surface px-6 py-3 text-xs text-gemini-subtext">
+                        <li>Audio file: <code class="font-mono text-gemini-text">{{ activeRecording.filename }}</code>
+                        </li>
                         <li v-if="activeRecording.hasMarkdown">
-                            Transcript markdown &amp; speaker segments (<code class="font-mono text-gemini-text">{{ activeRecording.markdownPath }}</code>)
+                            Transcript markdown &amp; speaker segments (<code
+                                class="font-mono text-gemini-text">{{ activeRecording.markdownPath }}</code>)
                         </li>
                         <li v-if="activeRecording.hasStory">
-                            Draft story (<code class="font-mono text-gemini-text">{{ activeRecording.storyPath }}</code>)
+                            Draft story (<code
+                                class="font-mono text-gemini-text">{{ activeRecording.storyPath }}</code>)
                         </li>
                         <li>Voice recording database entry</li>
                     </ul>
@@ -1603,18 +1385,12 @@ onBeforeUnmount(() => {
                         Note: Any already-published Genealogy story linked to this recording will be kept.
                     </p>
                     <div class="mt-2 flex items-center justify-end gap-3">
-                        <BaseButton
-                            variant="secondary"
-                            :disabled="deletingRecording"
-                            @click="showDeleteRecordingModal = false"
-                        >
+                        <BaseButton variant="secondary" :disabled="deletingRecording"
+                            @click="showDeleteRecordingModal = false">
                             Cancel
                         </BaseButton>
-                        <BaseButton
-                            variant="primary"
-                            :disabled="deletingRecording"
-                            @click="handleConfirmDeleteRecording"
-                        >
+                        <BaseButton variant="primary" :disabled="deletingRecording"
+                            @click="handleConfirmDeleteRecording">
                             <Loader2 v-if="deletingRecording" class="h-4 w-4 animate-spin" />
                             <Trash2 v-else class="h-4 w-4" />
                             {{ deletingRecording ? 'Deleting…' : 'Delete Permanently' }}
