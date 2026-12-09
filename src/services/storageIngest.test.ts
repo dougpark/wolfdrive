@@ -502,3 +502,70 @@ test('audio album playlists group multi-artist albums and artist playlists gathe
     expect((await request(`/api/directories/${folder.id}`, 'DELETE')).status).toBe(200)
 })
 
+test('folder-path segment rules override folder defaults and file-type rules and re-categorize non-manual files on rescan', async () => {
+    const root = join(temporary, 'path-rules')
+    mkdirSync(join(root, 'AppleNotes', '2025'), { recursive: true })
+    mkdirSync(join(root, 'Mail', 'Inbox'), { recursive: true })
+    mkdirSync(join(root, 'thumbnails'), { recursive: true })
+    mkdirSync(join(root, 'voicemail'), { recursive: true })
+    mkdirSync(join(root, 'Other'), { recursive: true })
+
+    writeFileSync(join(root, 'AppleNotes', '2025', 'note.pdf'), 'note')
+    writeFileSync(join(root, 'AppleNotes', '2025', 'manual.pdf'), 'manual-note')
+    writeFileSync(join(root, 'Mail', 'Inbox', 'msg.txt'), 'mail')
+    writeFileSync(join(root, 'thumbnails', 'thumb.txt'), 'thumb')
+    writeFileSync(join(root, 'voicemail', 'vm.txt'), 'vm')
+    writeFileSync(join(root, 'Other', 'mail.pdf'), 'filename-only')
+
+    const docsCat = await (await request('/api/categories', 'POST', { name: 'PathDocs', icon: 'file-text' })).json() as { id: string }
+    const notesCat = await (await request('/api/categories', 'POST', { name: 'AppleNotes', icon: 'folder' })).json() as { id: string }
+    const mailCat = await (await request('/api/categories', 'POST', { name: 'Mail', icon: 'folder' })).json() as { id: string }
+
+    // Initial scan with folder default = PathDocs (before path_contains rules exist)
+    const dir = await (await request('/api/directories', 'POST', { path: root, defaultCategoryId: docsCat.id })).json() as { id: string }
+    expect((await request(`/api/scan/${dir.id}`, 'POST')).status).toBe(200)
+
+    const initialFiles = await (await request(`/api/files?directoryId=${dir.id}`)).json() as { id: string; filename: string; categoryId: string | null; categorySource: string | null }[]
+    expect(initialFiles).toHaveLength(6)
+    expect(initialFiles.every((f) => f.categoryId === docsCat.id && f.categorySource === 'folder')).toBe(true)
+
+    // Manually pin manual.pdf to PathDocs so rescan must not overwrite it
+    const manualFile = initialFiles.find((f) => f.filename === 'manual.pdf')!
+    expect((await request(`/api/files/${manualFile.id}/category`, 'PUT', { categoryId: docsCat.id })).status).toBe(200)
+
+    // Add folder-path rules (with mixed case and slashes to verify normalization)
+    const notesRuleRes = await request('/api/category-rules', 'POST', {
+        categoryId: notesCat.id,
+        matchType: 'path_contains',
+        pattern: '/AppleNotes/',
+    })
+    expect(notesRuleRes.status).toBe(201)
+    expect((await notesRuleRes.json() as { pattern: string }).pattern).toBe('applenotes')
+
+    const mailRuleRes = await request('/api/category-rules', 'POST', {
+        categoryId: mailCat.id,
+        matchType: 'path_contains',
+        pattern: 'Mail',
+    })
+    expect(mailRuleRes.status).toBe(201)
+
+    // Rescan: non-manual files in matching folder segments are re-categorized;
+    // partial folder names (thumbnails, voicemail), filenames (mail.pdf), and manual files are untouched.
+    expect((await request(`/api/scan/${dir.id}`, 'POST')).status).toBe(200)
+    const afterRescan = await (await request(`/api/files?directoryId=${dir.id}`)).json() as { filename: string; categoryId: string | null; categorySource: string | null }[]
+    const byName = new Map(afterRescan.map((f) => [f.filename, f]))
+
+    expect(byName.get('note.pdf')).toMatchObject({ categoryId: notesCat.id, categorySource: 'rule' })
+    expect(byName.get('manual.pdf')).toMatchObject({ categoryId: docsCat.id, categorySource: 'manual' })
+    expect(byName.get('msg.txt')).toMatchObject({ categoryId: mailCat.id, categorySource: 'rule' })
+    expect(byName.get('thumb.txt')).toMatchObject({ categoryId: docsCat.id, categorySource: 'folder' })
+    expect(byName.get('vm.txt')).toMatchObject({ categoryId: docsCat.id, categorySource: 'folder' })
+    expect(byName.get('mail.pdf')).toMatchObject({ categoryId: docsCat.id, categorySource: 'folder' })
+
+    expect((await request(`/api/directories/${dir.id}`, 'DELETE')).status).toBe(200)
+    expect((await request(`/api/categories/${docsCat.id}`, 'DELETE')).status).toBe(200)
+    expect((await request(`/api/categories/${notesCat.id}`, 'DELETE')).status).toBe(200)
+    expect((await request(`/api/categories/${mailCat.id}`, 'DELETE')).status).toBe(200)
+})
+
+

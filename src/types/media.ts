@@ -4,7 +4,7 @@ export interface Tag {
     color: string | null
 }
 
-export type CategoryRuleMatchType = 'extension' | 'mime_prefix'
+export type CategoryRuleMatchType = 'extension' | 'mime_prefix' | 'path_contains'
 export type CategorySource = 'manual' | 'folder' | 'rule'
 
 export interface CategoryRule {

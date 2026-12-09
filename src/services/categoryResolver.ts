@@ -29,23 +29,73 @@ export function normalizeRulePattern(matchType: CategoryRuleMatchType, raw: stri
     if (matchType === 'extension') {
         return trimmed.replace(/^\.+/, '')
     }
+    if (matchType === 'path_contains') {
+        return trimmed
+            .replace(/\\/g, '/')
+            .split('/')
+            .map((segment) => segment.trim())
+            .filter(Boolean)
+            .join('/')
+    }
     const withoutWildcard = trimmed.replace(/\*+$/, '')
     if (!withoutWildcard) return ''
     return withoutWildcard.includes('/') ? withoutWildcard : `${withoutWildcard}/`
 }
 
 /**
+ * Checks whether a file's folder path (excluding its filename) contains the
+ * normalized pattern as an exact, case-insensitive sequence of path segments.
+ */
+export function folderPathMatchesSegments(filePath: string | null | undefined, normalizedPattern: string): boolean {
+    if (!filePath || !normalizedPattern) return false
+    const normalizedPath = filePath.replace(/\\/g, '/')
+    const lastSlash = normalizedPath.lastIndexOf('/')
+    if (lastSlash <= 0) return false
+
+    const folderSegments = normalizedPath
+        .slice(0, lastSlash)
+        .split('/')
+        .filter(Boolean)
+        .map((segment) => segment.toLowerCase())
+    const patternSegments = normalizedPattern.split('/').filter(Boolean)
+    if (patternSegments.length === 0 || patternSegments.length > folderSegments.length) return false
+
+    for (let i = 0; i <= folderSegments.length - patternSegments.length; i++) {
+        let matched = true
+        for (let j = 0; j < patternSegments.length; j++) {
+            if (folderSegments[i + j] !== patternSegments[j]) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return true
+    }
+
+    return false
+}
+
+/**
  * Resolves a file's automatic category using WolfDrive's non-manual precedence:
- * 1. Directory default category ('folder')
- * 2. First matching user-defined file-type rule ordered by priority ASC ('rule')
- * 3. Uncategorized (null)
+ * 1. First matching folder-path segment rule ordered by priority ASC ('rule')
+ * 2. Directory default category ('folder')
+ * 3. First matching user-defined file-type rule ordered by priority ASC ('rule')
+ * 4. Uncategorized (null)
  */
 export function resolveAutoCategory(input: {
     defaultCategoryId: string | null | undefined
     rules: readonly RuleSpec[]
     extension: string
     mimeType: string | null | undefined
+    filePath?: string | null | undefined
 }): { categoryId: string | null; categorySource: Exclude<CategorySource, 'manual'> | null } {
+    if (input.filePath) {
+        for (const rule of input.rules) {
+            if (rule.matchType === 'path_contains' && folderPathMatchesSegments(input.filePath, rule.pattern)) {
+                return { categoryId: rule.categoryId, categorySource: 'rule' }
+            }
+        }
+    }
+
     if (input.defaultCategoryId) {
         return { categoryId: input.defaultCategoryId, categorySource: 'folder' }
     }
@@ -112,6 +162,7 @@ export async function applyAutoCategoriesForUser(
         .select({
             id: mediaFiles.id,
             directoryId: mediaFiles.directoryId,
+            path: mediaFiles.path,
             extension: mediaFiles.extension,
             mimeType: mediaFiles.mimeType,
             categoryId: mediaFiles.categoryId,
@@ -128,6 +179,7 @@ export async function applyAutoCategoriesForUser(
                 rules,
                 extension: row.extension,
                 mimeType: row.mimeType,
+                filePath: row.path,
             })
             if (resolved.categoryId === row.categoryId && resolved.categorySource === row.categorySource) {
                 continue

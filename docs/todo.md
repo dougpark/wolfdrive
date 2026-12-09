@@ -3,7 +3,19 @@
 
 # Quick Actions
 
-- 
+# Special Category Logic
+- im not sure, but in the "Manage Categories" section or maybe the "Settings -> Storage and Indexing" section
+- create special category mapping logic based on folder path
+- any manual or scheduled rescan should automatically category map based on folder path
+- if a folder path contains:
+-- applenotes then get the AppleNotes category
+-- dayone then get the DayOne category
+-- mail then get the Mail category
+-- devonthink then get the DEVONthink category
+-- obsidian then get the Obsidian category
+-- Scan2Archive then get the Scan2Archive category
+-- Scan2Folder then get the Scan2Folder category
+
 
 
 

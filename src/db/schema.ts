@@ -121,7 +121,7 @@ export const categories = sqliteTable('categories', {
     index('categories_user_sort_idx').on(table.userId, table.sortOrder, table.name),
 ])
 
-export type CategoryRuleMatchType = 'extension' | 'mime_prefix'
+export type CategoryRuleMatchType = 'extension' | 'mime_prefix' | 'path_contains'
 export type CategorySource = 'manual' | 'folder' | 'rule'
 
 export const categoryRules = sqliteTable('category_rules', {

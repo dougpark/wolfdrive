@@ -275,6 +275,7 @@ export async function acceptIgnorePreview(userId: string, id: string) {
                 rules: categoryRulesList,
                 extension: after.extension,
                 mimeType: after.mimeType,
+                filePath: after.path,
             })
             tx.insert(mediaFiles).values({
                 ...after,

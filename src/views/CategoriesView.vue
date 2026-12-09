@@ -57,13 +57,24 @@ const mergingSource = ref<Category | null>(null)
 const mergeTargetId = ref('')
 const isMerging = ref(false)
 
-// File-type rule form
-const ruleMatchType = ref<CategoryRuleMatchType>('extension')
+// Auto-categorization rule form
+const ruleMatchType = ref<CategoryRuleMatchType>('path_contains')
 const rulePattern = ref('')
 const ruleCategoryId = ref('')
-const rulePriority = ref('10')
 const isAddingRule = ref(false)
 const isApplyingRules = ref(false)
+
+const rulePlaceholder = computed(() => {
+    if (ruleMatchType.value === 'path_contains') return 'applenotes, Scan2Archive, exports/mail'
+    if (ruleMatchType.value === 'extension') return 'epub, pdf, mkv'
+    return 'image/, video/, audio/'
+})
+
+function formatRulePattern(matchType: CategoryRuleMatchType, pattern: string): string {
+    if (matchType === 'path_contains') return `/${pattern}/`
+    if (matchType === 'extension') return `.${pattern}`
+    return `${pattern}*`
+}
 
 const mergeTargets = computed(() =>
     allCategories.value.filter((cat) => cat.id !== mergingSource.value?.id),
@@ -78,7 +89,11 @@ const allRules = computed(() =>
                 categoryIcon: cat.icon,
             })),
         )
-        .sort((a, b) => a.priority - b.priority || a.pattern.localeCompare(b.pattern)),
+        .sort((a, b) => {
+            const tierA = a.matchType === 'path_contains' ? 0 : 1
+            const tierB = b.matchType === 'path_contains' ? 0 : 1
+            return tierA - tierB || a.priority - b.priority || a.pattern.localeCompare(b.pattern)
+        }),
 )
 
 async function handleCreateCategory() {
@@ -170,19 +185,17 @@ async function handleCreateRule() {
     statusMessage.value = ''
     isAddingRule.value = true
     try {
-        const priority = Number(rulePriority.value)
         const res = await createRule({
             categoryId,
             matchType: ruleMatchType.value,
             pattern,
-            priority: Number.isFinite(priority) ? priority : 10,
         })
         if (res.error) {
             actionError.value = res.error
             return
         }
         rulePattern.value = ''
-        statusMessage.value = 'Added file-type rule.'
+        statusMessage.value = 'Added auto-categorization rule.'
     } finally {
         isAddingRule.value = false
     }
@@ -238,7 +251,7 @@ onMounted(async () => {
                 <div>
                     <h1 class="text-xl font-semibold tracking-tight text-gemini-text">Manage Categories</h1>
                     <p class="text-sm text-gemini-subtext">
-                        Create, edit, merge, and delete library categories, and configure automatic file-type rules.
+                        Create, edit, merge, and delete library categories, and configure automatic folder-path and file-type rules.
                     </p>
                 </div>
             </div>
@@ -348,15 +361,15 @@ onMounted(async () => {
                 </div>
             </section>
 
-            <!-- File-Type Rules -->
+            <!-- Auto-Categorization Rules -->
             <section class="rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm space-y-5">
                 <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <div class="flex items-center gap-2.5">
                         <Sliders class="h-5 w-5 text-gemini-blue" />
                         <div>
-                            <h2 class="text-base font-semibold tracking-tight text-gemini-text">File-Type Rules</h2>
+                            <h2 class="text-base font-semibold tracking-tight text-gemini-text">Auto-Categorization Rules</h2>
                             <p class="text-xs text-gemini-subtext">
-                                Applied automatically during scans when a file has no manual category and its folder has no default category.
+                                Folder path rules match exact folder names (case-insensitive) and take priority over folder defaults and file-type rules. Applied on every manual or scheduled rescan without overwriting manual categories.
                             </p>
                         </div>
                     </div>
@@ -376,11 +389,11 @@ onMounted(async () => {
                     @submit.prevent="handleCreateRule">
                     <select v-model="ruleMatchType" aria-label="Rule match type"
                         class="sm:col-span-3 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2.5 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none">
+                        <option value="path_contains">Folder path (e.g. applenotes)</option>
                         <option value="extension">Extension (e.g. epub)</option>
                         <option value="mime_prefix">MIME prefix (e.g. image/)</option>
                     </select>
-                    <BaseInput v-model="rulePattern"
-                        :placeholder="ruleMatchType === 'extension' ? 'epub, pdf, mkv' : 'image/, video/, audio/'"
+                    <BaseInput v-model="rulePattern" :placeholder="rulePlaceholder"
                         aria-label="Rule pattern" class="sm:col-span-4" />
                     <select v-model="ruleCategoryId" aria-label="Target category"
                         class="sm:col-span-3 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2.5 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none">
@@ -398,14 +411,14 @@ onMounted(async () => {
                 <!-- Rules List -->
                 <div v-if="!allRules.length"
                     class="rounded-2xl border border-dashed border-gemini-border p-6 text-center text-sm text-gemini-subtext">
-                    No file-type rules configured. Add rules above or set default categories per folder in Settings.
+                    No auto-categorization rules configured. Add rules above or set default categories per folder in Settings.
                 </div>
 
                 <div v-else class="divide-y divide-gemini-border rounded-2xl border border-gemini-border">
                     <div v-for="rule in allRules" :key="rule.id" class="flex items-center justify-between gap-3 px-4 py-3 text-sm">
                         <div class="flex min-w-0 items-center gap-3">
                             <span class="rounded-lg bg-gemini-surface px-2.5 py-1 font-mono text-xs text-gemini-text">
-                                {{ rule.matchType === 'extension' ? `.${rule.pattern}` : `${rule.pattern}*` }}
+                                {{ formatRulePattern(rule.matchType, rule.pattern) }}
                             </span>
                             <ArrowRight class="h-3.5 w-3.5 shrink-0 text-gemini-subtext" />
                             <span class="flex items-center gap-2 font-medium text-gemini-text">
@@ -414,7 +427,9 @@ onMounted(async () => {
                             </span>
                         </div>
                         <div class="flex items-center gap-3">
-                            <span class="font-mono text-xs text-gemini-subtext">priority {{ rule.priority }}</span>
+                            <span class="font-mono text-xs text-gemini-subtext">
+                                {{ rule.matchType === 'path_contains' ? 'folder · ' : '' }}priority {{ rule.priority }}
+                            </span>
                             <BaseButton aria-label="Delete rule" title="Delete rule" @click="handleDeleteRule(rule.id)">
                                 <Trash2 class="h-4 w-4" />
                             </BaseButton>

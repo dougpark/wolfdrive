@@ -806,11 +806,13 @@ app.post('/api/category-rules', async (c) => {
 
     const categoryId = typeof body.categoryId === 'string' ? body.categoryId.trim() : ''
     const matchType: CategoryRuleMatchType | null =
-        body.matchType === 'extension' || body.matchType === 'mime_prefix' ? body.matchType : null
+        body.matchType === 'extension' || body.matchType === 'mime_prefix' || body.matchType === 'path_contains'
+            ? body.matchType
+            : null
     const rawPattern = typeof body.pattern === 'string' ? body.pattern : ''
 
     if (!categoryId || !matchType) {
-        return c.json({ error: 'categoryId and matchType (extension | mime_prefix) are required' }, 400)
+        return c.json({ error: 'categoryId and matchType (extension | mime_prefix | path_contains) are required' }, 400)
     }
 
     const pattern = normalizeRulePattern(matchType, rawPattern)
@@ -833,12 +835,18 @@ app.post('/api/category-rules', async (c) => {
         ))
         .limit(1)
     if (conflict) {
-        return c.json({ error: `A rule for ${matchType === 'extension' ? `.${pattern}` : pattern} already exists` }, 409)
+        const displayPattern = matchType === 'extension'
+            ? `.${pattern}`
+            : matchType === 'path_contains'
+                ? `/${pattern}/`
+                : pattern
+        return c.json({ error: `A rule for ${displayPattern} already exists` }, 409)
     }
 
+    const defaultPriority = matchType === 'path_contains' ? 5 : matchType === 'extension' ? 10 : 30
     const priority = typeof body.priority === 'number' && Number.isFinite(body.priority)
         ? Math.trunc(body.priority)
-        : (matchType === 'extension' ? 10 : 30)
+        : defaultPriority
 
     const rule = {
         id: `rule_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
@@ -871,7 +879,7 @@ app.patch('/api/category-rules/:id', async (c) => {
     if (!existing) return c.json({ error: 'Rule not found' }, 404)
 
     const nextMatchType: CategoryRuleMatchType =
-        body.matchType === 'extension' || body.matchType === 'mime_prefix'
+        body.matchType === 'extension' || body.matchType === 'mime_prefix' || body.matchType === 'path_contains'
             ? body.matchType
             : existing.matchType
     const nextPattern = body.pattern !== undefined
@@ -1183,6 +1191,7 @@ app.put('/api/files/:id/category', async (c) => {
             rules,
             extension: file.extension,
             mimeType: file.mimeType,
+            filePath: file.path,
         })
         const [updated] = await db
             .update(mediaFiles)
@@ -1256,6 +1265,7 @@ app.post('/api/files/category/batch', async (c) => {
                 .select({
                     id: mediaFiles.id,
                     directoryId: mediaFiles.directoryId,
+                    path: mediaFiles.path,
                     extension: mediaFiles.extension,
                     mimeType: mediaFiles.mimeType,
                 })
@@ -1270,6 +1280,7 @@ app.post('/api/files/category/batch', async (c) => {
                     rules,
                     extension: row.extension,
                     mimeType: row.mimeType,
+                    filePath: row.path,
                 })
                 tx.update(mediaFiles)
                     .set({ categoryId: resolved.categoryId, categorySource: resolved.categorySource })

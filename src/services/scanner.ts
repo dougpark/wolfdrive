@@ -114,6 +114,7 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                 rules,
                 extension: ext,
                 mimeType,
+                filePath: absolutePath,
             })
 
             // Check if file already indexed with exact mtime & size
@@ -124,9 +125,12 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
 
             if (existing && existing.mtimeMs === mtime && existing.sizeBytes === size) {
                 const backfill: Record<string, unknown> = {}
-                // Backfill uncategorized files on rescan if a folder default or rule now matches;
-                // never overwrite manually categorized (or already categorized) files.
-                if (!existing.categoryId && autoCategory.categoryId) {
+                // Re-evaluate automatic category on rescan for all non-manual files;
+                // never overwrite manually categorized files.
+                if (
+                    existing.categorySource !== 'manual' &&
+                    (existing.categoryId !== autoCategory.categoryId || existing.categorySource !== autoCategory.categorySource)
+                ) {
                     backfill.categoryId = autoCategory.categoryId
                     backfill.categorySource = autoCategory.categorySource
                 }
@@ -144,7 +148,7 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
                 continue
             }
 
-            const keepExistingCategory = existing && (existing.categorySource === 'manual' || !!existing.categoryId)
+            const keepExistingCategory = existing?.categorySource === 'manual'
             const nextCategoryId = keepExistingCategory ? existing.categoryId : autoCategory.categoryId
             const nextCategorySource = keepExistingCategory ? existing.categorySource : autoCategory.categorySource
             const audioMeta = category === 'audio'
