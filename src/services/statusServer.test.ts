@@ -175,18 +175,15 @@ describe('universal status API', () => {
         expect(jobs.find(job => job.id === 'paused')).toMatchObject({ needsAttention: false, conditions: ['paused'] })
     })
 
-    test('enforces per-job reporting tokens and rotation without exposing token hashes', async () => {
+    test('accepts job event reports without a reporting token and does not expose token hashes', async () => {
         const reporting = await register()
-        const other = await register('other')
         const response = await request('/jobs', 'GET')
         const json = await response.json() as StatusJobPage
         expect(json.canManage).toBe(true)
         expect(JSON.stringify(json)).not.toContain('tokenHash')
         expect(JSON.stringify(json)).not.toContain(reporting)
-        expect((await report(other, event('started', crypto.randomUUID(), 0))).status).toBe(401)
-        const rotated = await (await request('/jobs/backup/token', 'POST')).json() as { reportingToken: string }
-        expect((await report(reporting, event('started', crypto.randomUUID(), 0))).status).toBe(401)
-        expect((await report(rotated.reportingToken, event('started', crypto.randomUUID(), 0))).status).toBe(201)
+        expect((await request('/jobs/backup/events', 'POST', event('started', crypto.randomUUID(), 0))).status).toBe(201)
+        expect((await report(reporting, event('started', crypto.randomUUID(), 0))).status).toBe(201)
     })
 
     test('accepts arbitrary job metadata and completion without a start or exit code', async () => {
@@ -450,15 +447,16 @@ describe('Bash producer wrapper', () => {
         }
     })
 
-    test('reports a real command and preserves its failing exit code and local output', async () => {
-        const reporting = await register()
+    test('reports a real command without WOLF_STATUS_TOKEN and preserves its failing exit code and local output', async () => {
+        await register()
         // The production adapter is tested over HTTP, not only Hono's in-process request helper.
         const httpApi = createStatusApi(database).app
         const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: new Hono().route(BASE, httpApi).fetch })
         const directory = mkdtempSync(join(tmpdir(), 'wolf-status-test-'))
         try {
+            const { WOLF_STATUS_TOKEN: _unused, ...envWithoutToken } = process.env
             const child = Bun.spawn(['bash', new URL('../../scripts/wolf-status-run.sh', import.meta.url).pathname, 'backup', 'bash', '-c', 'printf "task output\\n"; exit 7'], {
-                env: { ...process.env, WOLF_URL: `http://127.0.0.1:${server.port}`, WOLF_STATUS_TOKEN: reporting, WOLF_STATUS_LOG_DIR: directory, WOLF_STATUS_SEND_LOGS: '1' },
+                env: { ...envWithoutToken, WOLF_URL: `http://127.0.0.1:${server.port}`, WOLF_STATUS_LOG_DIR: directory, WOLF_STATUS_SEND_LOGS: '1' },
                 stdout: 'pipe', stderr: 'pipe',
             })
             const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: WOLF_URL=... WOLF_STATUS_TOKEN=... bash scripts/wolf-status-run.sh job-id command [args...]
+# Usage: WOLF_URL=... bash scripts/wolf-status-run.sh job-id command [args...]
 set -u
 umask 077
 
@@ -18,11 +18,15 @@ diagnostic() { printf 'wolf-status: %s\n' "$*" >&2; }
 
 send_event() {
     local payload=$1 response http code attempt
+    local auth_args=()
+    if [[ -n ${WOLF_STATUS_TOKEN:-} ]]; then
+        auth_args=(-H "Authorization: Bearer ${WOLF_STATUS_TOKEN}")
+    fi
     for attempt in 1 2 3; do
         response=$(curl --silent --show-error --connect-timeout 2 --max-time 5 \
             --output /dev/null --write-out '%{http_code}' \
             -X POST "${WOLF_URL%/}/api/status/v1/jobs/${job_id}/events" \
-            -H "Authorization: Bearer ${WOLF_STATUS_TOKEN}" \
+            "${auth_args[@]}" \
             -H 'Content-Type: application/json' --data-binary "$payload")
         code=$?
         http=${response:-000}
@@ -74,8 +78,8 @@ finish() {
 }
 trap finish EXIT
 
-if [[ -z ${WOLF_URL:-} || -z ${WOLF_STATUS_TOKEN:-} ]]; then
-    diagnostic 'WOLF_URL or WOLF_STATUS_TOKEN is unset; running task without reporting'
+if [[ -z ${WOLF_URL:-} ]]; then
+    diagnostic 'WOLF_URL is unset; running task without reporting'
 elif [[ ! $job_id =~ ^[a-z0-9][a-z0-9_-]{0,79}$ ]]; then
     diagnostic 'invalid job ID; running task without reporting'
 elif ! command -v curl >/dev/null || ! command -v jq >/dev/null; then

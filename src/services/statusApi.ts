@@ -3,7 +3,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { and, asc, desc, eq, sql } from 'drizzle-orm'
 import { statusEvents, statusJobs, statusRuns } from '../db/schema'
 import type { DashboardSummary, StatusJobPage } from '../types/status'
-import { hashToken, ingestStatusEvent, markStatusRunFailed, newReportingToken, statusRunDetail, summarizeStatusJob, sweepStatusRetention, tokenMatches } from './statusServer'
+import { ingestStatusEvent, markStatusRunFailed, newReportingToken, statusRunDetail, summarizeStatusJob, sweepStatusRetention } from './statusServer'
 import type { StatusDatabase } from './statusServer'
 import { MAX_EVENT_BYTES, StatusError, validateEvent, validateJobConfig, validateJobId } from './statusValidation'
 
@@ -16,7 +16,6 @@ export function createStatusApi(database: StatusDatabase, options: StatusOptions
     const now = options.now ?? Date.now
     const counters: StatusJobPage['ingestion'] = { rejectedEvents: 0, storageErrors: 0, lastAcceptedAt: null, lastSweepAt: null }
     const buckets = new Map<string, { tokens: number; at: number }>()
-    const token = (authorization: string | undefined) => authorization?.startsWith('Bearer ') ? authorization.slice(7) : ''
 
     app.onError((error, c) => {
         if (error instanceof StatusError) {
@@ -96,8 +95,6 @@ export function createStatusApi(database: StatusDatabase, options: StatusOptions
     })
     app.post('/jobs/:jobId/events', async c => {
         const row = job(c.req.param('jobId'))
-        const supplied = token(c.req.header('Authorization'))
-        if (!supplied || !tokenMatches(supplied, row.tokenHash)) throw new StatusError('Invalid job reporting token', 401)
         const time = now()
         const bucket = buckets.get(row.id) ?? { tokens: 120, at: time }
         bucket.tokens = Math.min(120, bucket.tokens + Math.max(0, time - bucket.at) / 1000 * 2)

@@ -17,15 +17,12 @@ const archived = ref(false)
 const offset = ref(0)
 const showEditor = ref(false)
 const editingJob = ref<StatusJobSummary | null>(null)
-const reportingToken = ref('')
-const reportingJobId = ref('')
 const selectedJob = ref<StatusJobSummary | null>(null)
 const runPage = ref<StatusPage<StatusRun> | null>(null)
 const selectedRun = ref<StatusRun | null>(null)
 const events = ref<StatusPage<StatusEventRecord> | null>(null)
 const detailError = ref('')
 const detailBusy = ref(false)
-const confirmRotate = ref(false)
 const failingRun = ref<{ jobId: string; jobName: string; run: StatusRun } | null>(null)
 const failureReason = ref('')
 let timer: ReturnType<typeof setInterval>
@@ -59,10 +56,6 @@ async function save(id: string, config: StatusJobConfig) {
     const result = await status.saveJob(id, config, !!editingJob.value)
     if (!result) return
     showEditor.value = false
-    if (result.reportingToken) {
-        reportingToken.value = result.reportingToken
-        reportingJobId.value = id
-    }
     await refresh()
 }
 async function change(job: StatusJobSummary, values: { paused?: boolean; archived?: boolean }) {
@@ -70,16 +63,6 @@ async function change(job: StatusJobSummary, values: { paused?: boolean; archive
         selectedJob.value = null
         await refresh()
     }
-}
-async function rotate(job: StatusJobSummary) {
-    if (!confirmRotate.value) { confirmRotate.value = true; return }
-    const result = await status.rotateToken(job.id)
-    if (result) {
-        selectedJob.value = null
-        reportingToken.value = result.reportingToken
-        reportingJobId.value = job.id
-    }
-    confirmRotate.value = false
 }
 async function loadRuns(job: StatusJobSummary, at = 0) {
     const version = ++detailVersion
@@ -89,7 +72,6 @@ async function loadRuns(job: StatusJobSummary, at = 0) {
     runPage.value = null
     detailError.value = ''
     detailBusy.value = true
-    confirmRotate.value = false
     try {
         const result = await status.runs(job.id, at)
         if (version === detailVersion) runPage.value = result
@@ -234,14 +216,6 @@ onBeforeUnmount(() => {
                 </form>
             </template>
         </ModalShell>
-        <ModalShell v-if="reportingToken" title="Save reporting token" @close="reportingToken = ''">
-            <template #header><h2 class="font-semibold">Save token for {{ reportingJobId }}</h2></template>
-            <template #body>
-                <p class="mb-4 text-sm leading-relaxed">This write-only token is shown once. Save it in a protected environment file as WOLF_STATUS_TOKEN. Rotation immediately invalidates the previous token.</p>
-                <pre class="overflow-x-auto whitespace-pre-wrap break-all rounded-xl bg-gemini-surface p-4 text-sm">{{ reportingToken }}</pre>
-                <BaseButton class="mt-4" variant="primary" @click="reportingToken = ''">I've saved it</BaseButton>
-            </template>
-        </ModalShell>
         <ModalShell v-if="selectedJob" :title="selectedJob.name" @close="closeDetail">
             <template #header><h2 class="font-semibold">{{ selectedJob.name }}</h2></template>
             <template #body>
@@ -249,8 +223,6 @@ onBeforeUnmount(() => {
                 <pre v-if="selectedJob.lastHeartbeat?.payload" class="mb-4 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-gemini-surface p-4 text-xs">{{ JSON.stringify(selectedJob.lastHeartbeat.payload, null, 2) }}</pre>
                 <div v-if="page?.canManage" class="mb-4 flex flex-wrap gap-2">
                     <BaseButton :disabled="busy" @click="change(selectedJob, { archived: !selectedJob.archived })">{{ selectedJob.archived ? 'Restore job' : 'Archive job (keep history)' }}</BaseButton>
-                    <BaseButton :disabled="busy" @click="rotate(selectedJob)">{{ confirmRotate ? 'Confirm: invalidate old token' : 'Rotate reporting token' }}</BaseButton>
-                    <BaseButton v-if="confirmRotate" @click="confirmRotate = false">Cancel rotation</BaseButton>
                 </div>
                 <p v-if="detailError || actionError" role="alert" class="mb-4 text-gemini-purple">{{ detailError || actionError }}</p>
                 <p v-if="detailBusy" class="text-sm">Loading...</p>

@@ -61,9 +61,6 @@ export function useStatus() {
     function changeJob(id: string, values: { paused?: boolean; archived?: boolean }) {
         return action<{ updated: boolean }>(`/jobs/${encodeURIComponent(id)}`, 'PATCH', values)
     }
-    function rotateToken(id: string) {
-        return action<{ reportingToken: string }>(`/jobs/${encodeURIComponent(id)}/token`, 'POST')
-    }
     function runs(id: string, offset = 0) {
         return request<StatusPage<StatusRun>>(`/jobs/${encodeURIComponent(id)}/runs?offset=${offset}&limit=20`)
     }
@@ -80,5 +77,5 @@ export function useStatus() {
         actionError.value = ''
         lastRefresh.value = null
     }
-    return { page, error, actionError, busy, lastRefresh, refresh, request, saveJob, changeJob, rotateToken, runs, detail, failRun, dispose }
+    return { page, error, actionError, busy, lastRefresh, refresh, request, saveJob, changeJob, runs, detail, failRun, dispose }
 }
