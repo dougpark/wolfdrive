@@ -21,6 +21,8 @@ import {
     Landmark,
     Activity,
     Mic,
+    Server,
+    ExternalLink,
 } from 'lucide-vue-next'
 
 const route = useRoute()
@@ -36,6 +38,15 @@ const logoSrc = computed(() =>
 
 const isSettingsOpen = ref(false)
 const dropdownRef = ref<HTMLDivElement | null>(null)
+
+const wolfServicesUrl = computed(() => {
+    const configured = (import.meta.env.VITE_WOLF_SERVICES_URL as string | undefined)?.trim()
+    if (configured) return configured
+    if (typeof window === 'undefined') return 'http://localhost:4780'
+    const host = window.location.hostname || 'localhost'
+    const formattedHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+    return `http://${formattedHost}:4780`
+})
 
 const toggleSettings = () => {
     isSettingsOpen.value = !isSettingsOpen.value
@@ -122,6 +133,14 @@ onUnmounted(() => {
                                 <Shield class="h-4 w-4 text-gemini-subtext" />
                                 Server Admin
                             </RouterLink>
+
+                            <a :href="wolfServicesUrl" target="_blank" rel="noopener noreferrer"
+                                @click="isSettingsOpen = false"
+                                class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
+                                <Server class="h-4 w-4 text-gemini-subtext" />
+                                <span>WolfServices</span>
+                                <ExternalLink class="ml-auto h-3.5 w-3.5 text-gemini-subtext" />
+                            </a>
                         </div>
                     </Transition>
                 </div>
