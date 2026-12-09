@@ -48,12 +48,39 @@ const isGenealogyRoute = computed(() => route.path.startsWith('/genealogy'))
 const isVoiceRoute = computed(() => route.path.startsWith('/voice'))
 const isGenealogyGroupActive = computed(() => isGenealogyRoute.value || isVoiceRoute.value)
 
+const musicCategory = computed(() =>
+    allCategories.value.find((c) => c.slug.toLowerCase() === 'music' || c.name.toLowerCase() === 'music') ??
+    allCategories.value.find((c) => c.icon === 'music') ??
+    null
+)
+const otherCategories = computed(() =>
+    musicCategory.value
+        ? allCategories.value.filter((c) => c.id !== musicCategory.value!.id)
+        : allCategories.value
+)
+
+const isMusicCategoryRoute = computed(() =>
+    Boolean(musicCategory.value) && route.path === `/categories/${musicCategory.value!.slug}`
+)
+const isPlaylistsRoute = computed(() => route.path.startsWith('/playlists'))
+const isMusicGroupActive = computed(() =>
+    isMusicCategoryRoute.value || isPlaylistsRoute.value || route.path.startsWith('/music')
+)
+
 const isProjectsExpanded = ref(isProjectsGroupActive.value)
 const isGenealogyExpanded = ref(isGenealogyGroupActive.value)
+const isMusicExpanded = ref(isMusicGroupActive.value)
 
 watch(() => route.path, () => {
     isProjectsExpanded.value = isProjectsGroupActive.value
     isGenealogyExpanded.value = isGenealogyGroupActive.value
+    isMusicExpanded.value = isMusicGroupActive.value
+})
+
+watch(musicCategory, () => {
+    if (isMusicGroupActive.value) {
+        isMusicExpanded.value = true
+    }
 })
 
 const wolfServicesUrl = computed(() => {
@@ -260,10 +287,53 @@ onUnmounted(() => {
                 <span class="hidden md:inline">Files</span>
             </RouterLink>
 
-            <RouterLink to="/playlists" aria-label="Playlists" title="Playlists"
+            <div v-if="musicCategory" class="flex flex-col gap-1">
+                <div class="flex items-center rounded-xl transition-colors" :class="[
+                    isMusicCategoryRoute
+                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                        : isPlaylistsRoute || route.path.startsWith('/music')
+                            ? 'bg-gemini-surface text-gemini-text font-medium'
+                            : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                ]">
+                    <RouterLink :to="`/categories/${musicCategory.slug}`" :aria-label="musicCategory.name"
+                        :title="musicCategory.name" @click="isMusicExpanded = true"
+                        class="flex min-w-0 flex-1 items-center justify-center gap-3 px-2 py-2.5 text-sm font-medium md:justify-start md:pl-3.5 md:pr-1"
+                        :class="{ 'font-semibold': isMusicCategoryRoute }">
+                        <component :is="resolveCategoryIcon(musicCategory.icon)" class="h-4 w-4 shrink-0" />
+                        <span class="hidden flex-1 truncate md:inline">{{ musicCategory.name }}</span>
+                        <span v-if="musicCategory.fileCount > 0"
+                            class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
+                            {{ musicCategory.fileCount >= 1000 ? `${(musicCategory.fileCount / 1000).toFixed(1)}k` :
+                                musicCategory.fileCount }}
+                        </span>
+                    </RouterLink>
+                    <button type="button" @click="isMusicExpanded = !isMusicExpanded" :aria-expanded="isMusicExpanded"
+                        :aria-label="`Toggle ${musicCategory.name} submenu`"
+                        class="mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-gemini-blue/10 md:flex">
+                        <ChevronRight class="h-4 w-4 transition-transform duration-150"
+                            :class="{ 'rotate-90': isMusicExpanded }" />
+                    </button>
+                </div>
+
+                <div v-if="isMusicExpanded"
+                    class="flex flex-col gap-1 md:ml-4 md:border-l md:border-gemini-border md:pl-2">
+                    <RouterLink to="/playlists" aria-label="Playlists" title="Playlists"
+                        class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                        :class="[
+                            isPlaylistsRoute
+                                ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                                : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                        ]">
+                        <ListMusic class="h-4 w-4 shrink-0" />
+                        <span class="hidden md:inline">Playlists</span>
+                    </RouterLink>
+                </div>
+            </div>
+
+            <RouterLink v-else to="/playlists" aria-label="Playlists" title="Playlists"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
                 :class="[
-                    route.path.startsWith('/playlists')
+                    isPlaylistsRoute
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
                         : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
                 ]">
@@ -271,7 +341,7 @@ onUnmounted(() => {
                 <span class="hidden md:inline">Playlists</span>
             </RouterLink>
 
-            <RouterLink v-for="cat in allCategories" :key="cat.id" :to="`/categories/${cat.slug}`"
+            <RouterLink v-for="cat in otherCategories" :key="cat.id" :to="`/categories/${cat.slug}`"
                 :aria-label="cat.name" :title="cat.name"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
                 :class="[
