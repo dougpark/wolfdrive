@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/preview.css'
-import { Check, ChevronLeft, ChevronRight, Copy, Eye, FileCode2, Lock, X } from 'lucide-vue-next'
+import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, File, FileCode2, Lock, X } from 'lucide-vue-next'
 import FileActionsMenu from '@/components/common/FileActionsMenu.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import SubtitlePreview from '@/components/viewers/SubtitlePreview.vue'
@@ -39,10 +39,28 @@ const markdownViewMode = ref<'preview' | 'raw'>('preview')
 const markdownCopied = ref(false)
 const isKindleDrmFile = computed(() => KINDLE_DRM_EXTENSIONS.has(props.file.extension.toLowerCase()))
 const isSubtitleFile = computed(() => SUBTITLE_EXTENSIONS.has(props.file.extension.toLowerCase()))
+const isPdfFile = computed(() =>
+    props.file.mediaCategory === 'pdf' ||
+    props.file.extension.toLowerCase() === 'pdf' ||
+    props.file.mimeType?.toLowerCase() === 'application/pdf',
+)
 const effectiveStreamUrl = computed(() => props.streamUrl || `/api/stream/${props.file.id}`)
+const downloadUrl = computed(() => {
+    const base = effectiveStreamUrl.value
+    return base.includes('?') ? `${base}&download=1` : `${base}?download=1`
+})
 const renderedMarkdown = computed(() =>
     props.isMarkdown ? rewriteMarkdownImageLinks(props.textContent, props.file.id) : props.textContent,
 )
+
+function downloadFile() {
+    const link = document.createElement('a')
+    link.href = downloadUrl.value
+    link.download = props.file.filename
+    document.body.append(link)
+    link.click()
+    link.remove()
+}
 
 watch(() => props.file.id, () => {
     markdownViewMode.value = 'preview'
@@ -206,9 +224,37 @@ onMounted(() => {
                         </p>
                     </div>
                 </div>
-                <iframe v-else :src="effectiveStreamUrl" :title="props.file.filename"
+                <iframe v-else-if="isPdfFile" :src="effectiveStreamUrl" :title="props.file.filename"
                     class="h-full w-full rounded-xl border border-gemini-border bg-gemini-card"
                     style="color-scheme: light"></iframe>
+                <div v-else
+                    class="flex h-full w-full items-center justify-center rounded-xl border border-gemini-border bg-gemini-card p-8">
+                    <div class="max-w-md text-center space-y-4">
+                        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gemini-surface text-gemini-subtext">
+                            <File class="h-6 w-6" />
+                        </div>
+                        <div class="space-y-2">
+                            <h3 class="text-lg font-semibold tracking-tight text-gemini-text">
+                                Preview not supported
+                            </h3>
+                            <p class="text-sm leading-relaxed text-gemini-subtext">
+                                <template v-if="props.file.extension">
+                                    <code class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-xs text-gemini-text">.{{ props.file.extension.toLowerCase() }}</code>
+                                    files cannot be previewed in the browser.
+                                </template>
+                                <template v-else>
+                                    This file type cannot be previewed in the browser.
+                                </template>
+                            </p>
+                        </div>
+                        <div class="pt-1">
+                            <BaseButton variant="primary" @click="downloadFile">
+                                <Download class="h-4 w-4" />
+                                <span>Download file</span>
+                            </BaseButton>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
