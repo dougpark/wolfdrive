@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useTheme } from '@/composables/useTheme'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
 import { useCategories } from '@/composables/useCategories'
 import { resolveCategoryIcon } from '@/config/libraryCategories'
 import {
+    ChevronRight,
     Folder,
     FolderCog,
     Info,
@@ -38,6 +39,22 @@ const logoSrc = computed(() =>
 
 const isSettingsOpen = ref(false)
 const dropdownRef = ref<HTMLDivElement | null>(null)
+
+const isProjectsRoute = computed(() => route.path.startsWith('/projects'))
+const isResearchRoute = computed(() => route.path.startsWith('/research'))
+const isProjectsGroupActive = computed(() => isProjectsRoute.value || isResearchRoute.value)
+
+const isGenealogyRoute = computed(() => route.path.startsWith('/genealogy'))
+const isVoiceRoute = computed(() => route.path.startsWith('/voice'))
+const isGenealogyGroupActive = computed(() => isGenealogyRoute.value || isVoiceRoute.value)
+
+const isProjectsExpanded = ref(isProjectsGroupActive.value)
+const isGenealogyExpanded = ref(isGenealogyGroupActive.value)
+
+watch(() => route.path, () => {
+    isProjectsExpanded.value = isProjectsGroupActive.value
+    isGenealogyExpanded.value = isGenealogyGroupActive.value
+})
 
 const wolfServicesUrl = computed(() => {
     const configured = (import.meta.env.VITE_WOLF_SERVICES_URL as string | undefined)?.trim()
@@ -156,49 +173,81 @@ onUnmounted(() => {
                 <span class="hidden md:inline">Homelab Status</span>
             </RouterLink>
 
-            <RouterLink to="/projects" aria-label="Projects" title="Projects"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
-                :class="[
-                    route.path.startsWith('/projects')
+            <div class="flex flex-col gap-1">
+                <div class="flex items-center rounded-xl transition-colors" :class="[
+                    isProjectsRoute
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
-                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                        : isResearchRoute
+                            ? 'bg-gemini-surface text-gemini-text font-medium'
+                            : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
                 ]">
-                <Briefcase class="h-4 w-4 shrink-0" />
-                <span class="hidden md:inline">Projects</span>
-            </RouterLink>
+                    <RouterLink to="/projects" aria-label="Projects" title="Projects"
+                        @click="isProjectsExpanded = true"
+                        class="flex flex-1 items-center justify-center gap-3 px-2 py-2.5 text-sm font-medium md:justify-start md:px-3.5"
+                        :class="{ 'font-semibold': isProjectsRoute }">
+                        <Briefcase class="h-4 w-4 shrink-0" />
+                        <span class="hidden md:inline">Projects</span>
+                    </RouterLink>
+                    <button type="button" @click="isProjectsExpanded = !isProjectsExpanded"
+                        :aria-expanded="isProjectsExpanded" aria-label="Toggle Projects submenu"
+                        class="mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-gemini-blue/10 md:flex">
+                        <ChevronRight class="h-4 w-4 transition-transform duration-150"
+                            :class="{ 'rotate-90': isProjectsExpanded }" />
+                    </button>
+                </div>
 
-            <RouterLink to="/research" aria-label="Research" title="Research"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
-                :class="[
-                    route.path.startsWith('/research')
-                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
-                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
-                ]">
-                <Landmark class="h-4 w-4 shrink-0" />
-                <span class="hidden md:inline">Research</span>
-            </RouterLink>
+                <div v-if="isProjectsExpanded"
+                    class="flex flex-col gap-1 md:ml-4 md:border-l md:border-gemini-border md:pl-2">
+                    <RouterLink to="/research" aria-label="Research" title="Research"
+                        class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                        :class="[
+                            isResearchRoute
+                                ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                                : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                        ]">
+                        <Landmark class="h-4 w-4 shrink-0" />
+                        <span class="hidden md:inline">Research</span>
+                    </RouterLink>
+                </div>
+            </div>
 
-            <RouterLink to="/genealogy" aria-label="Genealogy" title="Genealogy"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
-                :class="[
-                    route.path.startsWith('/genealogy')
+            <div class="flex flex-col gap-1">
+                <div class="flex items-center rounded-xl transition-colors" :class="[
+                    isGenealogyRoute
                         ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
-                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                        : isVoiceRoute
+                            ? 'bg-gemini-surface text-gemini-text font-medium'
+                            : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
                 ]">
-                <GitFork class="h-4 w-4 shrink-0" />
-                <span class="hidden md:inline">Genealogy</span>
-            </RouterLink>
+                    <RouterLink to="/genealogy" aria-label="Genealogy" title="Genealogy"
+                        @click="isGenealogyExpanded = true"
+                        class="flex flex-1 items-center justify-center gap-3 px-2 py-2.5 text-sm font-medium md:justify-start md:px-3.5"
+                        :class="{ 'font-semibold': isGenealogyRoute }">
+                        <GitFork class="h-4 w-4 shrink-0" />
+                        <span class="hidden md:inline">Genealogy</span>
+                    </RouterLink>
+                    <button type="button" @click="isGenealogyExpanded = !isGenealogyExpanded"
+                        :aria-expanded="isGenealogyExpanded" aria-label="Toggle Genealogy submenu"
+                        class="mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-gemini-blue/10 md:flex">
+                        <ChevronRight class="h-4 w-4 transition-transform duration-150"
+                            :class="{ 'rotate-90': isGenealogyExpanded }" />
+                    </button>
+                </div>
 
-            <RouterLink to="/voice" aria-label="Voice Stories" title="Voice Stories"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
-                :class="[
-                    route.path.startsWith('/voice')
-                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
-                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
-                ]">
-                <Mic class="h-4 w-4 shrink-0" />
-                <span class="hidden md:inline">Voice Stories</span>
-            </RouterLink>
+                <div v-if="isGenealogyExpanded"
+                    class="flex flex-col gap-1 md:ml-4 md:border-l md:border-gemini-border md:pl-2">
+                    <RouterLink to="/voice" aria-label="Voice Stories" title="Voice Stories"
+                        class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                        :class="[
+                            isVoiceRoute
+                                ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                                : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                        ]">
+                        <Mic class="h-4 w-4 shrink-0" />
+                        <span class="hidden md:inline">Voice Stories</span>
+                    </RouterLink>
+                </div>
+            </div>
 
             <RouterLink to="/files" aria-label="Files" title="Files"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
