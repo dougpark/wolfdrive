@@ -935,8 +935,14 @@ onBeforeUnmount(() => {
                                 class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue"
                                 :aria-label="`Select ${row.file.filename}`"
                                 @click.stop="handleFileCheckboxClick(row.file.id, row.item.index, $event)" />
-                            <component :is="getCategoryIcon(row.file.mediaCategory)"
-                                class="h-5 w-5 text-gemini-blue shrink-0" />
+                            <button type="button"
+                                class="p-1.5 -m-1.5 rounded-lg text-gemini-blue hover:bg-gemini-blue/10 transition-colors cursor-pointer shrink-0"
+                                :aria-label="`Preview ${row.file.filename}`"
+                                :title="`Preview ${row.file.filename}`"
+                                @click.stop="handlePreview(row.file, files)"
+                                @dblclick.stop>
+                                <component :is="getCategoryIcon(row.file.mediaCategory)" class="h-5 w-5" />
+                            </button>
                             <div class="min-w-0 flex-1">
                                 <span class="block text-sm font-medium text-gemini-text truncate">
                                     {{ row.file.filename }}
