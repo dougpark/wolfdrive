@@ -141,6 +141,8 @@ const editingTagsFile = ref<MediaFile | null>(null)
 /** Ids of files checked for batch actions. */
 const selectedFileIds = ref<Set<string>>(new Set())
 const lastSelectedIndex = ref<number | null>(null)
+const activeFileId = ref<string | null>(null)
+const isViewActive = ref(true)
 /** True when user opted to apply batch actions to ALL matching rows beyond the 1000-row cap. */
 const selectAllMatching = ref(false)
 const isBatchTagPanelOpen = ref(false)
@@ -227,6 +229,7 @@ function handleFileCheckboxClick(id: string, index: number, event: MouseEvent) {
         else next.add(id)
     }
     lastSelectedIndex.value = index
+    activeFileId.value = id
     selectedFileIds.value = next
 }
 
@@ -238,6 +241,7 @@ function selectAll() {
 function deselectAll() {
     selectAllMatching.value = false
     lastSelectedIndex.value = null
+    activeFileId.value = null
     selectedFileIds.value = new Set()
 }
 
@@ -476,6 +480,7 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
 }
 
 onActivated(() => {
+    isViewActive.value = true
     defaultFilterPaused.value = false
     isDefaultFilterBarOpen.value = false
     if (!scrollParentRef.value) scrollParentRef.value = findScrollParent(rootEl.value)
@@ -484,16 +489,76 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
+    isViewActive.value = false
     if (scrollParentRef.value) savedScrollTop = scrollParentRef.value.scrollTop
 })
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false
+    const tag = target.tagName
+    return (
+        target.isContentEditable ||
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        tag === 'A'
+    )
+}
+
+function hasOpenModalOrOverlay(): boolean {
+    return (
+        isBatchCategoryPanelOpen.value ||
+        isBatchTagPanelOpen.value ||
+        Boolean(editingFile.value) ||
+        Boolean(editingTagsFile.value) ||
+        Boolean(previewFile.value) ||
+        Boolean(playlistModalFileIds.value) ||
+        Boolean(songInfoFile.value) ||
+        isSearchHelpOpen.value ||
+        Boolean(document.querySelector('[role="dialog"]'))
+    )
+}
+
 function handleGlobalKeydown(event: KeyboardEvent) {
+    if (!isViewActive.value) return
+
     if (event.key === 'Escape' && isSearchHelpOpen.value) {
         isSearchHelpOpen.value = false
         return
     }
-    if (event.key === 'Escape' && selectedFileIds.value.size > 0 && !isBatchCategoryPanelOpen.value && !isBatchTagPanelOpen.value && !editingFile.value && !editingTagsFile.value && !previewFile.value && !playlistModalFileIds.value && !songInfoFile.value) {
+    if (event.key === 'Escape' && (selectedFileIds.value.size > 0 || activeFileId.value) && !hasOpenModalOrOverlay()) {
         deselectAll()
+        return
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+    if (hasOpenModalOrOverlay() || isInteractiveTarget(event.target)) return
+
+    if (event.code === 'Space' || event.key === ' ') {
+        const targetFile =
+            (activeFileId.value ? files.value.find((f) => f.id === activeFileId.value) : undefined) ??
+            files.value.find((f) => selectedFileIds.value.has(f.id))
+        if (!targetFile) return
+        event.preventDefault()
+        handlePreview(targetFile, files.value)
+        return
+    }
+
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && files.value.length > 0) {
+        const currentIndex = activeFileId.value
+            ? files.value.findIndex((f) => f.id === activeFileId.value)
+            : -1
+        const nextIndex = event.key === 'ArrowDown'
+            ? (currentIndex < 0 ? 0 : Math.min(files.value.length - 1, currentIndex + 1))
+            : (currentIndex <= 0 ? 0 : currentIndex - 1)
+        const nextFile = files.value[nextIndex]
+        if (!nextFile) return
+        event.preventDefault()
+        activeFileId.value = nextFile.id
+        if (viewMode.value === 'list') {
+            rowVirtualizer.value.scrollToIndex(nextIndex, { align: 'auto' })
+        }
     }
 }
 
@@ -861,7 +926,8 @@ onBeforeUnmount(() => {
                 :class="{ 'opacity-50': isLoading }">
                 <div v-for="(file, idx) in files" :key="file.id"
                     class="group relative bg-gemini-card border border-gemini-border hover:border-gemini-blue rounded-xl p-4 transition-all duration-200 hover:shadow-md cursor-pointer flex flex-col justify-between"
-                    :class="selectedFileIds.has(file.id) ? 'border-gemini-blue bg-gemini-blue/5' : ''"
+                    :class="selectedFileIds.has(file.id) || activeFileId === file.id ? 'border-gemini-blue bg-gemini-blue/5' : ''"
+                    @click="activeFileId = file.id"
                     @dblclick="handlePreview(file, files)">
                     <input type="checkbox" :checked="selectedFileIds.has(file.id)" :disabled="isLoading || !!fileLoadError"
                         class="absolute left-3 top-3 z-10 h-4 w-4 cursor-pointer accent-gemini-blue"
@@ -928,7 +994,9 @@ onBeforeUnmount(() => {
                 <div ref="listBodyEl" :style="{ height: `${totalRowsSize}px`, position: 'relative' }">
                     <div v-for="row in virtualRows" :key="row.item.key" :ref="measureRow" :data-index="row.item.index"
                         class="absolute top-0 left-0 flex w-full items-center justify-between border-b border-gemini-border px-5 py-3.5 hover:bg-gemini-surface/60 transition-colors cursor-pointer"
+                        :class="activeFileId === row.file.id ? 'bg-gemini-blue/5' : ''"
                         :style="{ transform: `translateY(${row.item.start - scrollMarginPx}px)` }"
+                        @click="activeFileId = row.file.id"
                         @dblclick="handlePreview(row.file, files)">
                         <div class="flex items-center gap-3.5 min-w-0 flex-1 pr-4">
                             <input type="checkbox" :checked="selectedFileIds.has(row.file.id)" :disabled="isLoading || !!fileLoadError"

@@ -77,9 +77,24 @@ function handleMarkdownClick(event: MouseEvent) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape') emit('close')
-    else if (event.key === 'ArrowLeft') emit('previous')
-    else if (event.key === 'ArrowRight') emit('next')
+    if (event.key === 'Escape') {
+        emit('close')
+    } else if (event.key === 'ArrowLeft') {
+        emit('previous')
+    } else if (event.key === 'ArrowRight') {
+        emit('next')
+    } else if ((event.code === 'Space' || event.key === ' ') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (props.file.mediaCategory === 'video' || props.file.mediaCategory === 'audio') return
+        const target = event.target
+        if (target instanceof HTMLElement) {
+            const tag = target.tagName
+            if (target.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'A') {
+                return
+            }
+        }
+        event.preventDefault()
+        emit('close')
+    }
 }
 
 onMounted(() => {
