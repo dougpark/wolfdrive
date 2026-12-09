@@ -1,8 +1,7 @@
 import { ref } from 'vue'
-import type { Ref } from 'vue'
 import type { DashboardSummary } from '@/types/status'
 
-export function useDashboard(token: Ref<string>) {
+export function useDashboard() {
     const data = ref<DashboardSummary | null>(null)
     const error = ref('')
     const loading = ref(false)
@@ -12,22 +11,13 @@ export function useDashboard(token: Ref<string>) {
     async function refresh() {
         const currentVersion = ++version
         controller?.abort()
-        if (!token.value) {
-            data.value = null
-            error.value = 'Open the configured dashboard link: /dashboard?token=YOUR_DASHBOARD_TOKEN'
-            loading.value = false
-            return
-        }
         const request = new AbortController()
         controller = request
         const timeout = setTimeout(() => request.abort(), 10000)
         loading.value = true
         try {
             const response = await fetch('/api/status/v1/dashboard', {
-                headers: { Authorization: `Bearer ${token.value}` },
-                credentials: 'omit',
                 cache: 'no-store',
-                referrerPolicy: 'no-referrer',
                 signal: request.signal,
             })
             if (!response.ok) {

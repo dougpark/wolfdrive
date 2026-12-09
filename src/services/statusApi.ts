@@ -10,7 +10,6 @@ import { MAX_EVENT_BYTES, StatusError, validateEvent, validateJobConfig, validat
 interface StatusOptions {
     adminToken?: string
     readToken?: string
-    dashboardToken?: string
     now?: () => number
 }
 type Variables = { canManage: boolean }
@@ -39,17 +38,7 @@ export function createStatusApi(database: StatusDatabase, options: StatusOptions
         const path = c.req.path.replace(/^\/api\/status\/v1/, '')
         if (path === '/dashboard') {
             c.header('Cache-Control', 'no-store')
-            c.header('Referrer-Policy', 'no-referrer')
             if (c.req.method !== 'GET') throw new StatusError('Dashboard access is read-only', 403)
-            const dashboardToken = options.dashboardToken
-            if (!dashboardToken || dashboardToken.length < 12) {
-                throw new StatusError('Set STATUS_DASHBOARD_TOKEN to at least 12 characters to enable the dashboard', 503)
-            }
-            if (dashboardToken === options.adminToken || dashboardToken === options.readToken) {
-                throw new StatusError('STATUS_DASHBOARD_TOKEN must be different from admin and general read tokens', 503)
-            }
-            const supplied = token(c.req.header('Authorization'))
-            if (!supplied || !tokenMatches(supplied, hashToken(dashboardToken))) throw new StatusError('Invalid dashboard read token', 401)
             await next()
             return
         }

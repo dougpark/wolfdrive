@@ -1,14 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Activity, CircleCheck, CirclePause, CircleX, Maximize, Minimize, WifiOff } from 'lucide-vue-next'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useDashboard } from '@/composables/useDashboard'
 import type { DashboardJob } from '@/types/status'
 
-const route = useRoute()
-const token = computed(() => typeof route.query.token === 'string' ? route.query.token.trim() : '')
-const { data, error, loading, refresh, dispose } = useDashboard(token)
+const { data, error, loading, refresh, dispose } = useDashboard()
 const attention = computed(() => data.value?.jobs.filter(job => job.needsAttention).length ?? 0)
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
 const isFullscreen = ref(false)
@@ -65,7 +62,6 @@ function description(job: DashboardJob): string {
     return parts.join(' · ')
 }
 function visibility() { if (!document.hidden) void refresh() }
-watch(token, () => { void refresh() })
 onMounted(() => {
     syncFullscreen()
     document.addEventListener('fullscreenchange', syncFullscreen)

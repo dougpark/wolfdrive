@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
-import { ref } from 'vue'
 import { useDashboard } from './useDashboard'
 
 let fetchMock: ReturnType<typeof spyOn<typeof globalThis, 'fetch'>>
@@ -8,26 +7,18 @@ beforeEach(() => {
 })
 afterEach(() => fetchMock.mockRestore())
 
-test('uses the URL credential as a bearer header without sending it in API URLs or referrers', async () => {
-    const dashboard = useDashboard(ref('test-dashboard-token'))
+test('fetches dashboard summaries without requiring a URL token or authorization header', async () => {
+    const dashboard = useDashboard()
     await dashboard.refresh()
     const call = fetchMock.mock.calls[0]!
     expect(call[0]).toBe('/api/status/v1/dashboard')
-    expect(new Headers(call[1]?.headers).get('Authorization')).toBe('Bearer test-dashboard-token')
-    expect(call[1]?.referrerPolicy).toBe('no-referrer')
-    expect(call[1]?.credentials).toBe('omit')
+    expect(new Headers(call[1]?.headers).get('Authorization')).toBeNull()
+    expect(call[1]?.cache).toBe('no-store')
     expect(dashboard.data.value).toEqual({ evaluatedAt: 123, jobs: [] })
 })
 
-test('missing tokens show link instructions without prompting for keyboard input or fetching', async () => {
-    const dashboard = useDashboard(ref(''))
-    await dashboard.refresh()
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(dashboard.error.value).toContain('/dashboard?token=')
-})
-
 test('failed refreshes keep the last snapshot visibly stale and recover on a later refresh', async () => {
-    const dashboard = useDashboard(ref('test-dashboard-token'))
+    const dashboard = useDashboard()
     await dashboard.refresh()
     fetchMock.mockRejectedValueOnce(new Error('Network unavailable'))
     await dashboard.refresh()
@@ -39,18 +30,18 @@ test('failed refreshes keep the last snapshot visibly stale and recover on a lat
     expect(dashboard.data.value?.evaluatedAt).toBe(456)
 })
 
-test('authorization errors are shown instead of a healthy empty dashboard', async () => {
-    fetchMock.mockResolvedValueOnce(Response.json({ error: 'Invalid dashboard read token' }, { status: 401 }))
-    const dashboard = useDashboard(ref('wrong-token'))
+test('server errors are shown instead of a healthy empty dashboard', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ error: 'Status storage is unavailable; retry later' }, { status: 503 }))
+    const dashboard = useDashboard()
     await dashboard.refresh()
-    expect(dashboard.error.value).toBe('Invalid dashboard read token')
+    expect(dashboard.error.value).toBe('Status storage is unavailable; retry later')
     expect(dashboard.data.value).toBeNull()
 })
 
 test('disposing the view cancels in-flight requests and prevents stale responses from returning', async () => {
     let complete: ((response: Response) => void) | undefined
     fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { complete = resolve }))
-    const dashboard = useDashboard(ref('test-dashboard-token'))
+    const dashboard = useDashboard()
     const pending = dashboard.refresh()
     dashboard.dispose()
     expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true)

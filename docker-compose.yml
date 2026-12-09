@@ -28,7 +28,6 @@ services:
       - MEDIA_CONTAINER_PATH=/media
       - STATUS_ADMIN_TOKEN=${STATUS_ADMIN_TOKEN:-}
       - STATUS_READ_TOKEN=${STATUS_READ_TOKEN:-}
-      - STATUS_DASHBOARD_TOKEN=${STATUS_DASHBOARD_TOKEN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
