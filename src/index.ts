@@ -612,7 +612,7 @@ app.get('/api/categories', async (c) => {
 // POST /api/categories - Create a new category
 app.post('/api/categories', async (c) => {
     const userId = c.get('userId')
-    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown }>()
+    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown; parentId?: unknown }>()
     const name = typeof body.name === 'string' ? body.name.trim() : ''
     if (!name) return c.json({ error: 'Category name is required' }, 400)
 
@@ -630,6 +630,25 @@ app.post('/api/categories', async (c) => {
         return c.json({ error: 'A category with that name already exists' }, 409)
     }
 
+    let parentId: string | null = null
+    if (body.parentId !== undefined && body.parentId !== null && body.parentId !== '') {
+        if (typeof body.parentId !== 'string') {
+            return c.json({ error: 'parentId must be a string or null' }, 400)
+        }
+        const [parent] = await db
+            .select({ id: categories.id, parentId: categories.parentId })
+            .from(categories)
+            .where(and(eq(categories.id, body.parentId), eq(categories.userId, userId)))
+            .limit(1)
+        if (!parent) {
+            return c.json({ error: 'Parent category not found' }, 404)
+        }
+        if (parent.parentId !== null) {
+            return c.json({ error: 'Subcategories cannot be nested more than one level deep' }, 400)
+        }
+        parentId = parent.id
+    }
+
     const [maxSort] = await db
         .select({ maxOrder: sql<number>`coalesce(max(${categories.sortOrder}), -1)` })
         .from(categories)
@@ -644,6 +663,7 @@ app.post('/api/categories', async (c) => {
     const record = {
         id: `cat_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
         userId,
+        parentId,
         name,
         slug,
         icon,
@@ -656,11 +676,94 @@ app.post('/api/categories', async (c) => {
     return c.json({ ...record, fileCount: 0, rules: [] }, 201)
 })
 
+// PUT /api/categories/reorder - Batch update category order and parent hierarchy
+app.put('/api/categories/reorder', async (c) => {
+    const userId = c.get('userId')
+    const body = await c.req.json<{ items?: unknown }>()
+
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+        return c.json({ error: 'items must be a non-empty array' }, 400)
+    }
+
+    const normalized: Array<{ id: string; parentId: string | null; sortOrder: number }> = []
+    const seenIds = new Set<string>()
+
+    for (const raw of body.items) {
+        if (!raw || typeof raw !== 'object') {
+            return c.json({ error: 'Each reorder item must be an object' }, 400)
+        }
+        const item = raw as { id?: unknown; parentId?: unknown; sortOrder?: unknown }
+        if (typeof item.id !== 'string' || !item.id.trim()) {
+            return c.json({ error: 'Each reorder item must include a valid id' }, 400)
+        }
+        const id = item.id.trim()
+        if (seenIds.has(id)) {
+            return c.json({ error: `Duplicate category id in reorder payload: ${id}` }, 400)
+        }
+        seenIds.add(id)
+
+        if (item.parentId !== null && item.parentId !== undefined && typeof item.parentId !== 'string') {
+            return c.json({ error: 'parentId must be a string or null' }, 400)
+        }
+        const parentId = typeof item.parentId === 'string' && item.parentId.trim() ? item.parentId.trim() : null
+        if (parentId === id) {
+            return c.json({ error: 'A category cannot be its own parent' }, 400)
+        }
+
+        if (typeof item.sortOrder !== 'number' || !Number.isFinite(item.sortOrder)) {
+            return c.json({ error: 'Each reorder item must include a finite numeric sortOrder' }, 400)
+        }
+
+        normalized.push({ id, parentId, sortOrder: Math.trunc(item.sortOrder) })
+    }
+
+    const existingRows = await db
+        .select({ id: categories.id, parentId: categories.parentId })
+        .from(categories)
+        .where(eq(categories.userId, userId))
+
+    const existingById = new Map(existingRows.map((row) => [row.id, row.parentId]))
+    const nextParentById = new Map(existingById)
+
+    for (const item of normalized) {
+        if (!existingById.has(item.id)) {
+            return c.json({ error: `Category not found: ${item.id}` }, 404)
+        }
+        if (item.parentId !== null && !existingById.has(item.parentId)) {
+            return c.json({ error: `Parent category not found: ${item.parentId}` }, 404)
+        }
+        nextParentById.set(item.id, item.parentId)
+    }
+
+    // Enforce single-level nesting (no cycles and no depth > 1)
+    for (const [id, parentId] of nextParentById) {
+        if (parentId === null) continue
+        if (parentId === id) {
+            return c.json({ error: 'A category cannot be its own parent' }, 400)
+        }
+        const grandParentId = nextParentById.get(parentId) ?? null
+        if (grandParentId !== null) {
+            return c.json({ error: 'Subcategories cannot be nested more than one level deep' }, 400)
+        }
+    }
+
+    db.transaction((tx) => {
+        for (const item of normalized) {
+            tx.update(categories)
+                .set({ parentId: item.parentId, sortOrder: item.sortOrder })
+                .where(and(eq(categories.id, item.id), eq(categories.userId, userId)))
+                .run()
+        }
+    })
+
+    return c.json({ success: true })
+})
+
 // PATCH /api/categories/:id - Edit category settings
 app.patch('/api/categories/:id', async (c) => {
     const userId = c.get('userId')
     const id = c.req.param('id')
-    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown; defaultFilter?: unknown }>()
+    const body = await c.req.json<{ name?: unknown; icon?: unknown; color?: unknown; sortOrder?: unknown; defaultFilter?: unknown; parentId?: unknown }>()
 
     const [existing] = await db
         .select()
@@ -712,6 +815,37 @@ app.patch('/api/categories/:id', async (c) => {
         }
         patch.sortOrder = Math.trunc(body.sortOrder)
     }
+    if (body.parentId !== undefined) {
+        if (body.parentId !== null && typeof body.parentId !== 'string') {
+            return c.json({ error: 'parentId must be a string or null' }, 400)
+        }
+        const parentId = typeof body.parentId === 'string' && body.parentId.trim() ? body.parentId.trim() : null
+        if (parentId === id) {
+            return c.json({ error: 'A category cannot be its own parent' }, 400)
+        }
+        if (parentId !== null) {
+            const [parent] = await db
+                .select({ id: categories.id, parentId: categories.parentId })
+                .from(categories)
+                .where(and(eq(categories.id, parentId), eq(categories.userId, userId)))
+                .limit(1)
+            if (!parent) {
+                return c.json({ error: 'Parent category not found' }, 404)
+            }
+            if (parent.parentId !== null) {
+                return c.json({ error: 'Subcategories cannot be nested more than one level deep' }, 400)
+            }
+            const [hasChild] = await db
+                .select({ id: categories.id })
+                .from(categories)
+                .where(and(eq(categories.userId, userId), eq(categories.parentId, id)))
+                .limit(1)
+            if (hasChild) {
+                return c.json({ error: 'Cannot make a category with subcategories into a subcategory' }, 400)
+            }
+        }
+        patch.parentId = parentId
+    }
 
     const [updated] = await db
         .update(categories)
@@ -722,7 +856,7 @@ app.patch('/api/categories/:id', async (c) => {
     return c.json(updated)
 })
 
-// DELETE /api/categories/:id - Delete a category (clears file assignments, folder defaults, and rules)
+// DELETE /api/categories/:id - Delete a category (clears file assignments, folder defaults, rules, and promotes children)
 app.delete('/api/categories/:id', async (c) => {
     const userId = c.get('userId')
     const id = c.req.param('id')
@@ -735,6 +869,10 @@ app.delete('/api/categories/:id', async (c) => {
     if (!existing) return c.json({ error: 'Category not found' }, 404)
 
     db.transaction((tx) => {
+        tx.update(categories)
+            .set({ parentId: null })
+            .where(and(eq(categories.userId, userId), eq(categories.parentId, id)))
+            .run()
         tx.update(mediaFiles)
             .set({ categoryId: null, categorySource: null })
             .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.categoryId, id)))
@@ -766,14 +904,28 @@ app.post('/api/categories/:id/merge', async (c) => {
     }
 
     const owned = await db
-        .select({ id: categories.id })
+        .select({ id: categories.id, parentId: categories.parentId })
         .from(categories)
         .where(and(eq(categories.userId, userId), inArray(categories.id, [sourceId, targetId])))
     if (owned.length !== 2) {
         return c.json({ error: 'Source or target category not found' }, 404)
     }
 
+    const targetRow = owned.find((row) => row.id === targetId)!
+    const promotedTarget = targetRow.parentId === sourceId
+    const reassignedChildParentId = promotedTarget ? targetId : (targetRow.parentId ?? targetId)
+
     db.transaction((tx) => {
+        if (promotedTarget) {
+            tx.update(categories)
+                .set({ parentId: null })
+                .where(and(eq(categories.userId, userId), eq(categories.id, targetId)))
+                .run()
+        }
+        tx.update(categories)
+            .set({ parentId: reassignedChildParentId })
+            .where(and(eq(categories.userId, userId), eq(categories.parentId, sourceId)))
+            .run()
         tx.update(mediaFiles)
             .set({ categoryId: targetId })
             .where(and(eq(mediaFiles.userId, userId), eq(mediaFiles.categoryId, sourceId)))

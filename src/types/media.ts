@@ -25,6 +25,7 @@ export interface CategorySummary {
 }
 
 export interface Category extends CategorySummary {
+    parentId: string | null
     color: string | null
     defaultFilter: string | null
     sortOrder: number

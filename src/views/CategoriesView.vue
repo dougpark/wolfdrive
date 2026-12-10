@@ -4,8 +4,12 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     ArrowRight,
     Check,
+    CornerDownRight,
     FolderCog,
     GitMerge,
+    GripVertical,
+    IndentDecrease,
+    IndentIncrease,
     Pencil,
     Plus,
     RefreshCw,
@@ -17,6 +21,12 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import ModalShell from '@/components/ModalShell.vue'
 import { useCategories } from '@/composables/useCategories'
+import {
+    computeDragReorder,
+    computeIndentReorder,
+    computeOutdentReorder,
+    flattenCategoryTree,
+} from '@/composables/categoryTree'
 import { CATEGORY_ICON_OPTIONS, resolveCategoryIcon } from '@/config/libraryCategories'
 import type { Category, CategoryRuleMatchType } from '@/types/media'
 
@@ -29,6 +39,7 @@ const {
     fetchCategories,
     createCategory,
     updateCategory,
+    reorderCategories,
     deleteCategory,
     mergeCategory,
     createRule,
@@ -51,6 +62,14 @@ const editingDefaultFilter = ref('')
 
 // Delete confirmation
 const deletingId = ref<string | null>(null)
+
+// Drag-and-drop & hierarchy ordering
+const isReordering = ref(false)
+const draggingId = ref<string | null>(null)
+const dragOverId = ref<string | null>(null)
+const dragOverPosition = ref<'before' | 'after'>('before')
+
+const flattenedCategories = computed(() => flattenCategoryTree(allCategories.value))
 
 // Merge modal
 const mergingSource = ref<Category | null>(null)
@@ -77,7 +96,7 @@ function formatRulePattern(matchType: CategoryRuleMatchType, pattern: string): s
 }
 
 const mergeTargets = computed(() =>
-    allCategories.value.filter((cat) => cat.id !== mergingSource.value?.id),
+    flattenedCategories.value.filter((row) => row.category.id !== mergingSource.value?.id),
 )
 
 const allRules = computed(() =>
@@ -224,6 +243,77 @@ async function handleApplyRules(scope: 'uncategorized' | 'non_manual') {
     }
 }
 
+async function persistReorder(items: Array<{ id: string; parentId: string | null; sortOrder: number }> | null) {
+    if (!items || isReordering.value) return
+    isReordering.value = true
+    actionError.value = ''
+    try {
+        const res = await reorderCategories(items)
+        if (!res.ok) {
+            actionError.value = res.error ?? 'Failed to save category order'
+        }
+    } finally {
+        isReordering.value = false
+    }
+}
+
+async function handleIndent(categoryId: string) {
+    await persistReorder(computeIndentReorder(allCategories.value, categoryId))
+}
+
+async function handleOutdent(categoryId: string) {
+    await persistReorder(computeOutdentReorder(allCategories.value, categoryId))
+}
+
+function handleDragStart(event: DragEvent, categoryId: string) {
+    if (editingId.value === categoryId || isReordering.value) {
+        event.preventDefault()
+        return
+    }
+    draggingId.value = categoryId
+    if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('text/plain', categoryId)
+    }
+}
+
+function handleDragOver(event: DragEvent, targetId: string) {
+    if (!draggingId.value || draggingId.value === targetId) return
+    event.preventDefault()
+    if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'move'
+    }
+    const targetEl = event.currentTarget as HTMLElement | null
+    if (!targetEl) return
+    const rect = targetEl.getBoundingClientRect()
+    const midpoint = rect.top + rect.height / 2
+    dragOverId.value = targetId
+    dragOverPosition.value = event.clientY < midpoint ? 'before' : 'after'
+}
+
+function handleDragLeave(event: DragEvent, targetId: string) {
+    const current = event.currentTarget as HTMLElement | null
+    const related = event.relatedTarget as Node | null
+    if (current && related && current.contains(related)) return
+    if (dragOverId.value === targetId) {
+        dragOverId.value = null
+    }
+}
+
+async function handleDrop(event: DragEvent, targetId: string) {
+    event.preventDefault()
+    const sourceId = draggingId.value || event.dataTransfer?.getData('text/plain') || null
+    const position = dragOverPosition.value
+    clearDragState()
+    if (!sourceId || sourceId === targetId) return
+    await persistReorder(computeDragReorder(allCategories.value, sourceId, targetId, position))
+}
+
+function clearDragState() {
+    draggingId.value = null
+    dragOverId.value = null
+}
+
 function viewCategory(slug: string) {
     router.push(`/categories/${encodeURIComponent(slug)}`)
 }
@@ -286,8 +376,13 @@ onMounted(async () => {
 
             <!-- Categories List -->
             <section class="rounded-3xl border border-gemini-border bg-gemini-card p-6 shadow-sm space-y-4">
-                <div class="flex items-center justify-between">
-                    <h2 class="text-base font-semibold tracking-tight text-gemini-text">Categories</h2>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-base font-semibold tracking-tight text-gemini-text">Categories</h2>
+                        <p class="text-xs text-gemini-subtext">
+                            Drag the handle to set sidebar order, or indent a category to nest it under the category above it.
+                        </p>
+                    </div>
                     <span class="font-mono text-xs text-gemini-subtext">{{ allCategories.length }} total</span>
                 </div>
 
@@ -300,9 +395,22 @@ onMounted(async () => {
                     <p class="text-sm text-gemini-subtext">No categories yet. Create one above to organize your library.</p>
                 </div>
 
-                <div v-else class="divide-y divide-gemini-border rounded-2xl border border-gemini-border">
-                    <div v-for="cat in allCategories" :key="cat.id" class="flex flex-wrap items-center gap-3 px-4 py-3">
-                        <template v-if="editingId === cat.id">
+                <div v-else class="divide-y divide-gemini-border rounded-2xl border border-gemini-border overflow-hidden">
+                    <div v-for="row in flattenedCategories" :key="row.category.id"
+                        :draggable="editingId !== row.category.id && !isReordering"
+                        @dragstart="handleDragStart($event, row.category.id)"
+                        @dragover="handleDragOver($event, row.category.id)"
+                        @dragleave="handleDragLeave($event, row.category.id)"
+                        @drop="handleDrop($event, row.category.id)"
+                        @dragend="clearDragState"
+                        class="flex flex-wrap items-center gap-3 px-4 py-3 transition-colors"
+                        :class="[
+                            row.depth === 1 ? 'bg-gemini-surface/40 pl-10' : '',
+                            draggingId === row.category.id ? 'opacity-40' : '',
+                            dragOverId === row.category.id && dragOverPosition === 'before' ? 'border-t-2 border-t-gemini-blue' : '',
+                            dragOverId === row.category.id && dragOverPosition === 'after' ? 'border-b-2 border-b-gemini-blue' : '',
+                        ]">
+                        <template v-if="editingId === row.category.id">
                             <BaseInput v-model="editingName" aria-label="Edit category name" class="min-w-40 flex-1"
                                 @keydown.enter.prevent="confirmEdit" @keydown.esc="editingId = null" />
                             <select v-model="editingIcon" aria-label="Edit category icon"
@@ -318,8 +426,8 @@ onMounted(async () => {
                                 <X class="h-4 w-4" />
                             </BaseButton>
                             <div class="w-full space-y-1">
-                                <label :for="`default-filter-${cat.id}`" class="text-sm font-medium text-gemini-text">Default view filter</label>
-                                <BaseInput :id="`default-filter-${cat.id}`" v-model="editingDefaultFilter"
+                                <label :for="`default-filter-${row.category.id}`" class="text-sm font-medium text-gemini-text">Default view filter</label>
+                                <BaseInput :id="`default-filter-${row.category.id}`" v-model="editingDefaultFilter"
                                     placeholder='e.g. -path:"/Attachments/" AND -path:"/images/"'
                                     @keydown.enter.prevent="confirmEdit" @keydown.esc="editingId = null" />
                                 <p class="text-xs text-gemini-subtext">
@@ -329,31 +437,53 @@ onMounted(async () => {
                         </template>
 
                         <template v-else>
+                            <span
+                                class="flex h-8 w-6 shrink-0 cursor-grab items-center justify-center rounded-lg text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text active:cursor-grabbing"
+                                :title="`Drag to reorder ${row.category.name}`"
+                                :aria-label="`Drag to reorder ${row.category.name}`">
+                                <GripVertical class="h-4 w-4" />
+                            </span>
+                            <CornerDownRight v-if="row.depth === 1"
+                                class="h-3.5 w-3.5 shrink-0 text-gemini-subtext" aria-hidden="true" />
                             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gemini-surface">
-                                <component :is="resolveCategoryIcon(cat.icon)" class="h-4 w-4 text-gemini-blue" />
+                                <component :is="resolveCategoryIcon(row.category.icon)" class="h-4 w-4 text-gemini-blue" />
                             </span>
                             <button type="button"
                                 class="min-w-0 flex-1 cursor-pointer truncate text-left text-sm font-medium text-gemini-text hover:text-gemini-blue"
-                                @click="viewCategory(cat.slug)">
-                                {{ cat.name }}
+                                @click="viewCategory(row.category.slug)">
+                                {{ row.category.name }}
                             </button>
                             <span class="shrink-0 font-mono text-xs text-gemini-subtext">
-                                {{ cat.fileCount.toLocaleString() }} {{ cat.fileCount === 1 ? 'file' : 'files' }}
+                                {{ row.category.fileCount.toLocaleString() }} {{ row.category.fileCount === 1 ? 'file' : 'files' }}
                             </span>
-                            <BaseButton aria-label="Edit category" title="Edit category" @click="startEdit(cat)">
+                            <BaseButton v-if="row.depth === 0"
+                                :disabled="!row.canIndent || isReordering"
+                                aria-label="Make subcategory"
+                                :title="row.hasChildren ? 'Categories with subcategories cannot be indented' : row.canIndent ? 'Indent as subcategory' : 'Move below another category to indent'"
+                                @click="handleIndent(row.category.id)">
+                                <IndentIncrease class="h-4 w-4" />
+                            </BaseButton>
+                            <BaseButton v-else
+                                :disabled="isReordering"
+                                aria-label="Move to top level"
+                                title="Outdent to top level"
+                                @click="handleOutdent(row.category.id)">
+                                <IndentDecrease class="h-4 w-4" />
+                            </BaseButton>
+                            <BaseButton aria-label="Edit category" title="Edit category" @click="startEdit(row.category)">
                                 <Pencil class="h-4 w-4" />
                             </BaseButton>
                             <BaseButton v-if="allCategories.length > 1" aria-label="Merge category"
-                                title="Merge into another category" @click="openMergeModal(cat)">
+                                title="Merge into another category" @click="openMergeModal(row.category)">
                                 <GitMerge class="h-4 w-4" />
                             </BaseButton>
-                            <BaseButton v-if="deletingId !== cat.id" aria-label="Delete category" title="Delete category"
-                                @click="deletingId = cat.id">
+                            <BaseButton v-if="deletingId !== row.category.id" aria-label="Delete category" title="Delete category"
+                                @click="deletingId = row.category.id">
                                 <Trash2 class="h-4 w-4" />
                             </BaseButton>
                             <template v-else>
                                 <span class="text-xs text-gemini-subtext">Delete?</span>
-                                <BaseButton variant="primary" @click="confirmDelete(cat.id)">Yes</BaseButton>
+                                <BaseButton variant="primary" @click="confirmDelete(row.category.id)">Yes</BaseButton>
                                 <BaseButton @click="deletingId = null">No</BaseButton>
                             </template>
                         </template>
@@ -397,8 +527,8 @@ onMounted(async () => {
                         aria-label="Rule pattern" class="sm:col-span-4" />
                     <select v-model="ruleCategoryId" aria-label="Target category"
                         class="sm:col-span-3 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2.5 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none">
-                        <option v-for="cat in allCategories" :key="cat.id" :value="cat.id">
-                            {{ cat.name }}
+                        <option v-for="row in flattenedCategories" :key="row.category.id" :value="row.category.id">
+                            {{ row.depth === 1 ? `↳ ${row.category.name}` : row.category.name }}
                         </option>
                     </select>
                     <BaseButton type="submit" variant="primary" class="sm:col-span-2"
@@ -452,8 +582,8 @@ onMounted(async () => {
                         <label for="merge-target" class="block text-sm font-medium text-gemini-text">Target category</label>
                         <select id="merge-target" v-model="mergeTargetId"
                             class="w-full rounded-xl border border-gemini-border bg-gemini-card px-3 py-2.5 text-sm text-gemini-text focus:border-gemini-blue focus:outline-none">
-                            <option v-for="cat in mergeTargets" :key="cat.id" :value="cat.id">
-                                {{ cat.name }} ({{ cat.fileCount.toLocaleString() }} files)
+                            <option v-for="row in mergeTargets" :key="row.category.id" :value="row.category.id">
+                                {{ row.depth === 1 ? `↳ ${row.category.name}` : row.category.name }} ({{ row.category.fileCount.toLocaleString() }} files)
                             </option>
                         </select>
                     </div>

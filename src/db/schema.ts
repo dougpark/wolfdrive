@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, real, blob, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sqliteTable, text, integer, real, blob, index, uniqueIndex, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { sql } from 'drizzle-orm'
 import type { MonitoringMode, RunOutcome, ServiceHealth, StatusEventInput, StatusMetrics, StatusProgress } from '../types/status'
 import type {
@@ -109,6 +109,7 @@ export const users = sqliteTable('users', {
 export const categories = sqliteTable('categories', {
     id: text('id').primaryKey(),
     userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    parentId: text('parent_id').references((): AnySQLiteColumn => categories.id, { onDelete: 'set null' }),
     name: text('name').notNull(),
     slug: text('slug').notNull(),
     icon: text('icon').notNull().default('folder'),
@@ -119,6 +120,7 @@ export const categories = sqliteTable('categories', {
 }, (table) => [
     uniqueIndex('categories_user_slug_idx').on(table.userId, table.slug),
     index('categories_user_sort_idx').on(table.userId, table.sortOrder, table.name),
+    index('categories_user_parent_idx').on(table.userId, table.parentId),
 ])
 
 export type CategoryRuleMatchType = 'extension' | 'mime_prefix' | 'path_contains'

@@ -44,7 +44,7 @@ export function useCategories() {
 
     async function updateCategory(
         id: string,
-        patch: { name?: string; icon?: string; color?: string | null; sortOrder?: number; defaultFilter?: string | null },
+        patch: { name?: string; icon?: string; color?: string | null; sortOrder?: number; defaultFilter?: string | null; parentId?: string | null },
     ): Promise<{ category?: Category; error?: string }> {
         try {
             const res = await fetch(`/api/categories/${encodeURIComponent(id)}`, {
@@ -58,6 +58,24 @@ export function useCategories() {
             return { category: data as Category }
         } catch (err) {
             return { error: err instanceof Error ? err.message : 'Failed to update category' }
+        }
+    }
+
+    async function reorderCategories(
+        items: Array<{ id: string; parentId: string | null; sortOrder: number }>,
+    ): Promise<{ ok: boolean; error?: string }> {
+        try {
+            const res = await fetch('/api/categories/reorder', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ items }),
+            })
+            const data = await res.json().catch(() => null)
+            if (!res.ok) return { ok: false, error: data?.error ?? 'Failed to reorder categories' }
+            await fetchCategories(true)
+            return { ok: true }
+        } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : 'Failed to reorder categories' }
         }
     }
 
@@ -151,6 +169,7 @@ export function useCategories() {
         fetchCategories,
         createCategory,
         updateCategory,
+        reorderCategories,
         deleteCategory,
         mergeCategory,
         createRule,

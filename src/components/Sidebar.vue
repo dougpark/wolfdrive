@@ -4,7 +4,9 @@ import { useRoute } from 'vue-router'
 import { useTheme } from '@/composables/useTheme'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
 import { useCategories } from '@/composables/useCategories'
+import { buildCategoryTree, type CategoryTreeNode } from '@/composables/categoryTree'
 import { resolveCategoryIcon } from '@/config/libraryCategories'
+import type { Category } from '@/types/media'
 import {
     ChevronRight,
     Folder,
@@ -53,35 +55,87 @@ const musicCategory = computed(() =>
     allCategories.value.find((c) => c.icon === 'music') ??
     null
 )
-const otherCategories = computed(() =>
-    musicCategory.value
-        ? allCategories.value.filter((c) => c.id !== musicCategory.value!.id)
-        : allCategories.value
-)
+const categoryTree = computed(() => buildCategoryTree(allCategories.value))
 
-const isMusicCategoryRoute = computed(() =>
-    Boolean(musicCategory.value) && route.path === `/categories/${musicCategory.value!.slug}`
-)
 const isPlaylistsRoute = computed(() => route.path.startsWith('/playlists'))
-const isMusicGroupActive = computed(() =>
-    isMusicCategoryRoute.value || isPlaylistsRoute.value || route.path.startsWith('/music')
-)
+const isMusicExtraRoute = computed(() => isPlaylistsRoute.value || route.path.startsWith('/music'))
 
 const isProjectsExpanded = ref(isProjectsGroupActive.value)
 const isGenealogyExpanded = ref(isGenealogyGroupActive.value)
-const isMusicExpanded = ref(isMusicGroupActive.value)
+const expandedCategoryIds = ref<Set<string>>(new Set())
+
+function isCategoryRoute(slug: string): boolean {
+    return route.path === `/categories/${slug}`
+}
+
+function isMusicNode(node: CategoryTreeNode<Category>): boolean {
+    return Boolean(musicCategory.value) && node.category.id === musicCategory.value!.id
+}
+
+function hasSubmenu(node: CategoryTreeNode<Category>): boolean {
+    return node.children.length > 0 || isMusicNode(node)
+}
+
+function isCategoryChildActive(node: CategoryTreeNode<Category>): boolean {
+    if (node.children.some((child) => isCategoryRoute(child.slug))) return true
+    if (isMusicNode(node) && isMusicExtraRoute.value) return true
+    return false
+}
+
+function isCategoryGroupActive(node: CategoryTreeNode<Category>): boolean {
+    return isCategoryRoute(node.category.slug) || isCategoryChildActive(node)
+}
+
+function isCategoryExpanded(categoryId: string): boolean {
+    return expandedCategoryIds.value.has(categoryId)
+}
+
+function expandCategory(categoryId: string) {
+    if (expandedCategoryIds.value.has(categoryId)) return
+    const next = new Set(expandedCategoryIds.value)
+    next.add(categoryId)
+    expandedCategoryIds.value = next
+}
+
+function toggleCategory(categoryId: string) {
+    const next = new Set(expandedCategoryIds.value)
+    if (next.has(categoryId)) {
+        next.delete(categoryId)
+    } else {
+        next.add(categoryId)
+    }
+    expandedCategoryIds.value = next
+}
+
+function syncExpandedCategories() {
+    const next = new Set<string>()
+    for (const node of categoryTree.value) {
+        if (hasSubmenu(node) && isCategoryGroupActive(node)) {
+            next.add(node.category.id)
+        }
+    }
+    expandedCategoryIds.value = next
+}
 
 watch(() => route.path, () => {
     isProjectsExpanded.value = isProjectsGroupActive.value
     isGenealogyExpanded.value = isGenealogyGroupActive.value
-    isMusicExpanded.value = isMusicGroupActive.value
+    syncExpandedCategories()
 })
 
-watch(musicCategory, () => {
-    if (isMusicGroupActive.value) {
-        isMusicExpanded.value = true
+watch(categoryTree, () => {
+    const next = new Set(expandedCategoryIds.value)
+    for (const node of categoryTree.value) {
+        if (hasSubmenu(node) && isCategoryGroupActive(node)) {
+            next.add(node.category.id)
+        }
     }
-})
+    expandedCategoryIds.value = next
+}, { immediate: true })
+
+function formatFileCount(count: number): string {
+    return count >= 1000 ? `${(count / 1000).toFixed(1)}k` : String(count)
+}
 
 const wolfServicesUrl = computed(() => {
     const configured = (import.meta.env.VITE_WOLF_SERVICES_URL as string | undefined)?.trim()
@@ -287,50 +341,7 @@ onUnmounted(() => {
                 <span class="hidden md:inline">Files</span>
             </RouterLink>
 
-            <div v-if="musicCategory" class="flex flex-col gap-1">
-                <div class="flex items-center rounded-xl transition-colors" :class="[
-                    isMusicCategoryRoute
-                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
-                        : isPlaylistsRoute || route.path.startsWith('/music')
-                            ? 'bg-gemini-surface text-gemini-text font-medium'
-                            : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
-                ]">
-                    <RouterLink :to="`/categories/${musicCategory.slug}`" :aria-label="musicCategory.name"
-                        :title="musicCategory.name" @click="isMusicExpanded = true"
-                        class="flex min-w-0 flex-1 items-center justify-center gap-3 px-2 py-2.5 text-sm font-medium md:justify-start md:pl-3.5 md:pr-1"
-                        :class="{ 'font-semibold': isMusicCategoryRoute }">
-                        <component :is="resolveCategoryIcon(musicCategory.icon)" class="h-4 w-4 shrink-0" />
-                        <span class="hidden flex-1 truncate md:inline">{{ musicCategory.name }}</span>
-                        <span v-if="musicCategory.fileCount > 0"
-                            class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
-                            {{ musicCategory.fileCount >= 1000 ? `${(musicCategory.fileCount / 1000).toFixed(1)}k` :
-                                musicCategory.fileCount }}
-                        </span>
-                    </RouterLink>
-                    <button type="button" @click="isMusicExpanded = !isMusicExpanded" :aria-expanded="isMusicExpanded"
-                        :aria-label="`Toggle ${musicCategory.name} submenu`"
-                        class="mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-gemini-blue/10 md:flex">
-                        <ChevronRight class="h-4 w-4 transition-transform duration-150"
-                            :class="{ 'rotate-90': isMusicExpanded }" />
-                    </button>
-                </div>
-
-                <div v-if="isMusicExpanded"
-                    class="flex flex-col gap-1 md:ml-4 md:border-l md:border-gemini-border md:pl-2">
-                    <RouterLink to="/playlists" aria-label="Playlists" title="Playlists"
-                        class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
-                        :class="[
-                            isPlaylistsRoute
-                                ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
-                                : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
-                        ]">
-                        <ListMusic class="h-4 w-4 shrink-0" />
-                        <span class="hidden md:inline">Playlists</span>
-                    </RouterLink>
-                </div>
-            </div>
-
-            <RouterLink v-else to="/playlists" aria-label="Playlists" title="Playlists"
+            <RouterLink v-if="!musicCategory || musicCategory.parentId !== null" to="/playlists" aria-label="Playlists" title="Playlists"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
                 :class="[
                     isPlaylistsRoute
@@ -341,20 +352,82 @@ onUnmounted(() => {
                 <span class="hidden md:inline">Playlists</span>
             </RouterLink>
 
-            <RouterLink v-for="cat in otherCategories" :key="cat.id" :to="`/categories/${cat.slug}`"
-                :aria-label="cat.name" :title="cat.name"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
-                :class="[
-                    route.path === `/categories/${cat.slug}`
-                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
-                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
-                ]">
-                <component :is="resolveCategoryIcon(cat.icon)" class="h-4 w-4 shrink-0" />
-                <span class="hidden flex-1 truncate md:inline">{{ cat.name }}</span>
-                <span v-if="cat.fileCount > 0" class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
-                    {{ cat.fileCount >= 1000 ? `${(cat.fileCount / 1000).toFixed(1)}k` : cat.fileCount }}
-                </span>
-            </RouterLink>
+            <template v-for="node in categoryTree" :key="node.category.id">
+                <div v-if="hasSubmenu(node)" class="flex flex-col gap-1">
+                    <div class="flex items-center rounded-xl transition-colors" :class="[
+                        isCategoryRoute(node.category.slug)
+                            ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                            : isCategoryChildActive(node)
+                                ? 'bg-gemini-surface text-gemini-text font-medium'
+                                : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                    ]">
+                        <RouterLink :to="`/categories/${node.category.slug}`" :aria-label="node.category.name"
+                            :title="node.category.name" @click="expandCategory(node.category.id)"
+                            class="flex min-w-0 flex-1 items-center justify-center gap-3 px-2 py-2.5 text-sm font-medium md:justify-start md:pl-3.5 md:pr-1"
+                            :class="{ 'font-semibold': isCategoryRoute(node.category.slug) }">
+                            <component :is="resolveCategoryIcon(node.category.icon)" class="h-4 w-4 shrink-0" />
+                            <span class="hidden flex-1 truncate md:inline">{{ node.category.name }}</span>
+                            <span v-if="node.category.fileCount > 0"
+                                class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
+                                {{ formatFileCount(node.category.fileCount) }}
+                            </span>
+                        </RouterLink>
+                        <button type="button" @click="toggleCategory(node.category.id)"
+                            :aria-expanded="isCategoryExpanded(node.category.id)"
+                            :aria-label="`Toggle ${node.category.name} submenu`"
+                            class="mr-1 hidden h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg transition-colors hover:bg-gemini-blue/10 md:flex">
+                            <ChevronRight class="h-4 w-4 transition-transform duration-150"
+                                :class="{ 'rotate-90': isCategoryExpanded(node.category.id) }" />
+                        </button>
+                    </div>
+
+                    <div v-if="isCategoryExpanded(node.category.id)"
+                        class="flex flex-col gap-1 md:ml-4 md:border-l md:border-gemini-border md:pl-2">
+                        <RouterLink v-if="isMusicNode(node)" to="/playlists" aria-label="Playlists" title="Playlists"
+                            class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                            :class="[
+                                isPlaylistsRoute
+                                    ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                                    : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                            ]">
+                            <ListMusic class="h-4 w-4 shrink-0" />
+                            <span class="hidden md:inline">Playlists</span>
+                        </RouterLink>
+
+                        <RouterLink v-for="child in node.children" :key="child.id" :to="`/categories/${child.slug}`"
+                            :aria-label="child.name" :title="child.name"
+                            class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                            :class="[
+                                isCategoryRoute(child.slug)
+                                    ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                                    : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                            ]">
+                            <component :is="resolveCategoryIcon(child.icon)" class="h-4 w-4 shrink-0" />
+                            <span class="hidden flex-1 truncate md:inline">{{ child.name }}</span>
+                            <span v-if="child.fileCount > 0"
+                                class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
+                                {{ formatFileCount(child.fileCount) }}
+                            </span>
+                        </RouterLink>
+                    </div>
+                </div>
+
+                <RouterLink v-else :to="`/categories/${node.category.slug}`"
+                    :aria-label="node.category.name" :title="node.category.name"
+                    class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                    :class="[
+                        isCategoryRoute(node.category.slug)
+                            ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                            : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                    ]">
+                    <component :is="resolveCategoryIcon(node.category.icon)" class="h-4 w-4 shrink-0" />
+                    <span class="hidden flex-1 truncate md:inline">{{ node.category.name }}</span>
+                    <span v-if="node.category.fileCount > 0"
+                        class="hidden font-mono text-[11px] text-gemini-subtext md:inline">
+                        {{ formatFileCount(node.category.fileCount) }}
+                    </span>
+                </RouterLink>
+            </template>
 
             <hr class="my-1 border-gemini-border" />
 
