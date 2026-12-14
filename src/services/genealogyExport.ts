@@ -127,6 +127,9 @@ function renderStoryHtmlForExport(
             if (includeAttachments) {
                 const dataUrl = attachmentDataUrlById.get(attId)
                 if (dataUrl) {
+                    if (attr === 'href') {
+                        return `href="${dataUrl}" target="_blank" rel="noopener noreferrer"`
+                    }
                     return `${attr}="${dataUrl}"`
                 }
             }
@@ -1099,6 +1102,30 @@ export function buildGenealogyExportHtml(
     main.querySelectorAll('[data-select]').forEach(t => t.addEventListener('click', () => selectPerson(t.getAttribute('data-select'))));
   }
 
+  const blobUrlCache = new Map();
+  function dataUrlToBlobUrl(dataUrl) {
+    if (blobUrlCache.has(dataUrl)) return blobUrlCache.get(dataUrl);
+    const comma = dataUrl.indexOf(',');
+    if (comma === -1) return null;
+    const header = dataUrl.slice(0, comma);
+    const payload = dataUrl.slice(comma + 1);
+    const mimeMatch = header.match(/^data:([^;,]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+    const isBase64 = /;base64$/i.test(header);
+    let blob;
+    if (isBase64) {
+      const bin = atob(payload);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blob = new Blob([bytes], { type: mime });
+    } else {
+      blob = new Blob([decodeURIComponent(payload)], { type: mime });
+    }
+    const url = URL.createObjectURL(blob);
+    blobUrlCache.set(dataUrl, url);
+    return url;
+  }
+
   function renderStories(main) {
     if (activeStoryId) {
       const st = stories.find(s => s.id === activeStoryId);
@@ -1117,6 +1144,16 @@ export function buildGenealogyExportHtml(
         '<div class="story-body">' + st.bodyHtml + '</div>' + attHtml + '</div>';
       main.querySelector('#st-back').addEventListener('click', () => { activeStoryId = null; render(); });
       main.querySelectorAll('[data-select]').forEach(b => b.addEventListener('click', () => selectPerson(b.getAttribute('data-select'))));
+      main.querySelectorAll('.story-body a[href^="data:"]').forEach(a => {
+        if (a.hasAttribute('download')) return;
+        a.addEventListener('click', (e) => {
+          const dataUrl = a.getAttribute('href');
+          const blobUrl = dataUrl ? dataUrlToBlobUrl(dataUrl) : null;
+          if (!blobUrl) return;
+          e.preventDefault();
+          window.open(blobUrl, '_blank', 'noopener,noreferrer');
+        });
+      });
       return;
     }
 

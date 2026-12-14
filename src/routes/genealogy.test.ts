@@ -196,10 +196,18 @@ describe('genealogy API routes', () => {
             snippet: string
         }
 
+        const pdfForm = new FormData()
+        pdfForm.append('file', new File(['%PDF-1.4'], 'deed.pdf', { type: 'application/pdf' }))
+        pdfForm.append('storyId', pubStory.id)
+        const pdfRes = await app.request('/attachments', { method: 'POST', body: pdfForm })
+        const { snippet: pdfSnippet } = (await pdfRes.json()) as {
+            snippet: string
+        }
+
         await app.request(`/stories/${pubStory.id}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ bodyMd: `Look at this photo:\n\n${snippet}` }),
+            body: JSON.stringify({ bodyMd: `Look at this photo:\n\n${snippet}\n\n${pdfSnippet}` }),
         })
 
         // Draft story (should be excluded by default)
@@ -228,7 +236,7 @@ describe('genealogy API routes', () => {
         expect(summary.peopleCount).toBe(1)
         expect(summary.publishedStoriesCount).toBe(1)
         expect(summary.draftStoriesCount).toBe(1)
-        expect(summary.attachmentsCount).toBe(1)
+        expect(summary.attachmentsCount).toBe(2)
 
         // Default HTML export: light theme, inline base64 image, excludes draft, escapes </script>
         const htmlRes = await app.request('/export/html?title=Vault%20Test')
@@ -244,6 +252,9 @@ describe('genealogy API routes', () => {
         expect(html).toContain('Published Farm Story')
         expect(html).not.toContain('Secret Unfinished Draft')
         expect(html).toContain('data:image/png;base64,UE5HREFUQQ==')
+        expect(html).toContain('data:application/pdf;base64,')
+        expect(html).toContain('target=\\"_blank\\"')
+        expect(html).toContain('function dataUrlToBlobUrl(dataUrl)')
         expect(html).not.toContain('</script><script>alert(1)')
 
         // Include drafts + text-only mode
