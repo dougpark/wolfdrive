@@ -40,4 +40,17 @@ prod-status:
 # Start voice service
 voice-start:
 	./services/voice-transcribe/.venv/bin/python ./services/voice-transcribe/server.py
-	
+
+family_project := "/home/dougpark/world/Production/Projects/family"
+genealogy_export_out := "./data-prod/genealogy/family-archive.html"
+
+# Export the self-contained genealogy HTML archive locally
+export-genealogy:
+	bun run src/scripts/exportGenealogy.ts --out {{genealogy_export_out}}
+
+# Export genealogy archive, copy to partner family project, and deploy
+deploy-genealogy: export-genealogy
+	@test -d "{{family_project}}" || (echo "Partner project not found: {{family_project}}" >&2; exit 1)
+	mkdir -p "{{family_project}}/data"
+	cp "{{genealogy_export_out}}" "{{family_project}}/data/family-archive.html"
+	just --justfile "{{family_project}}/justfile" --working-directory "{{family_project}}" deploy

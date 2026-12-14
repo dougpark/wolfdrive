@@ -239,6 +239,8 @@ describe('genealogy API routes', () => {
 
         expect(html).toContain('data-theme="light"')
         expect(html).toContain('id="theme-toggle"')
+        expect(html).toContain('<button type="button" data-tab="tree" class="primary">Tree</button>')
+        expect(html).toContain("let activeTab = 'tree';")
         expect(html).toContain('Published Farm Story')
         expect(html).not.toContain('Secret Unfinished Draft')
         expect(html).toContain('data:image/png;base64,UE5HREFUQQ==')
@@ -264,5 +266,28 @@ describe('genealogy API routes', () => {
         const exportedPub = parsedArchive.stories.find((s) => s.title === 'Published Farm Story')!
         expect(exportedPub.bodyHtml).toContain('[Image omitted in text-only export: farm.png]')
         expect(exportedPub.bodyHtml).not.toContain(`/api/genealogy/attachments/${attachment.id}`)
+
+        // Default focus person resolves to Elton Allen Park (1930) when present
+        const eltonRes = await app.request('/people', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                displayName: 'Elton Allen Park',
+                birthDate: '1930-05-10',
+                livingStatus: 'deceased',
+            }),
+        })
+        expect(eltonRes.status).toBe(201)
+        const { person: elton } = (await eltonRes.json()) as { person: { id: string } }
+
+        const eltonHtmlRes = await app.request('/export/html')
+        expect(eltonHtmlRes.status).toBe(200)
+        const eltonHtml = await eltonHtmlRes.text()
+        const eltonJsonMatch = eltonHtml.match(
+            /<script type="application\/json" id="genealogy-archive">([\s\S]*?)<\/script>/,
+        )
+        expect(eltonJsonMatch).not.toBeNull()
+        const eltonArchive = JSON.parse(eltonJsonMatch![1]!) as { focusPersonId: string | null }
+        expect(eltonArchive.focusPersonId).toBe(elton.id)
     })
 })

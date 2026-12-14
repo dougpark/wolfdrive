@@ -378,7 +378,7 @@ function fitAll(): void {
     translateY.value = rect.height / 2 - cy * nextScale
 }
 
-function zoomBy(factor: number): void {
+function zoomBy(factor: number, origin?: { x: number; y: number }): void {
     const el = containerRef.value
     const nextScale = Math.max(0.25, Math.min(2.2, scale.value * factor))
     if (!el) {
@@ -386,8 +386,8 @@ function zoomBy(factor: number): void {
         return
     }
     const rect = el.getBoundingClientRect()
-    const cx = rect.width / 2
-    const cy = rect.height / 2
+    const cx = origin ? origin.x - rect.left : rect.width / 2
+    const cy = origin ? origin.y - rect.top : rect.height / 2
     translateX.value = cx - ((cx - translateX.value) / scale.value) * nextScale
     translateY.value = cy - ((cy - translateY.value) / scale.value) * nextScale
     scale.value = nextScale
@@ -395,7 +395,16 @@ function zoomBy(factor: number): void {
 
 function onWheel(event: WheelEvent): void {
     event.preventDefault()
-    zoomBy(event.deltaY < 0 ? 1.12 : 0.89)
+    if (event.deltaY === 0) return
+
+    let delta = event.deltaY
+    if (event.deltaMode === 1) delta *= 16
+    else if (event.deltaMode === 2) delta *= 240
+
+    const clamped = Math.max(-80, Math.min(80, delta))
+    const sensitivity = event.ctrlKey ? 0.004 : 0.0012
+    const factor = Math.exp(-clamped * sensitivity)
+    zoomBy(factor, { x: event.clientX, y: event.clientY })
 }
 
 function onPointerDown(event: PointerEvent): void {

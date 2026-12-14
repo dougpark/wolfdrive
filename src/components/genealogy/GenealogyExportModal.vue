@@ -26,8 +26,20 @@ const emit = defineEmits<{
 
 const { people, focusPersonId, graphIndex } = useGenealogy()
 
+function resolveDefaultExportFocusId(): string {
+    const elton =
+        people.value.find((p) => p.externalKey === 'EltonPark1930') ??
+        people.value.find(
+            (p) =>
+                p.displayName.trim().toLowerCase() === 'elton allen park' &&
+                p.birthYear === 1930,
+        ) ??
+        people.value.find((p) => p.displayName.trim().toLowerCase() === 'elton allen park')
+    return elton?.id ?? focusPersonId.value ?? people.value[0]?.id ?? ''
+}
+
 const title = ref('Park & Guenzel Family Archive')
-const exportFocusId = ref<string>(focusPersonId.value ?? '')
+const exportFocusId = ref<string>(resolveDefaultExportFocusId())
 const focusPickerOpen = ref(false)
 const includeAttachments = ref(true)
 const includeDrafts = ref(false)
@@ -106,6 +118,12 @@ function handleDownload(): void {
     anchor.remove()
     emit('close')
 }
+
+watch(people, () => {
+    if (!exportFocusId.value) {
+        exportFocusId.value = resolveDefaultExportFocusId()
+    }
+})
 
 watch(includeDrafts, () => {
     void fetchSummary()

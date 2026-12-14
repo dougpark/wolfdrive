@@ -310,12 +310,20 @@ export function buildGenealogyExportHtml(
         updatedAt: story.updatedAt,
     }))
 
+    const defaultFocusPerson =
+        people.find((p) => p.externalKey === 'EltonPark1930') ??
+        people.find(
+            (p) =>
+                p.displayName.trim().toLowerCase() === 'elton allen park' &&
+                p.birthYear === 1930,
+        ) ??
+        people.find((p) => p.displayName.trim().toLowerCase() === 'elton allen park') ??
+        people[0]
+
     const resolvedFocusId =
         options.focusPersonId && people.some((p) => p.id === options.focusPersonId)
             ? options.focusPersonId
-            : (people.find((p) => p.externalKey === 'DouglasPark1964')?.id ??
-              people[0]?.id ??
-              null)
+            : (defaultFocusPerson?.id ?? null)
 
     const archivePayload = {
         schemaVersion: 1,
@@ -493,8 +501,8 @@ export function buildGenealogyExportHtml(
   </header>
 
   <nav class="tabs" id="tab-bar" aria-label="Archive views">
-    <button type="button" data-tab="timeline" class="primary">Timeline</button>
-    <button type="button" data-tab="tree">Tree</button>
+    <button type="button" data-tab="timeline">Timeline</button>
+    <button type="button" data-tab="tree" class="primary">Tree</button>
     <button type="button" data-tab="directory">Directory</button>
     <button type="button" data-tab="stories">Stories</button>
   </nav>
@@ -539,7 +547,7 @@ export function buildGenealogyExportHtml(
     partnersByPerson.get(u.partnerBId).add(u.partnerAId);
   }
 
-  let activeTab = 'timeline';
+  let activeTab = 'tree';
   let focusId = archive.focusPersonId || (people[0] && people[0].id) || null;
   let selectedId = null;
   let activeStoryId = null;
@@ -779,10 +787,16 @@ export function buildGenealogyExportHtml(
     }
     wrap.addEventListener('wheel', (e) => {
       e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      if (e.deltaY === 0) return;
+      let delta = e.deltaY;
+      if (e.deltaMode === 1) delta *= 16;
+      else if (e.deltaMode === 2) delta *= 240;
+      const clamped = Math.max(-80, Math.min(80, delta));
+      const sensitivity = e.ctrlKey ? 0.004 : 0.0012;
+      const factor = Math.exp(-clamped * sensitivity);
       const next = Math.max(0.25, Math.min(2.5, scale * factor));
       const r = wrap.getBoundingClientRect();
-      const cx = r.width / 2, cy = r.height / 2;
+      const cx = e.clientX - r.left, cy = e.clientY - r.top;
       tx = cx - ((cx - tx) / scale) * next;
       ty = cy - ((cy - ty) / scale) * next;
       scale = next;
