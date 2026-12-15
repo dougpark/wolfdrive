@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
     ArrowLeft,
     BookOpenText,
+    ChevronDown,
     ChevronLeft,
     ChevronRight,
     Info,
@@ -53,6 +54,17 @@ const pickerFileIds = ref<string[] | null>(null)
 const pickerSubtitle = ref<string | undefined>(undefined)
 const songInfoTrack = ref<MediaFile | null>(null)
 const showSleevePanel = ref(false)
+const isMobile = ref(false)
+let mobileMql: MediaQueryList | null = null
+const expandedTrackId = ref<string | null>(null)
+
+function updateIsMobile(event?: MediaQueryListEvent) {
+    isMobile.value = event ? event.matches : (mobileMql?.matches ?? false)
+}
+
+function toggleExpandTrack(id: string) {
+    expandedTrackId.value = expandedTrackId.value === id ? null : id
+}
 const { allCategories, fetchCategories } = useCategories()
 const { createInstantPlaylist, getPlaylist } = usePlaylists()
 const errorMessage = ref('')
@@ -462,10 +474,14 @@ function onMetadataPanelKeydown(event: KeyboardEvent) {
 }
 
 onMounted(() => {
+    mobileMql = window.matchMedia('(max-width: 767px)')
+    updateIsMobile()
+    mobileMql.addEventListener('change', updateIsMobile)
     document.addEventListener('keydown', onMetadataPanelKeydown)
 })
 
 onBeforeUnmount(() => {
+    mobileMql?.removeEventListener('change', updateIsMobile)
     trackMetaRequestId++
     playlistRequestId++
     document.removeEventListener('keydown', onMetadataPanelKeydown)
@@ -474,15 +490,15 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <main class="min-h-screen bg-gemini-bg p-8 text-gemini-text">
-        <div v-if="isLoading" class="rounded-3xl border border-gemini-border bg-gemini-card p-8 shadow-sm">
+    <main class="min-h-screen bg-gemini-bg px-3 py-4 text-gemini-text sm:px-6 md:p-8">
+        <div v-if="isLoading" class="rounded-3xl border border-gemini-border bg-gemini-card p-6 md:p-8 shadow-sm">
             Loading album...
         </div>
-        <div v-else-if="errorMessage" class="rounded-3xl border border-gemini-border bg-gemini-card p-8 shadow-sm">
+        <div v-else-if="errorMessage" class="rounded-3xl border border-gemini-border bg-gemini-card p-6 md:p-8 shadow-sm">
             {{ errorMessage }}
         </div>
 
-        <div v-else class="mx-auto flex flex-col gap-6 transition-all"
+        <div v-else class="mx-auto flex flex-col gap-4 md:gap-6 transition-all"
             :class="showSleevePanel ? 'max-w-7xl' : 'max-w-5xl'">
             <div class="flex items-center justify-between gap-4">
                 <BaseButton @click="goBack">
@@ -519,31 +535,31 @@ onBeforeUnmount(() => {
                 </div>
             </div>
 
-            <div class="grid grid-cols-1 items-start gap-6" :class="showSleevePanel ? 'lg:grid-cols-12' : ''">
-                <div class="flex min-w-0 flex-col gap-6" :class="showSleevePanel ? 'lg:col-span-7' : ''">
-            <div class="rounded-3xl border border-gemini-border bg-gemini-card p-8 shadow-sm">
-                <div class="flex flex-col gap-8 sm:flex-row">
+            <div class="grid grid-cols-1 items-start gap-4 md:gap-6" :class="showSleevePanel ? 'lg:grid-cols-12' : ''">
+                <div class="flex min-w-0 flex-col gap-4 md:gap-6" :class="showSleevePanel ? 'lg:col-span-7' : ''">
+            <div class="rounded-3xl border border-gemini-border bg-gemini-card p-5 md:p-8 shadow-sm">
+                <div class="flex flex-col gap-5 sm:flex-row sm:gap-8">
                     <div
-                        class="flex h-56 w-56 shrink-0 items-center justify-center overflow-hidden rounded-3xl bg-gemini-surface">
+                        class="mx-auto flex h-44 w-44 shrink-0 items-center justify-center overflow-hidden rounded-3xl bg-gemini-surface sm:mx-0 sm:h-56 sm:w-56">
                         <img v-if="!artFailed" :src="albumArtUrl" :alt="trackMeta?.album || 'Album art'"
                             class="h-full w-full object-cover" @error="artFailed = true" />
                         <Music v-else class="h-16 w-16 text-gemini-subtext" />
                     </div>
 
                     <div class="flex min-w-0 flex-1 flex-col justify-between">
-                        <div class="min-w-0">
+                        <div class="min-w-0 text-center sm:text-left">
                             <button type="button"
-                                class="block max-w-full cursor-pointer truncate text-left text-sm font-medium transition-colors hover:text-gemini-blue hover:underline"
+                                class="mx-auto block max-w-full cursor-pointer truncate text-sm font-medium transition-colors hover:text-gemini-blue hover:underline sm:mx-0 sm:text-left"
                                 :class="playlistMode === 'album' ? 'text-gemini-blue' : 'text-gemini-subtext'"
                                 title="Play full album"
                                 @click="switchToAlbum()">
                                 {{ trackMeta?.album || '—' }}
                             </button>
-                            <h1 class="mt-1 truncate text-2xl font-semibold tracking-tight">
+                            <h1 class="mt-1 truncate text-xl font-semibold tracking-tight sm:text-2xl">
                                 {{ trackMeta?.title || currentTrack()?.filename }}
                             </h1>
                             <button type="button"
-                                class="mt-1 block max-w-full cursor-pointer truncate text-left text-base transition-colors hover:text-gemini-blue hover:underline"
+                                class="mx-auto mt-1 block max-w-full cursor-pointer truncate text-sm transition-colors hover:text-gemini-blue hover:underline sm:mx-0 sm:text-left sm:text-base"
                                 :class="playlistMode === 'artist' ? 'font-medium text-gemini-blue' : 'text-gemini-subtext'"
                                 title="Play all songs by this artist"
                                 @click="switchToArtist(trackMeta?.artist && trackMeta.artist !== 'Unknown Artist' ? trackMeta.artist : undefined)">
@@ -551,7 +567,7 @@ onBeforeUnmount(() => {
                             </button>
                         </div>
 
-                        <div class="mt-6">
+                        <div class="mt-5 sm:mt-6">
                             <input type="range" min="0" :max="duration || 0" step="1" :value="position"
                                 class="w-full accent-gemini-blue" @input="onSeekInput" />
                             <div class="mt-1 flex items-center justify-between text-xs text-gemini-subtext">
@@ -560,14 +576,14 @@ onBeforeUnmount(() => {
                             </div>
                         </div>
 
-                        <div class="mt-4 flex flex-wrap items-center gap-3">
+                        <div class="mt-4 flex flex-wrap items-center justify-center gap-2 sm:justify-start sm:gap-3">
                             <button type="button"
                                 class="cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text disabled:cursor-not-allowed disabled:opacity-40"
                                 :disabled="currentIndex <= 0" title="Previous track" @click="previous">
                                 <SkipBack class="h-5 w-5" />
                             </button>
                             <button type="button"
-                                class="cursor-pointer rounded-full bg-gemini-blue p-4 text-white shadow-sm transition-all hover:opacity-90"
+                                class="cursor-pointer rounded-full bg-gemini-blue p-3.5 sm:p-4 text-white shadow-sm transition-all hover:opacity-90"
                                 :title="isPlaying ? 'Pause' : 'Play'" @click="toggle">
                                 <Pause v-if="isPlaying" class="h-6 w-6" />
                                 <Play v-else class="h-6 w-6" />
@@ -611,7 +627,7 @@ onBeforeUnmount(() => {
                             />
                         </div>
 
-                        <div class="mt-4 flex items-center gap-3">
+                        <div class="mt-4 hidden sm:flex items-center gap-3">
                             <component :is="volumeIcon" class="h-4 w-4 shrink-0 text-gemini-subtext" />
                             <input type="range" min="0" max="1" step="0.05" :value="volume"
                                 aria-label="Volume"
@@ -622,7 +638,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="rounded-3xl border border-gemini-border bg-gemini-card shadow-sm">
-                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border px-6 py-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border px-4 py-3.5 md:px-6 md:py-4">
                     <div class="min-w-0">
                         <span class="text-sm font-semibold tracking-tight text-gemini-text">
                             {{ playlistMode === 'playlist' ? 'Playlist' : playlistMode === 'album' ? 'Album' : 'Artist' }}
@@ -660,78 +676,145 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="divide-y divide-gemini-border" :class="{ 'opacity-60': isSwitchingPlaylist }">
                     <div v-for="(track, index) in playlist" :key="track.id"
-                        class="flex items-center gap-2 px-4 py-2 transition-colors hover:bg-gemini-surface/60"
+                        class="flex flex-col px-3 py-2 md:px-4 transition-colors hover:bg-gemini-surface/60"
                         :class="index === currentIndex ? 'bg-gemini-blue/10' : ''">
-                        <button type="button"
-                            class="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-xl px-2 py-1 text-left"
-                            @click="playIndex(index)">
-                            <span class="min-w-0">
-                                <span class="block truncate text-sm"
-                                    :class="index === currentIndex ? 'font-semibold text-gemini-blue' : 'text-gemini-text'">
-                                    {{ index + 1 }}. {{ trackLabel(track) }}
-                                </span>
-                                <span v-if="playlistMode === 'playlist' && (track.audioArtist || track.audioAlbum)"
-                                    class="block truncate text-xs text-gemini-subtext">
-                                    <span v-if="track.audioArtist" class="hover:text-gemini-blue hover:underline"
-                                        title="Play all songs by this artist"
-                                        @click.stop="switchToArtist(track.audioArtist!, track)">
-                                        {{ track.audioArtist }}
+                        <!-- Primary Track Row -->
+                        <div class="flex items-center gap-1 md:gap-2">
+                            <button type="button"
+                                class="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 md:gap-3 rounded-xl px-1.5 py-1 md:px-2 text-left"
+                                @click="playIndex(index)">
+                                <span class="min-w-0">
+                                    <span class="block truncate text-sm"
+                                        :class="index === currentIndex ? 'font-semibold text-gemini-blue' : 'text-gemini-text'">
+                                        {{ index + 1 }}. {{ trackLabel(track) }}
                                     </span>
-                                    <span v-if="track.audioArtist && track.audioAlbum"> &middot; </span>
-                                    <span v-if="track.audioAlbum" class="hover:text-gemini-blue hover:underline"
-                                        title="Play this album"
-                                        @click.stop="switchToAlbum(track)">
-                                        {{ track.audioAlbum }}
+                                    <span v-if="playlistMode === 'playlist' && (track.audioArtist || track.audioAlbum)"
+                                        class="block truncate text-xs text-gemini-subtext">
+                                        <span v-if="track.audioArtist" class="hover:text-gemini-blue hover:underline"
+                                            title="Play all songs by this artist"
+                                            @click.stop="switchToArtist(track.audioArtist!, track)">
+                                            {{ track.audioArtist }}
+                                        </span>
+                                        <span v-if="track.audioArtist && track.audioAlbum"> &middot; </span>
+                                        <span v-if="track.audioAlbum" class="hover:text-gemini-blue hover:underline"
+                                            title="Play this album"
+                                            @click.stop="switchToAlbum(track)">
+                                            {{ track.audioAlbum }}
+                                        </span>
+                                    </span>
+                                    <span v-else-if="playlistMode === 'album' && hasMultipleArtists && track.audioArtist"
+                                        class="block truncate text-xs text-gemini-subtext">
+                                        <span class="hover:text-gemini-blue hover:underline"
+                                            title="Play all songs by this artist"
+                                            @click.stop="switchToArtist(track.audioArtist!, track)">
+                                            {{ track.audioArtist }}
+                                        </span>
+                                    </span>
+                                    <span v-else-if="playlistMode === 'artist' && track.audioAlbum"
+                                        class="block truncate text-xs text-gemini-subtext">
+                                        <span class="hover:text-gemini-blue hover:underline"
+                                            title="Play this album"
+                                            @click.stop="switchToAlbum(track)">
+                                            {{ track.audioAlbum }}
+                                        </span>
                                     </span>
                                 </span>
-                                <span v-else-if="playlistMode === 'album' && hasMultipleArtists && track.audioArtist"
-                                    class="block truncate text-xs text-gemini-subtext">
-                                    <span class="hover:text-gemini-blue hover:underline"
-                                        title="Play all songs by this artist"
-                                        @click.stop="switchToArtist(track.audioArtist!, track)">
-                                        {{ track.audioArtist }}
-                                    </span>
+                                <span v-if="index === currentIndex && isPlaying"
+                                    class="shrink-0 text-xs font-medium text-gemini-blue">
+                                    Playing
                                 </span>
-                                <span v-else-if="playlistMode === 'artist' && track.audioAlbum"
-                                    class="block truncate text-xs text-gemini-subtext">
-                                    <span class="hover:text-gemini-blue hover:underline"
-                                        title="Play this album"
-                                        @click.stop="switchToAlbum(track)">
-                                        {{ track.audioAlbum }}
-                                    </span>
-                                </span>
-                            </span>
-                            <span v-if="index === currentIndex && isPlaying" class="shrink-0 text-xs text-gemini-blue">
-                                Playing
-                            </span>
-                        </button>
-                        <div class="flex w-24 shrink-0 justify-end" @click.stop>
-                            <StarRating :rating="getRating(track)" interactive
-                                @rate="(value) => handleRate(track, value)" />
+                            </button>
+
+                            <!-- Desktop Track Controls -->
+                            <div class="hidden md:flex items-center gap-2 shrink-0">
+                                <div class="flex w-24 shrink-0 justify-end" @click.stop>
+                                    <StarRating :rating="getRating(track)" interactive
+                                        @rate="(value) => handleRate(track, value)" />
+                                </div>
+                                <button type="button"
+                                    class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
+                                    :aria-label="`Add ${trackLabel(track)} to playlist`" title="Add to playlist"
+                                    @click="openPlaylistPicker(track)">
+                                    <ListPlus class="h-4 w-4" />
+                                </button>
+                                <button type="button"
+                                    class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
+                                    :aria-label="`Song Info for ${trackLabel(track)}`" title="Song Info"
+                                    @click="songInfoTrack = track">
+                                    <Info class="h-4 w-4" />
+                                </button>
+                                <SongActionsMenu
+                                    :track="track"
+                                    align="right"
+                                    size="sm"
+                                    :creating-instant="isCreatingInstant"
+                                    @instant-playlist="handleInstantPlaylist"
+                                    @add-to-playlist="openPlaylistPicker"
+                                    @play-album="(t) => switchToAlbum(t)"
+                                    @play-artist="(t) => switchToArtist(t.audioArtist || undefined, t)"
+                                    @show-song-info="(t) => { songInfoTrack = t }"
+                                />
+                            </div>
+
+                            <!-- Mobile Expand & Actions -->
+                            <div class="flex md:hidden items-center gap-0.5 shrink-0" @click.stop>
+                                <button type="button"
+                                    class="cursor-pointer rounded-lg p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text"
+                                    :aria-expanded="expandedTrackId === track.id"
+                                    :aria-label="expandedTrackId === track.id ? `Hide details for ${trackLabel(track)}` : `Show details for ${trackLabel(track)}`"
+                                    @click="toggleExpandTrack(track.id)">
+                                    <ChevronDown class="h-4 w-4 transition-transform duration-150"
+                                        :class="{ 'rotate-180 text-gemini-blue': expandedTrackId === track.id }" />
+                                </button>
+                                <SongActionsMenu
+                                    :track="track"
+                                    align="right"
+                                    size="sm"
+                                    :creating-instant="isCreatingInstant"
+                                    @instant-playlist="handleInstantPlaylist"
+                                    @add-to-playlist="openPlaylistPicker"
+                                    @play-album="(t) => switchToAlbum(t)"
+                                    @play-artist="(t) => switchToArtist(t.audioArtist || undefined, t)"
+                                    @show-song-info="(t) => { songInfoTrack = t }"
+                                />
+                            </div>
                         </div>
-                        <button type="button"
-                            class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
-                            :aria-label="`Add ${trackLabel(track)} to playlist`" title="Add to playlist"
-                            @click="openPlaylistPicker(track)">
-                            <ListPlus class="h-4 w-4" />
-                        </button>
-                        <button type="button"
-                            class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-card hover:text-gemini-blue"
-                            :aria-label="`Song Info for ${trackLabel(track)}`" title="Song Info"
-                            @click="songInfoTrack = track">
-                            <Info class="h-4 w-4" />
-                        </button>
-                        <SongActionsMenu
-                            :track="track"
-                            align="right"
-                            size="sm"
-                            :creating-instant="isCreatingInstant"
-                            @instant-playlist="handleInstantPlaylist"
-                            @add-to-playlist="openPlaylistPicker"
-                            @play-album="(t) => switchToAlbum(t)"
-                            @play-artist="(t) => switchToArtist(t.audioArtist || undefined, t)"
-                            @show-song-info="(t) => { songInfoTrack = t }"
-                        />
+
+                        <!-- Mobile Expanded 2nd Detail Row -->
+                        <div v-if="isMobile && expandedTrackId === track.id"
+                            class="mt-2 space-y-2.5 border-t border-gemini-border/70 px-1.5 pb-1 pt-2.5 text-xs text-gemini-subtext"
+                            @click.stop>
+                            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                                <span v-if="track.extension"
+                                    class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-[11px] uppercase text-gemini-text">
+                                    {{ track.extension }}
+                                </span>
+                                <span>{{ formatFileSize(track.sizeBytes) }}</span>
+                                <template v-if="track.playCount">
+                                    <span>&bull;</span>
+                                    <span>{{ track.playCount }} {{ track.playCount === 1 ? 'play' : 'plays' }}</span>
+                                </template>
+                            </div>
+
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <StarRating :rating="getRating(track)" interactive size="md"
+                                    @rate="(value) => handleRate(track, value)" />
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button"
+                                        class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gemini-border bg-gemini-surface px-2.5 py-1.5 text-xs font-medium text-gemini-text transition-colors hover:border-gemini-blue hover:text-gemini-blue"
+                                        @click="openPlaylistPicker(track)">
+                                        <ListPlus class="h-3.5 w-3.5" />
+                                        <span>Playlist</span>
+                                    </button>
+                                    <button type="button"
+                                        class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gemini-border bg-gemini-surface px-2.5 py-1.5 text-xs font-medium text-gemini-text transition-colors hover:border-gemini-blue hover:text-gemini-blue"
+                                        @click="songInfoTrack = track">
+                                        <Info class="h-3.5 w-3.5" />
+                                        <span>Info</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>

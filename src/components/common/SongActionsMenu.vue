@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Disc3, Download, Info, ListPlus, MoreVertical, Sparkles, User } from 'lucide-vue-next'
+import { Disc3, Download, Info, ListPlus, MoreVertical, Music, Sparkles, Star, User, X } from 'lucide-vue-next'
+import { getRating, setRating } from '@/composables/useFileRating'
+import StarRating from '@/components/common/StarRating.vue'
 import type { MediaFile } from '@/types/media'
 
 const props = withDefaults(defineProps<{
@@ -25,15 +27,30 @@ const emit = defineEmits<{
 const MENU_WIDTH = 208
 
 const isOpen = ref(false)
+const isMobile = ref(false)
+let mobileMql: MediaQueryList | null = null
 const rootEl = ref<HTMLElement | null>(null)
 const triggerEl = ref<HTMLElement | null>(null)
 const menuEl = ref<HTMLElement | null>(null)
 const menuPos = ref({ top: 0, left: 0 })
 
 const trackLabel = computed(() => props.track.audioTitle || props.track.filename.replace(/\.[^.]+$/, ''))
+const trackSubtitle = computed(() => {
+    const parts = [props.track.audioArtist, props.track.audioAlbum].filter(Boolean)
+    return parts.length ? parts.join(' \u00b7 ') : props.track.relativePath
+})
 const streamUrl = computed(() => `/api/stream/${encodeURIComponent(props.track.id)}`)
 const hasArtist = computed(() => Boolean(props.track.audioArtist && props.track.audioArtist !== 'Unknown Artist'))
 const hasAlbum = computed(() => Boolean(props.track.audioAlbum && props.track.audioAlbum !== 'Unknown Album'))
+const currentRating = computed(() => getRating(props.track))
+
+function updateIsMobile(event?: MediaQueryListEvent) {
+    isMobile.value = event ? event.matches : (mobileMql?.matches ?? false)
+}
+
+function handleWindowScroll() {
+    if (!isMobile.value) closeMenu()
+}
 
 function positionMenu() {
     const trigger = triggerEl.value
@@ -55,7 +72,7 @@ function closeMenu() {
 
 async function toggleMenu() {
     isOpen.value = !isOpen.value
-    if (isOpen.value) {
+    if (isOpen.value && !isMobile.value) {
         await nextTick()
         positionMenu()
     }
@@ -69,6 +86,17 @@ function handleDocumentClick(event: MouseEvent) {
 
 function handleKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') closeMenu()
+}
+
+async function rate(value: number) {
+    const updated = await setRating(props.track.id, value)
+    if (updated) {
+        props.track.tags = updated
+        window.dispatchEvent(new CustomEvent('wolfdrive:file-tags-updated', {
+            detail: { fileId: props.track.id, tags: updated },
+        }))
+    }
+    closeMenu()
 }
 
 function triggerInstantPlaylist() {
@@ -108,15 +136,19 @@ function downloadTrack() {
 }
 
 onMounted(() => {
+    mobileMql = window.matchMedia('(max-width: 767px)')
+    updateIsMobile()
+    mobileMql.addEventListener('change', updateIsMobile)
     document.addEventListener('click', handleDocumentClick)
     document.addEventListener('keydown', handleKeydown)
-    window.addEventListener('scroll', closeMenu, true)
+    window.addEventListener('scroll', handleWindowScroll, true)
 })
 
 onBeforeUnmount(() => {
+    mobileMql?.removeEventListener('change', updateIsMobile)
     document.removeEventListener('click', handleDocumentClick)
     document.removeEventListener('keydown', handleKeydown)
-    window.removeEventListener('scroll', closeMenu, true)
+    window.removeEventListener('scroll', handleWindowScroll, true)
 })
 </script>
 
@@ -136,11 +168,114 @@ onBeforeUnmount(() => {
         </button>
 
         <Teleport to="body">
+            <!-- Mobile Bottom Sheet -->
             <div
-                v-if="isOpen"
+                v-if="isOpen && isMobile"
+                class="fixed inset-0 z-[55] bg-gemini-text/40 transition-opacity"
+                @click="closeMenu"
+            >
+                <div
+                    ref="menuEl"
+                    class="fixed inset-x-0 bottom-0 z-[60] max-h-[85vh] overflow-y-auto rounded-t-3xl border-t border-gemini-border bg-gemini-card pb-6 pt-3 text-gemini-text shadow-lg"
+                    role="dialog"
+                    aria-modal="true"
+                    :aria-label="`Actions for ${trackLabel}`"
+                    @click.stop
+                >
+                    <div class="mx-auto mb-3 h-1 w-10 rounded-full bg-gemini-border" />
+
+                    <div class="flex items-center gap-3 border-b border-gemini-border px-5 pb-3.5">
+                        <Music class="h-5 w-5 shrink-0 text-gemini-blue" />
+                        <div class="min-w-0 flex-1">
+                            <p class="truncate text-sm font-semibold text-gemini-text">{{ trackLabel }}</p>
+                            <p class="truncate text-xs text-gemini-subtext">{{ trackSubtitle }}</p>
+                        </div>
+                        <button
+                            type="button"
+                            class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text"
+                            aria-label="Close actions"
+                            @click="closeMenu"
+                        >
+                            <X class="h-4 w-4" />
+                        </button>
+                    </div>
+
+                    <div class="flex items-center justify-between border-b border-gemini-border px-5 py-3">
+                        <span class="flex items-center gap-3 text-sm text-gemini-text">
+                            <Star class="h-4 w-4 text-gemini-subtext" />
+                            <span>Rating</span>
+                        </span>
+                        <StarRating :rating="currentRating" interactive size="md" @rate="rate" />
+                    </div>
+
+                    <div class="py-1.5 text-sm" role="menu">
+                        <button
+                            type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface disabled:cursor-not-allowed disabled:opacity-50"
+                            :disabled="creatingInstant"
+                            role="menuitem"
+                            @click="triggerInstantPlaylist"
+                        >
+                            <Sparkles class="h-4 w-4 text-gemini-blue" />
+                            <span class="font-medium">{{ creatingInstant ? 'Creating playlist...' : 'Instant Playlist' }}</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem"
+                            @click="triggerAddToPlaylist"
+                        >
+                            <ListPlus class="h-4 w-4 text-gemini-subtext" />
+                            <span>Add to playlist</span>
+                        </button>
+                        <button
+                            v-if="hasAlbum"
+                            type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem"
+                            @click="triggerPlayAlbum"
+                        >
+                            <Disc3 class="h-4 w-4 text-gemini-subtext" />
+                            <span>Play album</span>
+                        </button>
+                        <button
+                            v-if="hasArtist"
+                            type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem"
+                            @click="triggerPlayArtist"
+                        >
+                            <User class="h-4 w-4 text-gemini-subtext" />
+                            <span>Play artist</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem"
+                            @click="triggerSongInfo"
+                        >
+                            <Info class="h-4 w-4 text-gemini-subtext" />
+                            <span>Song Info</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem"
+                            @click="downloadTrack"
+                        >
+                            <Download class="h-4 w-4 text-gemini-subtext" />
+                            <span>Download</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Desktop Popover Menu -->
+            <div
+                v-else-if="isOpen"
                 ref="menuEl"
                 :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
-                class="fixed z-50 w-52 overflow-hidden rounded-xl border border-gemini-border bg-gemini-card py-1 text-sm text-gemini-text shadow-md"
+                class="fixed z-[60] w-52 overflow-hidden rounded-xl border border-gemini-border bg-gemini-card py-1 text-sm text-gemini-text shadow-md"
                 role="menu"
             >
                 <button
