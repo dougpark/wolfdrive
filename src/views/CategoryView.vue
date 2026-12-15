@@ -64,10 +64,10 @@ onMounted(() => {
         @progress="handleProgress"
     >
         <template v-if="hasEpubs" #column-header>
-            <span class="hidden sm:block w-12 text-right" title="Reading progress">Read</span>
+            <span class="w-12 text-right" title="Reading progress">Read</span>
         </template>
         <template v-if="hasEpubs" #column-cell="{ file }">
-            <span class="hidden sm:block w-12 text-right font-mono"
+            <span class="w-12 text-right font-mono"
                 :class="progressMap[file.id]?.percentRead != null ? 'text-gemini-text' : 'text-gemini-subtext/50'">
                 {{ file.mediaCategory === 'epub' && progressMap[file.id]?.percentRead != null ? progressMap[file.id]!.percentRead + '%' : '—' }}
             </span>

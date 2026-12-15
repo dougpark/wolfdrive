@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, Download, ExternalLink, Info, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Sparkles, Star, Tag as TagIcon, Tags } from 'lucide-vue-next'
+import { ChevronLeft, Download, ExternalLink, Info, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Sparkles, Star, Tag as TagIcon, Tags, X } from 'lucide-vue-next'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { usePlaylists } from '@/composables/usePlaylists'
+import { getCategoryIcon } from '@/config/libraryCategories'
 import StarRating from '@/components/common/StarRating.vue'
 import type { MediaFile } from '@/types/media'
 
@@ -30,6 +31,8 @@ const SUBMENU_WIDTH = 160
 
 const isOpen = ref(false)
 const isRatingOpen = ref(false)
+const isMobile = ref(false)
+let mobileMql: MediaQueryList | null = null
 const rootEl = ref<HTMLElement | null>(null)
 const triggerEl = ref<HTMLElement | null>(null)
 const menuEl = ref<HTMLElement | null>(null)
@@ -38,6 +41,16 @@ const submenuEl = ref<HTMLElement | null>(null)
 const menuPos = ref({ top: 0, left: 0 })
 const submenuPos = ref({ top: 0, left: 0 })
 let closeRatingTimer: ReturnType<typeof setTimeout> | null = null
+
+function updateIsMobile(event?: MediaQueryListEvent) {
+    isMobile.value = event ? event.matches : (mobileMql?.matches ?? false)
+}
+
+function handleWindowScroll() {
+    // Only close the detached desktop popover on scroll; the mobile bottom sheet
+    // is fixed to the viewport and may scroll internally.
+    if (!isMobile.value) closeMenu()
+}
 
 const router = useRouter()
 const streamUrl = computed(() => `/api/stream/${encodeURIComponent(props.file.id)}`)
@@ -78,10 +91,20 @@ function closeMenu() {
 async function toggleMenu() {
     isOpen.value = !isOpen.value
     if (isOpen.value) {
-        await nextTick()
-        positionMenu()
+        if (!isMobile.value) {
+            await nextTick()
+            positionMenu()
+        }
     } else {
         isRatingOpen.value = false
+    }
+}
+
+function toggleRatingSubmenu() {
+    if (isRatingOpen.value) {
+        isRatingOpen.value = false
+    } else {
+        openRatingSubmenu()
     }
 }
 
@@ -174,17 +197,21 @@ async function createInstant() {
 }
 
 onMounted(() => {
+    mobileMql = window.matchMedia('(max-width: 767px)')
+    updateIsMobile()
+    mobileMql.addEventListener('change', updateIsMobile)
     document.addEventListener('click', handleDocumentClick)
     document.addEventListener('keydown', handleKeydown)
     // 'scroll' doesn't bubble, so a capturing window listener is needed to catch
     // scrolling inside AppLayout's <main> and close the now-detached fixed menu.
-    window.addEventListener('scroll', closeMenu, true)
+    window.addEventListener('scroll', handleWindowScroll, true)
 })
 
 onBeforeUnmount(() => {
+    mobileMql?.removeEventListener('change', updateIsMobile)
     document.removeEventListener('click', handleDocumentClick)
     document.removeEventListener('keydown', handleKeydown)
-    window.removeEventListener('scroll', closeMenu, true)
+    window.removeEventListener('scroll', handleWindowScroll, true)
     if (closeRatingTimer) clearTimeout(closeRatingTimer)
 })
 </script>
@@ -201,8 +228,101 @@ onBeforeUnmount(() => {
         </button>
 
         <Teleport to="body">
-            <div v-if="isOpen" ref="menuEl" :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
-                class="fixed z-50 w-48 overflow-visible rounded-xl border border-gemini-border bg-gemini-card py-1 text-sm text-gemini-text shadow-[0_8px_24px_rgba(0,0,0,0.12)]"
+            <!-- Mobile Bottom Sheet -->
+            <div v-if="isOpen && isMobile"
+                class="fixed inset-0 z-[55] bg-gemini-text/40 transition-opacity"
+                @click="closeMenu">
+                <div ref="menuEl"
+                    class="fixed inset-x-0 bottom-0 z-[60] max-h-[85vh] overflow-y-auto rounded-t-3xl border-t border-gemini-border bg-gemini-card pb-6 pt-3 text-gemini-text shadow-lg"
+                    role="dialog" aria-modal="true" :aria-label="`Actions for ${props.file.filename}`"
+                    @click.stop>
+                    <div class="mx-auto mb-3 h-1 w-10 rounded-full bg-gemini-border" />
+
+                    <div class="flex items-center gap-3 border-b border-gemini-border px-5 pb-3.5">
+                        <component :is="getCategoryIcon(props.file.mediaCategory)"
+                            class="h-5 w-5 shrink-0 text-gemini-blue" />
+                        <div class="min-w-0 flex-1">
+                            <p class="truncate text-sm font-semibold text-gemini-text">{{ props.file.filename }}</p>
+                            <p class="truncate font-mono text-xs text-gemini-subtext">{{ props.file.relativePath }}</p>
+                        </div>
+                        <button type="button"
+                            class="shrink-0 cursor-pointer rounded-xl p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text"
+                            aria-label="Close actions" @click="closeMenu">
+                            <X class="h-4 w-4" />
+                        </button>
+                    </div>
+
+                    <div class="flex items-center justify-between border-b border-gemini-border px-5 py-3">
+                        <span class="flex items-center gap-3 text-sm text-gemini-text">
+                            <Star class="h-4 w-4 text-gemini-subtext" />
+                            <span>Rating</span>
+                        </span>
+                        <StarRating :rating="currentRating" interactive size="md" @rate="rate" />
+                    </div>
+
+                    <div class="py-1.5 text-sm" role="menu">
+                        <button type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="downloadFile">
+                            <Download class="h-4 w-4 text-gemini-subtext" />
+                            <span>Download</span>
+                        </button>
+                        <button v-if="props.file.mediaCategory === 'audio'" type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="playAlbum">
+                            <PlayCircle class="h-4 w-4 text-gemini-subtext" />
+                            <span>Play</span>
+                        </button>
+                        <button v-if="props.file.mediaCategory === 'audio'" type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="addToPlaylist">
+                            <ListPlus class="h-4 w-4 text-gemini-subtext" />
+                            <span>Add to playlist</span>
+                        </button>
+                        <button v-if="props.file.mediaCategory === 'audio'" type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface disabled:opacity-50"
+                            :disabled="isCreatingInstant"
+                            role="menuitem" @click="createInstant">
+                            <Sparkles class="h-4 w-4 text-gemini-subtext" />
+                            <span>Instant Playlist</span>
+                        </button>
+                        <button v-if="props.file.mediaCategory === 'audio'" type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="showSongInfo">
+                            <Info class="h-4 w-4 text-gemini-subtext" />
+                            <span>Song Info</span>
+                        </button>
+                        <button type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="openInNewTab">
+                            <ExternalLink class="h-4 w-4 text-gemini-subtext" />
+                            <span>Open in new tab</span>
+                        </button>
+                        <button type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="editCategories">
+                            <Tags class="h-4 w-4 text-gemini-subtext" />
+                            <span>Edit categories</span>
+                        </button>
+                        <button type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="editTags">
+                            <TagIcon class="h-4 w-4 text-gemini-subtext" />
+                            <span>Manage tags</span>
+                        </button>
+                        <button type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="askLocalAi">
+                            <MessageSquareText class="h-4 w-4 text-gemini-subtext" />
+                            <span>Ask local AI</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Desktop Popover Menu -->
+            <div v-else-if="isOpen" ref="menuEl" :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
+                class="fixed z-[60] w-48 overflow-visible rounded-xl border border-gemini-border bg-gemini-card py-1 text-sm text-gemini-text shadow-[0_8px_24px_rgba(0,0,0,0.12)]"
                 role="menu">
                 <button type="button"
                     class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"
@@ -243,7 +363,7 @@ onBeforeUnmount(() => {
                 </button>
                 <button ref="ratingTriggerEl" type="button"
                     class="flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"
-                    role="menuitem" @mouseenter="openRatingSubmenu" @mouseleave="scheduleCloseSubmenu">
+                    role="menuitem" @click="toggleRatingSubmenu" @mouseenter="openRatingSubmenu" @mouseleave="scheduleCloseSubmenu">
                     <span class="flex items-center gap-3">
                         <Star class="h-4 w-4 text-gemini-subtext" />
                         <span>Rating</span>
@@ -272,9 +392,9 @@ onBeforeUnmount(() => {
         </Teleport>
 
         <Teleport to="body">
-            <div v-if="isRatingOpen" ref="submenuEl"
+            <div v-if="isRatingOpen && !isMobile" ref="submenuEl"
                 :style="{ top: `${submenuPos.top}px`, left: `${submenuPos.left}px` }"
-                class="fixed z-[60] w-40 overflow-hidden rounded-xl border border-gemini-border bg-gemini-card py-1 shadow-[0_8px_24px_rgba(0,0,0,0.12)]"
+                class="fixed z-[70] w-40 overflow-hidden rounded-xl border border-gemini-border bg-gemini-card py-1 shadow-[0_8px_24px_rgba(0,0,0,0.12)]"
                 @mouseenter="openRatingSubmenu" @mouseleave="scheduleCloseSubmenu">
                 <button v-for="n in 6" :key="n" type="button"
                     class="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"

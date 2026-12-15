@@ -23,7 +23,7 @@ import {
     getCategoryIcon,
     resolveCategoryIcon,
 } from '@/config/libraryCategories'
-import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes, Folder, HelpCircle, ListPlus } from 'lucide-vue-next'
+import { Search, Grid, List as ListIcon, Filter, Eye, ArrowUp, ArrowDown, X, Tags as TagsIcon, Boxes, Folder, HelpCircle, ListPlus, ChevronDown, PlayCircle } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
     categoryId?: string
@@ -143,6 +143,41 @@ const selectedFileIds = ref<Set<string>>(new Set())
 const lastSelectedIndex = ref<number | null>(null)
 const activeFileId = ref<string | null>(null)
 const isViewActive = ref(true)
+const isMobile = ref(false)
+let mobileMql: MediaQueryList | null = null
+/** Expanded row ID for the mobile 2nd-row detail drawer. */
+const expandedFileId = ref<string | null>(null)
+const isMobileSelectionMode = ref(false)
+const showMobileCheckboxes = computed(() => isMobileSelectionMode.value || selectedFileIds.value.size > 0)
+
+function updateIsMobile(event?: MediaQueryListEvent) {
+    isMobile.value = event ? event.matches : (mobileMql?.matches ?? false)
+}
+
+function toggleExpandRow(id: string) {
+    expandedFileId.value = expandedFileId.value === id ? null : id
+}
+
+function toggleMobileSelectionMode() {
+    if (showMobileCheckboxes.value) {
+        deselectAll()
+    } else {
+        isMobileSelectionMode.value = true
+    }
+}
+
+function handleRowClick(file: MediaFile, index: number, event: MouseEvent) {
+    if (isMobile.value) {
+        if (showMobileCheckboxes.value) {
+            handleFileCheckboxClick(file.id, index, event)
+        } else {
+            activeFileId.value = file.id
+            handlePreview(file, files.value)
+        }
+        return
+    }
+    activeFileId.value = file.id
+}
 /** True when user opted to apply batch actions to ALL matching rows beyond the 1000-row cap. */
 const selectAllMatching = ref(false)
 const isBatchTagPanelOpen = ref(false)
@@ -240,6 +275,7 @@ function selectAll() {
 
 function deselectAll() {
     selectAllMatching.value = false
+    isMobileSelectionMode.value = false
     lastSelectedIndex.value = null
     activeFileId.value = null
     selectedFileIds.value = new Set()
@@ -391,6 +427,18 @@ function toggleSort(key: SortKey) {
     fetchFiles()
 }
 
+function handleMobileSortSelect(event: Event) {
+    const key = (event.target as HTMLSelectElement).value as SortKey
+    sortKey.value = key
+    sortDirection.value = key === 'name' || key === 'type' ? 'asc' : 'desc'
+    fetchFiles()
+}
+
+function toggleSortDirection() {
+    sortDirection.value = sortDirection.value === 'asc' ? 'desc' : 'asc'
+    fetchFiles()
+}
+
 let searchTimeout: ReturnType<typeof setTimeout>
 watch(searchQuery, () => {
     clearTimeout(searchTimeout)
@@ -413,6 +461,7 @@ watch(
         defaultFilterPaused.value = false
         isDefaultFilterBarOpen.value = false
         selectedFilter.value = 'all'
+        expandedFileId.value = null
         deselectAll()
         savedScrollTop = 0
         if (scrollParentRef.value) scrollParentRef.value.scrollTop = 0
@@ -569,12 +618,16 @@ function handleDocumentClick(event: MouseEvent) {
 }
 
 onMounted(() => {
+    mobileMql = window.matchMedia('(max-width: 767px)')
+    updateIsMobile()
+    mobileMql.addEventListener('change', updateIsMobile)
     window.addEventListener('wolfdrive:file-tags-updated', handleFileTagsUpdated)
     document.addEventListener('keydown', handleGlobalKeydown)
     document.addEventListener('click', handleDocumentClick)
 })
 
 onBeforeUnmount(() => {
+    mobileMql?.removeEventListener('change', updateIsMobile)
     window.removeEventListener('wolfdrive:file-tags-updated', handleFileTagsUpdated)
     document.removeEventListener('keydown', handleGlobalKeydown)
     document.removeEventListener('click', handleDocumentClick)
@@ -667,13 +720,13 @@ onBeforeUnmount(() => {
 
 <template>
     <div ref="rootEl" class="bg-gemini-bg text-gemini-text transition-colors duration-200">
-        <main class="mx-auto w-full max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+        <main class="mx-auto w-full max-w-7xl px-3 py-4 sm:px-6 md:py-8 lg:px-8">
 
             <div class="sticky top-0 z-10 bg-gemini-bg pb-2">
                 <div ref="aboveListEl">
                     <!-- Top Bar: Title, Search & View Toggles -->
-                    <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4"
-                        :class="categoryId && isDefaultFilterBarOpen ? 'mb-3' : 'mb-8'">
+                    <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 md:gap-4"
+                        :class="categoryId && isDefaultFilterBarOpen ? 'mb-3' : 'mb-3 md:mb-8'">
 
                         <div class="flex flex-1 items-center gap-3 min-w-0">
                             <h1 v-if="showHeader"
@@ -802,7 +855,7 @@ onBeforeUnmount(() => {
                     </div>
 
                     <!-- Quick media-type filters for the unfiltered Files view -->
-                    <div v-if="showFilters" class="mb-3 flex items-center gap-2 overflow-x-auto pb-4 no-scrollbar">
+                    <div v-if="showFilters" class="mb-2 md:mb-3 flex items-center gap-2 overflow-x-auto pb-2 md:pb-4 no-scrollbar">
                         <button v-for="filter in MEDIA_FILTERS" :key="filter.id" type="button"
                             class="flex shrink-0 cursor-pointer items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition-all"
                             :class="selectedFilter === filter.id
@@ -927,10 +980,11 @@ onBeforeUnmount(() => {
                 <div v-for="(file, idx) in files" :key="file.id"
                     class="group relative bg-gemini-card border border-gemini-border hover:border-gemini-blue rounded-xl p-4 transition-all duration-200 hover:shadow-md cursor-pointer flex flex-col justify-between"
                     :class="selectedFileIds.has(file.id) || activeFileId === file.id ? 'border-gemini-blue bg-gemini-blue/5' : ''"
-                    @click="activeFileId = file.id"
-                    @dblclick="handlePreview(file, files)">
+                    @click="handleRowClick(file, idx, $event)"
+                    @dblclick="!isMobile && handlePreview(file, files)">
                     <input type="checkbox" :checked="selectedFileIds.has(file.id)" :disabled="isLoading || !!fileLoadError"
                         class="absolute left-3 top-3 z-10 h-4 w-4 cursor-pointer accent-gemini-blue"
+                        :class="showMobileCheckboxes ? 'block' : 'hidden md:block'"
                         :aria-label="`Select ${file.filename}`" @click.stop="handleFileCheckboxClick(file.id, idx, $event)" />
                     <div
                         class="h-24 w-full bg-gemini-surface rounded-lg flex items-center justify-center mb-3 group-hover:scale-[1.02] transition-transform">
@@ -955,9 +1009,47 @@ onBeforeUnmount(() => {
                 class="bg-gemini-card border border-gemini-border rounded-2xl overflow-hidden transition-opacity duration-150"
                 :class="{ 'opacity-50': isLoading }">
 
-                <!-- Column Headers -->
+                <!-- Mobile Sort & Selection Bar -->
                 <div
-                    class="flex items-center justify-between border-b border-gemini-border bg-gemini-surface/60 px-5 py-2 text-xs font-medium text-gemini-subtext">
+                    class="flex md:hidden items-center justify-between gap-2 border-b border-gemini-border bg-gemini-surface/60 px-3.5 py-2 text-xs font-medium text-gemini-subtext">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <select :value="sortKey" aria-label="Sort files by"
+                            class="cursor-pointer rounded-lg border border-gemini-border bg-gemini-card px-2 py-1 text-xs font-medium text-gemini-text focus:border-gemini-blue focus:outline-none"
+                            @change="handleMobileSortSelect">
+                            <option value="modified">Modified</option>
+                            <option value="name">Name</option>
+                            <option value="size">Size</option>
+                            <option value="type">Type</option>
+                        </select>
+                        <button type="button"
+                            class="cursor-pointer rounded-lg border border-gemini-border bg-gemini-card p-1.5 text-gemini-subtext transition-colors hover:text-gemini-text"
+                            :aria-label="sortDirection === 'asc' ? 'Sort descending' : 'Sort ascending'"
+                            :title="sortDirection === 'asc' ? 'Ascending' : 'Descending'"
+                            @click="toggleSortDirection">
+                            <component :is="sortDirection === 'asc' ? ArrowUp : ArrowDown" class="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+
+                    <div class="flex items-center gap-2 shrink-0">
+                        <button v-if="showMobileCheckboxes" type="button"
+                            class="cursor-pointer rounded-lg px-2 py-1 text-xs font-medium text-gemini-blue transition-colors hover:bg-gemini-blue/10"
+                            @click="isAllSelected ? deselectAll() : selectAll()">
+                            {{ isAllSelected ? 'Clear' : 'Select all' }}
+                        </button>
+                        <button type="button"
+                            class="cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors"
+                            :class="showMobileCheckboxes
+                                ? 'border-gemini-blue/40 bg-gemini-blue/10 text-gemini-blue'
+                                : 'border-gemini-border bg-gemini-card text-gemini-subtext hover:text-gemini-text'"
+                            @click="toggleMobileSelectionMode">
+                            {{ showMobileCheckboxes ? 'Done' : 'Select' }}
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Desktop Column Headers -->
+                <div
+                    class="hidden md:flex items-center justify-between border-b border-gemini-border bg-gemini-surface/60 px-5 py-2 text-xs font-medium text-gemini-subtext">
                     <div class="flex min-w-0 flex-1 items-center gap-3.5 pr-4">
                         <input type="checkbox" :checked="isAllSelected" :indeterminate="isPartiallySelected" :disabled="isLoading || !!fileLoadError"
                             class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue" aria-label="Select all"
@@ -993,70 +1085,138 @@ onBeforeUnmount(() => {
 
                 <div ref="listBodyEl" :style="{ height: `${totalRowsSize}px`, position: 'relative' }">
                     <div v-for="row in virtualRows" :key="row.item.key" :ref="measureRow" :data-index="row.item.index"
-                        class="absolute top-0 left-0 flex w-full items-center justify-between border-b border-gemini-border px-5 py-3.5 hover:bg-gemini-surface/60 transition-colors cursor-pointer"
-                        :class="activeFileId === row.file.id ? 'bg-gemini-blue/5' : ''"
+                        class="absolute top-0 left-0 flex w-full flex-col border-b border-gemini-border px-3.5 py-3 md:px-5 md:py-3.5 hover:bg-gemini-surface/60 transition-colors cursor-pointer"
+                        :class="selectedFileIds.has(row.file.id) || activeFileId === row.file.id ? 'bg-gemini-blue/5' : ''"
                         :style="{ transform: `translateY(${row.item.start - scrollMarginPx}px)` }"
-                        @click="activeFileId = row.file.id"
-                        @dblclick="handlePreview(row.file, files)">
-                        <div class="flex items-center gap-3.5 min-w-0 flex-1 pr-4">
-                            <input type="checkbox" :checked="selectedFileIds.has(row.file.id)" :disabled="isLoading || !!fileLoadError"
-                                class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue"
-                                :aria-label="`Select ${row.file.filename}`"
-                                @click.stop="handleFileCheckboxClick(row.file.id, row.item.index, $event)" />
-                            <button type="button"
-                                class="p-1.5 -m-1.5 rounded-lg text-gemini-blue hover:bg-gemini-blue/10 transition-colors cursor-pointer shrink-0"
-                                :aria-label="`Preview ${row.file.filename}`"
-                                :title="`Preview ${row.file.filename}`"
-                                @click.stop="handlePreview(row.file, files)"
-                                @dblclick.stop>
-                                <component :is="getCategoryIcon(row.file.mediaCategory)" class="h-5 w-5" />
-                            </button>
-                            <div class="min-w-0 flex-1">
-                                <span class="block text-sm font-medium text-gemini-text truncate">
-                                    {{ row.file.filename }}
+                        @click="handleRowClick(row.file, row.item.index, $event)"
+                        @dblclick="!isMobile && handlePreview(row.file, files)">
+                        <!-- Primary Row -->
+                        <div class="flex w-full items-center justify-between">
+                            <div class="flex items-center gap-3 md:gap-3.5 min-w-0 flex-1 pr-2 md:pr-4">
+                                <input type="checkbox" :checked="selectedFileIds.has(row.file.id)" :disabled="isLoading || !!fileLoadError"
+                                    class="h-4 w-4 shrink-0 cursor-pointer accent-gemini-blue"
+                                    :class="showMobileCheckboxes ? 'block' : 'hidden md:block'"
+                                    :aria-label="`Select ${row.file.filename}`"
+                                    @click.stop="handleFileCheckboxClick(row.file.id, row.item.index, $event)" />
+                                <button type="button"
+                                    class="p-1.5 -m-1.5 rounded-lg text-gemini-blue hover:bg-gemini-blue/10 transition-colors cursor-pointer shrink-0"
+                                    :aria-label="`Preview ${row.file.filename}`"
+                                    :title="`Preview ${row.file.filename}`"
+                                    @click.stop="isMobile && showMobileCheckboxes ? handleFileCheckboxClick(row.file.id, row.item.index, $event) : handlePreview(row.file, files)"
+                                    @dblclick.stop>
+                                    <component :is="getCategoryIcon(row.file.mediaCategory)" class="h-5 w-5" />
+                                </button>
+                                <div class="min-w-0 flex-1">
+                                    <span class="block text-sm font-medium text-gemini-text truncate">
+                                        {{ row.file.filename }}
+                                    </span>
+                                    <span class="block text-xs font-mono text-gemini-subtext truncate">
+                                        {{ row.file.relativePath }}
+                                    </span>
+                                </div>
+                                <span v-if="!isCategoryView"
+                                    class="hidden shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium lg:inline-flex"
+                                    :class="row.file.category
+                                        ? 'border-gemini-border bg-gemini-surface text-gemini-text'
+                                        : 'border-dashed border-gemini-border text-gemini-subtext'">
+                                    <component :is="row.file.category ? resolveCategoryIcon(row.file.category.icon) : Folder"
+                                        class="h-3 w-3 text-gemini-blue" />
+                                    {{ row.file.category?.name ?? 'Uncategorized' }}
                                 </span>
-                                <span class="block text-xs font-mono text-gemini-subtext truncate">
-                                    {{ row.file.relativePath }}
-                                </span>
+                                <div v-if="visibleTags(row.file).length" class="hidden shrink-0 items-center gap-1 md:flex">
+                                    <span v-for="tag in visibleTags(row.file).slice(0, 3)" :key="tag.id"
+                                        class="rounded-full bg-gemini-blue/10 px-2 py-0.5 text-[11px] font-medium text-gemini-blue">
+                                        {{ tag.name }}
+                                    </span>
+                                    <span v-if="visibleTags(row.file).length > 3" class="text-[11px] text-gemini-subtext">
+                                        +{{ visibleTags(row.file).length - 3 }}
+                                    </span>
+                                </div>
                             </div>
-                            <span v-if="!isCategoryView"
-                                class="hidden shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium lg:inline-flex"
-                                :class="row.file.category
-                                    ? 'border-gemini-border bg-gemini-surface text-gemini-text'
-                                    : 'border-dashed border-gemini-border text-gemini-subtext'">
-                                <component :is="row.file.category ? resolveCategoryIcon(row.file.category.icon) : Folder"
-                                    class="h-3 w-3 text-gemini-blue" />
-                                {{ row.file.category?.name ?? 'Uncategorized' }}
-                            </span>
-                            <div v-if="visibleTags(row.file).length" class="hidden shrink-0 items-center gap-1 md:flex">
-                                <span v-for="tag in visibleTags(row.file).slice(0, 3)" :key="tag.id"
-                                    class="rounded-full bg-gemini-blue/10 px-2 py-0.5 text-[11px] font-medium text-gemini-blue">
-                                    {{ tag.name }}
-                                </span>
-                                <span v-if="visibleTags(row.file).length > 3" class="text-[11px] text-gemini-subtext">
-                                    +{{ visibleTags(row.file).length - 3 }}
-                                </span>
+
+                            <!-- Desktop Metadata & Actions -->
+                            <div class="hidden md:flex items-center gap-4 text-xs text-gemini-subtext shrink-0">
+                                <div class="w-24 flex justify-end" @click.stop>
+                                    <StarRating :rating="getRating(row.file)" interactive
+                                        @rate="(v) => handleRate(row.file, v)" />
+                                </div>
+                                <slot v-if="hasExtraColumns" name="column-cell" :file="row.file"></slot>
+                                <span class="uppercase font-mono w-12 text-right">{{ row.file.extension }}</span>
+                                <span class="w-24 text-right">{{ formatDate(row.file.mtimeMs) }}</span>
+                                <span class="w-20 text-right">{{ formatBytes(row.file.sizeBytes) }}</span>
+                                <button type="button"
+                                    class="p-2 -m-2 rounded-lg text-gemini-subtext hover:bg-gemini-card hover:text-gemini-blue transition-colors cursor-pointer"
+                                    :title="`Preview ${row.file.filename}`" @click.stop="handlePreview(row.file, files)">
+                                    <Eye class="h-4 w-4" />
+                                </button>
+                                <FileActionsMenu :file="row.file" @edit-categories="editingFile = row.file"
+                                    @edit-tags="editingTagsFile = row.file"
+                                    @add-to-playlist="openPlaylistPickerForFile(row.file)"
+                                    @show-song-info="songInfoFile = row.file" />
+                            </div>
+
+                            <!-- Mobile Expand & Actions -->
+                            <div class="flex md:hidden items-center gap-0.5 shrink-0" @click.stop>
+                                <button type="button"
+                                    class="cursor-pointer rounded-lg p-2 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-text"
+                                    :aria-expanded="expandedFileId === row.file.id"
+                                    :aria-label="expandedFileId === row.file.id ? `Hide details for ${row.file.filename}` : `Show details for ${row.file.filename}`"
+                                    @click="toggleExpandRow(row.file.id)">
+                                    <ChevronDown class="h-4 w-4 transition-transform duration-150"
+                                        :class="{ 'rotate-180 text-gemini-blue': expandedFileId === row.file.id }" />
+                                </button>
+                                <FileActionsMenu :file="row.file" @edit-categories="editingFile = row.file"
+                                    @edit-tags="editingTagsFile = row.file"
+                                    @add-to-playlist="openPlaylistPickerForFile(row.file)"
+                                    @show-song-info="songInfoFile = row.file" />
                             </div>
                         </div>
 
-                        <div class="flex items-center gap-4 text-xs text-gemini-subtext shrink-0">
-                            <div class="w-24 flex justify-end" @click.stop>
-                                <StarRating :rating="getRating(row.file)" interactive
-                                    @rate="(v) => handleRate(row.file, v)" />
+                        <!-- Mobile Expanded Detail Row -->
+                        <div v-if="isMobile && expandedFileId === row.file.id"
+                            class="mt-2.5 space-y-2.5 border-t border-gemini-border/70 pt-2.5 pl-8 text-xs text-gemini-subtext cursor-default"
+                            @click.stop>
+                            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <span v-if="row.file.extension"
+                                    class="rounded bg-gemini-surface px-1.5 py-0.5 font-mono text-[11px] uppercase text-gemini-text">
+                                    {{ row.file.extension }}
+                                </span>
+                                <span>{{ formatBytes(row.file.sizeBytes) }}</span>
+                                <span>&bull;</span>
+                                <span>{{ formatDate(row.file.mtimeMs) }}</span>
+                                <template v-if="hasExtraColumns">
+                                    <span>&bull;</span>
+                                    <slot name="column-cell" :file="row.file"></slot>
+                                </template>
                             </div>
-                            <slot v-if="hasExtraColumns" name="column-cell" :file="row.file"></slot>
-                            <span class="uppercase font-mono w-12 text-right">{{ row.file.extension }}</span>
-                            <span class="hidden sm:block w-24 text-right">{{ formatDate(row.file.mtimeMs) }}</span>
-                            <span class="w-20 text-right">{{ formatBytes(row.file.sizeBytes) }}</span>
-                            <button type="button"
-                                class="p-2 -m-2 rounded-lg text-gemini-subtext hover:bg-gemini-card hover:text-gemini-blue transition-colors cursor-pointer"
-                                :title="`Preview ${row.file.filename}`" @click.stop="handlePreview(row.file, files)">
-                                <Eye class="h-4 w-4" />
-                            </button>
-                            <FileActionsMenu :file="row.file" @edit-categories="editingFile = row.file"
-                                @edit-tags="editingTagsFile = row.file"
-                                @add-to-playlist="openPlaylistPickerForFile(row.file)"
-                                @show-song-info="songInfoFile = row.file" />
+
+                            <div v-if="!isCategoryView || visibleTags(row.file).length > 0"
+                                class="flex flex-wrap items-center gap-1.5">
+                                <span v-if="!isCategoryView"
+                                    class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium"
+                                    :class="row.file.category
+                                        ? 'border-gemini-border bg-gemini-surface text-gemini-text'
+                                        : 'border-dashed border-gemini-border text-gemini-subtext'">
+                                    <component :is="row.file.category ? resolveCategoryIcon(row.file.category.icon) : Folder"
+                                        class="h-3 w-3 text-gemini-blue" />
+                                    {{ row.file.category?.name ?? 'Uncategorized' }}
+                                </span>
+                                <span v-for="tag in visibleTags(row.file)" :key="tag.id"
+                                    class="rounded-full bg-gemini-blue/10 px-2 py-0.5 text-[11px] font-medium text-gemini-blue">
+                                    {{ tag.name }}
+                                </span>
+                            </div>
+
+                            <div class="flex items-center justify-between gap-2 pt-0.5">
+                                <StarRating :rating="getRating(row.file)" interactive size="md"
+                                    @rate="(v) => handleRate(row.file, v)" />
+                                <button type="button"
+                                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gemini-border bg-gemini-surface px-3 py-1.5 text-xs font-medium text-gemini-text transition-colors hover:border-gemini-blue hover:text-gemini-blue"
+                                    @click="handlePreview(row.file, files)">
+                                    <component :is="row.file.mediaCategory === 'audio' ? PlayCircle : Eye" class="h-3.5 w-3.5" />
+                                    <span>{{ row.file.mediaCategory === 'audio' ? 'Play' : 'Preview' }}</span>
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>
