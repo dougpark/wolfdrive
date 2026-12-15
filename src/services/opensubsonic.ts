@@ -1501,7 +1501,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 return {
                     item: t,
                     artistKey: t.artistId,
-                    albumKey: t.albumId,
+                    albumKey: t.album.trim().toLowerCase() || t.albumId,
                     score: finalScore,
                     related: score > 0,
                     acoustics: t.acoustics,
@@ -1513,6 +1513,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             albumCooldown: 8,
             poolSize: Math.max(200, count * 4),
             seedAcoustics,
+            initialRecentArtists: seedTrack ? [seedTrack.artistId] : undefined,
+            initialRecentAlbums: seedTrack ? [seedTrack.album.trim().toLowerCase() || seedTrack.albumId] : undefined,
         })
     }
 

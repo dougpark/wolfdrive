@@ -89,6 +89,24 @@ describe('musicEnricher', () => {
         expect(ordered[5]).toBe('A3')
     })
 
+    test('sequenceRadioDj respects initialRecentArtists and initialRecentAlbums for seed track variety', () => {
+        const candidates = [
+            { item: 'seedAlbumTrack2', artistKey: 'SeedArtist', albumKey: 'seed-album', score: 100, related: true },
+            { item: 'seedAlbumDiffArtist', artistKey: 'OtherArtist', albumKey: 'seed-album', score: 98, related: true },
+            { item: 'B1', artistKey: 'B', albumKey: 'al2', score: 90, related: true },
+            { item: 'C1', artistKey: 'C', albumKey: 'al3', score: 85, related: true },
+            { item: 'D1', artistKey: 'D', albumKey: 'al4', score: 80, related: true },
+        ]
+        const ordered = sequenceRadioDj(candidates, 3, {
+            artistCooldown: 4,
+            albumCooldown: 8,
+            initialRecentArtists: ['SeedArtist'],
+            initialRecentAlbums: ['seed-album'],
+        })
+        // None of the first 3 recommended tracks (positions 1..3 after seed) should repeat seed-album
+        expect(ordered).toEqual(['B1', 'C1', 'D1'])
+    })
+
     test('batches albums through Ollama, stores embeddings, skips completed tracks on resume, and tracks missing art', async () => {
         let generateCalls = 0
         let embedCalls = 0

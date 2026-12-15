@@ -131,6 +131,8 @@ export function sequenceRadioDj<T>(
         albumCooldown?: number
         poolSize?: number
         seedAcoustics?: AcousticFeatures | null
+        initialRecentArtists?: string[]
+        initialRecentAlbums?: string[]
     } = {},
 ): T[] {
     const artistCooldown = options.artistCooldown ?? 4
@@ -145,8 +147,8 @@ export function sequenceRadioDj<T>(
         .slice(0, poolSize)
 
     const selected: T[] = []
-    const recentArtists: string[] = []
-    const recentAlbums: string[] = []
+    const recentArtists: string[] = [...(options.initialRecentArtists ?? [])]
+    const recentAlbums: string[] = [...(options.initialRecentAlbums ?? [])]
     const used = new Set<number>()
     let prevAcoustics: AcousticFeatures | null = options.seedAcoustics ?? null
 
