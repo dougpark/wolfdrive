@@ -486,4 +486,61 @@ describe('OpenSubsonic API', () => {
         const legacyXml = await legacyXmlRes.text()
         expect(legacyXml).toContain('<lyrics artist="Artist A" title="Intro">Welcome to the intro\nSecond line</lyrics>')
     })
+
+    test('separates holiday and non-holiday tracks in findSimilarTracks and auto-tags Christmas tracks', async () => {
+        const { autoTagHolidayTracks, isHolidayTrack } = await import('./holidayMusic')
+
+        // Unknown Album with leaked "Christmas" genre should not be treated as holiday unless title/tag matches
+        expect(isHolidayTrack({
+            title: 'Colors of the Wind',
+            filename: 'Colors of the Wind.mp3',
+            album: 'Unknown Album',
+            relativePath: 'Unknown Artist/Unknown Album/Colors of the Wind.mp3',
+            genres: ['Pop', 'Christmas', 'Country'],
+        })).toBe(false)
+        expect(isHolidayTrack({
+            title: 'Silent Night',
+            filename: 'Silent Night.mp3',
+            album: 'Unknown Album',
+            relativePath: 'Unknown Artist/Unknown Album/Silent Night.mp3',
+            genres: [],
+        })).toBe(true)
+
+        // Add two Christmas tracks and one Unknown Album non-Christmas track with leaked genre
+        sqlite.query(`
+            INSERT INTO media_files (id, directory_id, user_id, path, relative_path, filename, extension, mime_type, media_category, audio_title, audio_artist, audio_album, audio_track_number, audio_year, audio_duration_sec, size_bytes, mtime_ms)
+            VALUES
+              ('file_xmas1', 'dir_1', 'usr_default', '/tmp/xmas1.mp3', 'Holiday/Winter/01 Silent Night.mp3', '01 Silent Night.mp3', 'mp3', 'audio/mpeg', 'audio', 'Silent Night', 'Choir A', 'Christmas Peace', 1, 2005, 190, 4096, 1700000000000),
+              ('file_xmas2', 'dir_1', 'usr_default', '/tmp/xmas2.mp3', 'Holiday/Winter/02 Jingle Bells.mp3', '02 Jingle Bells.mp3', 'mp3', 'audio/mpeg', 'audio', 'Jingle Bells', 'Choir B', 'A Fresh Aire Christmas', 2, 2006, 170, 4096, 1700000000000),
+              ('file_unk',   'dir_1', 'usr_default', '/tmp/unk.mp3',   'Unknown Artist/Unknown Album/Country Road.mp3', 'Country Road.mp3', 'mp3', 'audio/mpeg', 'audio', 'Country Road', 'Unknown Artist', 'Unknown Album', 1, 1995, 200, 4096, 1700000000000)
+        `).run()
+        sqlite.query(`
+            INSERT INTO audio_profiles (file_id, genres) VALUES
+              ('file_xmas1', '["Christmas", "Choral"]'),
+              ('file_xmas2', '["Holiday", "Classical"]'),
+              ('file_unk',   '["Other", "Christmas", "Country"]')
+        `).run()
+
+        // Holiday seed -> only holiday candidates
+        const holidaySim = await api.findSimilarTracks('usr_default', 'file_xmas1', 10)
+        expect(holidaySim?.map((t) => t.row.id)).toEqual(['file_xmas2'])
+
+        // Non-holiday seed (file_t2, vocal) -> excludes holiday tracks while keeping non-holiday Unknown Album track
+        const regularSim = await api.findSimilarTracks('usr_default', 'file_t2', 10)
+        const regularIds = regularSim?.map((t) => t.row.id) ?? []
+        expect(regularIds).not.toContain('file_xmas1')
+        expect(regularIds).not.toContain('file_xmas2')
+        expect(regularIds).toContain('file_unk')
+
+        // Auto-tag creates "Christmas" tag and tags only the 2 holiday tracks idempotently
+        const firstRun = await autoTagHolidayTracks(testDb as any, 'usr_default')
+        expect(firstRun.tagName).toBe('Christmas')
+        expect(firstRun.detectedCount).toBe(2)
+        expect(firstRun.newlyTaggedCount).toBe(2)
+
+        const secondRun = await autoTagHolidayTracks(testDb as any, 'usr_default')
+        expect(secondRun.detectedCount).toBe(2)
+        expect(secondRun.newlyTaggedCount).toBe(0)
+        expect(secondRun.alreadyTaggedCount).toBe(2)
+    })
 })

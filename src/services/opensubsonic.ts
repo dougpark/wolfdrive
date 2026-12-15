@@ -22,6 +22,7 @@ import {
     parsePathAudioFallback,
     sortAlbumTracks,
 } from './audioMetadata'
+import { isHolidayTrack } from './holidayMusic'
 import {
     cosineSimilarity,
     decodeEmbedding,
@@ -113,6 +114,7 @@ interface ResolvedTrack {
     replayGainAlbumPeak: number | null
     vocalScore: number | null
     isInstrumental: boolean | null
+    isHoliday: boolean
     customTags: Set<string>
     folderIndex: number
 }
@@ -1059,6 +1061,14 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 replayGainAlbumPeak: profile?.replayGainAlbumPeak ?? null,
                 vocalScore: profile?.vocalScore ?? null,
                 isInstrumental: profile?.isInstrumental ?? null,
+                isHoliday: isHolidayTrack({
+                    title,
+                    filename: row.filename,
+                    album,
+                    relativePath: row.relativePath,
+                    genres,
+                    tags: customTags,
+                }),
                 customTags,
                 folderIndex: folderIndexByDirId.get(row.directoryId) ?? 1,
             }
@@ -1242,6 +1252,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         const seedEmbeddings: Float32Array[] = []
         const seedAcousticList: AcousticFeatures[] = []
         const seedInstrumentalFlags: boolean[] = []
+        const seedHolidayFlags: boolean[] = []
         let excludeTrackId: string | null = null
 
         const seedTrack = library.tracksById.get(id)
@@ -1257,6 +1268,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             if (seedTrack.embedding) seedEmbeddings.push(seedTrack.embedding)
             if (seedTrack.acoustics) seedAcousticList.push(seedTrack.acoustics)
             if (seedTrack.isInstrumental !== null) seedInstrumentalFlags.push(seedTrack.isInstrumental)
+            seedHolidayFlags.push(seedTrack.isHoliday)
             for (const tag of seedTrack.customTags) seedTags.add(tag)
             for (const g of seedTrack.genres) seedGenres.add(g.toLowerCase())
         } else if (seedAlbum) {
@@ -1268,6 +1280,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 if (t.embedding) seedEmbeddings.push(t.embedding)
                 if (t.acoustics) seedAcousticList.push(t.acoustics)
                 if (t.isInstrumental !== null) seedInstrumentalFlags.push(t.isInstrumental)
+                seedHolidayFlags.push(t.isHoliday)
                 for (const tag of t.customTags) seedTags.add(tag)
                 for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
@@ -1280,6 +1293,7 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
                 if (t.embedding) seedEmbeddings.push(t.embedding)
                 if (t.acoustics) seedAcousticList.push(t.acoustics)
                 if (t.isInstrumental !== null) seedInstrumentalFlags.push(t.isInstrumental)
+                seedHolidayFlags.push(t.isHoliday)
                 for (const tag of t.customTags) seedTags.add(tag)
                 for (const g of t.genres) seedGenres.add(g.toLowerCase())
             }
@@ -1290,6 +1304,10 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
         // Phase 7.1: If the seed is instrumental-only, strictly restrict recommendations to instrumental tracks.
         const requireInstrumentalOnly = seedInstrumentalFlags.length > 0 && seedInstrumentalFlags.every((flag) => flag === true)
         const preferVocalTracks = seedInstrumentalFlags.length > 0 && seedInstrumentalFlags.every((flag) => flag === false)
+
+        // Keep holiday and non-holiday recommendations strictly separated.
+        const requireHolidayOnly = seedHolidayFlags.length > 0 && seedHolidayFlags.every((flag) => flag === true)
+        const excludeHolidayTracks = seedHolidayFlags.length > 0 && seedHolidayFlags.every((flag) => flag === false)
 
         // Mean acoustic profile across seed tracks
         const seedAcoustics: AcousticFeatures | null = seedAcousticList.length > 0
@@ -1415,6 +1433,8 @@ export function createOpenSubsonicApi(db: DbClient, options: OpenSubsonicOptions
             .filter((t) => {
                 if (t.row.id === excludeTrackId) return false
                 if (requireInstrumentalOnly && t.isInstrumental !== true) return false
+                if (requireHolidayOnly && !t.isHoliday) return false
+                if (excludeHolidayTracks && t.isHoliday) return false
                 return true
             })
             .map((t) => {

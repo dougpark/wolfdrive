@@ -59,6 +59,7 @@ import {
     saveOpenSubsonicConfig,
     updateSubsonicAccount,
 } from './services/opensubsonic'
+import { autoTagHolidayTracks } from './services/holidayMusic'
 import {
     cosineSimilarity,
     createMusicEnricher,
@@ -2016,6 +2017,13 @@ app.post('/api/files/tags/add', async (c) => {
     }
 
     return c.json({ success: true, fileCount: ownedIds.length })
+})
+
+// POST /api/audio/auto-tag-holiday - Detect and tag Christmas/holiday audio tracks idempotently
+app.post('/api/audio/auto-tag-holiday', async (c) => {
+    const userId = c.get('userId')
+    const result = await autoTagHolidayTracks(db, userId)
+    return c.json(result)
 })
 
 // POST /api/files/tags/remove - Remove one tag from every file in a batch
