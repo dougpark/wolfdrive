@@ -54,3 +54,15 @@ deploy-genealogy: export-genealogy
 	mkdir -p "{{family_project}}/data"
 	cp "{{genealogy_export_out}}" "{{family_project}}/data/family-archive.html"
 	just --justfile "{{family_project}}/justfile" --working-directory "{{family_project}}" deploy
+
+# import playlist options
+# --dry-run: simulate the import without making changes
+# --replace: replace existing playlists with the same name
+
+# Import every .txt playlist in data-prod/playlist (optional flags: --dry-run, --replace)
+import-playlist-folder *args:
+	bun run playlist:import-apple data-prod/playlist/ {{args}}
+
+# Import a single playlist file from data-prod/playlist/ (e.g. just import-playlist-single A_playlist.txt)
+import-playlist-single file *args:
+	bun run playlist:import-apple "data-prod/playlist/{{file}}" {{args}}
