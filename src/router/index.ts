@@ -10,6 +10,7 @@ import TagsView from '../views/TagsView.vue'
 import ProjectsView from '../views/ProjectsView.vue'
 import ProjectView from '../views/ProjectView.vue'
 import MusicPlayerView from '../views/MusicPlayerView.vue'
+import CompleteAlbumsView from '../views/CompleteAlbumsView.vue'
 import PlaylistsView from '../views/PlaylistsView.vue'
 import PlaylistDetailView from '../views/PlaylistDetailView.vue'
 import ResearchView from '../views/ResearchView.vue'
@@ -30,6 +31,7 @@ export const router = createRouter({
         { path: '/music/now-playing', name: 'music-now-playing', component: MusicPlayerView },
         { path: '/music/play/:id', name: 'music-play', component: MusicPlayerView },
         { path: '/music/playlist/:playlistId', name: 'music-playlist', component: MusicPlayerView },
+        { path: '/music/complete-albums', name: 'music-complete-albums', component: CompleteAlbumsView },
         { path: '/swatches', component: SwatchesView },
         { path: '/settings', component: SettingsView },
         { path: '/about', component: AboutView },

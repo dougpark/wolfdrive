@@ -9,6 +9,7 @@ import { resolveCategoryIcon } from '@/config/libraryCategories'
 import type { Category } from '@/types/media'
 import {
     ChevronRight,
+    Disc3,
     Folder,
     FolderCog,
     Info,
@@ -58,6 +59,7 @@ const musicCategory = computed(() =>
 const categoryTree = computed(() => buildCategoryTree(allCategories.value))
 
 const isPlaylistsRoute = computed(() => route.path.startsWith('/playlists'))
+const isCompleteAlbumsRoute = computed(() => route.path.startsWith('/music/complete-albums'))
 const isMusicExtraRoute = computed(() => isPlaylistsRoute.value || route.path.startsWith('/music'))
 
 const isProjectsExpanded = ref(isProjectsGroupActive.value)
@@ -352,6 +354,17 @@ onUnmounted(() => {
                 <span class="hidden md:inline">Playlists</span>
             </RouterLink>
 
+            <RouterLink v-if="!musicCategory || musicCategory.parentId !== null" to="/music/complete-albums" aria-label="Complete Albums" title="Complete Albums"
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="[
+                    isCompleteAlbumsRoute
+                        ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                        : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                ]">
+                <Disc3 class="h-4 w-4 shrink-0" />
+                <span class="hidden md:inline">Complete Albums</span>
+            </RouterLink>
+
             <template v-for="node in categoryTree" :key="node.category.id">
                 <div v-if="hasSubmenu(node)" class="flex flex-col gap-1">
                     <div class="flex items-center rounded-xl transition-colors" :class="[
@@ -392,6 +405,17 @@ onUnmounted(() => {
                             ]">
                             <ListMusic class="h-4 w-4 shrink-0" />
                             <span class="hidden md:inline">Playlists</span>
+                        </RouterLink>
+
+                        <RouterLink v-if="isMusicNode(node)" to="/music/complete-albums" aria-label="Complete Albums" title="Complete Albums"
+                            class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                            :class="[
+                                isCompleteAlbumsRoute
+                                    ? 'bg-gemini-blue/10 text-gemini-blue font-semibold'
+                                    : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'
+                            ]">
+                            <Disc3 class="h-4 w-4 shrink-0" />
+                            <span class="hidden md:inline">Complete Albums</span>
                         </RouterLink>
 
                         <RouterLink v-for="child in node.children" :key="child.id" :to="`/categories/${child.slug}`"

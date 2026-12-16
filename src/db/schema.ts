@@ -429,6 +429,66 @@ export const artworkAiMeta = sqliteTable('artwork_ai_meta', {
     index('artwork_ai_meta_artist_idx').on(table.artist),
 ])
 
+export type AlbumCompletionStatus =
+    | 'incomplete'
+    | 'needs_review'
+    | 'complete'
+    | 'dismissed'
+    | 'unmatched'
+    | 'error'
+
+export interface CanonicalReleaseTrack {
+    discNumber: number
+    trackNumber: number
+    position: string
+    title: string
+    durationSec: number | null
+    recordingMbid: string | null
+}
+
+export interface ReleaseEditionCandidate {
+    mbReleaseId: string
+    mbReleaseGroupId: string | null
+    title: string
+    artist: string
+    date: string | null
+    country: string | null
+    format: string | null
+    trackCount: number
+    status: string | null
+    disambiguation: string | null
+    score: number
+}
+
+// 3j. Music Album Completion tracking & cached MusicBrainz edition tracklists (Phase 6)
+export const albumCompletions = sqliteTable('album_completions', {
+    id: text('id').primaryKey(), // `${userId}:${albumId}`
+    userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    albumId: text('album_id').notNull(),
+    artist: text('artist').notNull(),
+    album: text('album').notNull(),
+    status: text('status').$type<AlbumCompletionStatus>().notNull(),
+    matchConfidence: real('match_confidence'),
+    matchMethod: text('match_method'), // mb_release_id | search | manual | null
+    mbReleaseId: text('mb_release_id'),
+    mbReleaseGroupId: text('mb_release_group_id'),
+    editionTitle: text('edition_title'),
+    editionCountry: text('edition_country'),
+    editionDate: text('edition_date'),
+    editionFormat: text('edition_format'),
+    editionDisambiguation: text('edition_disambiguation'),
+    canonicalTracks: text('canonical_tracks', { mode: 'json' }).$type<CanonicalReleaseTrack[]>(),
+    manualOwnedKeys: text('manual_owned_keys', { mode: 'json' }).$type<string[]>(),
+    candidateReleases: text('candidate_releases', { mode: 'json' }).$type<ReleaseEditionCandidate[]>(),
+    isDismissed: integer('is_dismissed', { mode: 'boolean' }).notNull().default(false),
+    errorMessage: text('error_message'),
+    checkedAt: text('checked_at').notNull(),
+    updatedAt: text('updated_at').default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('album_completions_user_album_idx').on(table.userId, table.albumId),
+    index('album_completions_user_status_idx').on(table.userId, table.status),
+])
+
 // app_settings table for storing application-wide settings, such as ignore patterns, scan intervals, etc.
 export const appSettings = sqliteTable('app_settings', {
     key: text('key').primaryKey(), // e.g., 'ignore_patterns'

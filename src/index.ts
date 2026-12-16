@@ -77,6 +77,7 @@ import { createArtworkFetcher } from './services/artworkFetcher'
 import { createArtworkGenerator, DEFAULT_COVER_GEN_URL } from './services/artworkGenerator'
 import { createVocalAnalyzer, DEFAULT_VOCAL_ANALYZER_URL } from './services/vocalAnalyzer'
 import { createLyricsFetcher } from './services/lyricsFetcher'
+import { createAlbumCompleter } from './services/albumCompleter'
 import { getAssetMimeType, isDownloadOnlyAsset, resolveMarkdownAssetPath } from './services/markdownAssetResolver'
 import { createHeicConverter, isHeicPath } from './services/heicConverter'
 
@@ -3358,6 +3359,111 @@ const musicBrainzSyncer = createMusicBrainzSyncer(db, {
 
 const vocalAnalyzer = createVocalAnalyzer(db, {
     userId: 'usr_default',
+})
+
+const albumCompleter = createAlbumCompleter(db, {
+    userId: 'usr_default',
+})
+
+// Phase 6: Complete my Album (MusicBrainz edition matching + DRM-free store search links)
+app.get('/api/music/complete-albums', async (c) => {
+    const userId = c.get('userId')
+    const status = c.req.query('status') || 'all'
+    const sort = c.req.query('sort') || 'fewest_missing'
+    const search = c.req.query('q') || ''
+    const result = await albumCompleter.listAlbums({ userId, status, sort, search })
+    return c.json(result)
+})
+
+app.get('/api/music/complete-albums/status', (c) => {
+    return c.json({ job: albumCompleter.getStatus() })
+})
+
+app.post('/api/music/complete-albums/scan', async (c) => {
+    const userId = c.get('userId')
+    const body = await c.req.json<{ force?: unknown; limit?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    const parsedLimit = typeof body.limit === 'number' && Number.isFinite(body.limit) && body.limit > 0
+        ? Math.min(Math.trunc(body.limit), 2000)
+        : undefined
+    const result = albumCompleter.start({
+        userId,
+        force: Boolean(body.force),
+        limit: parsedLimit,
+    })
+    return c.json(result, result.started ? 202 : 409)
+})
+
+app.post('/api/music/complete-albums/scan/cancel', (c) => {
+    const status = albumCompleter.cancel()
+    return c.json({ job: status })
+})
+
+app.get('/api/music/complete-albums/:albumId', async (c) => {
+    const userId = c.get('userId')
+    const albumId = c.req.param('albumId')
+    const detail = await albumCompleter.getAlbumDetail(albumId, userId)
+    if (!detail) return c.json({ error: 'Album not found' }, 404)
+    return c.json(detail)
+})
+
+app.post('/api/music/complete-albums/:albumId/check', async (c) => {
+    const userId = c.get('userId')
+    const albumId = c.req.param('albumId')
+    const detail = await albumCompleter.checkSingleAlbum(albumId, userId)
+    if (!detail) return c.json({ error: 'Album not found' }, 404)
+    return c.json(detail)
+})
+
+app.get('/api/music/complete-albums/:albumId/editions', async (c) => {
+    const userId = c.get('userId')
+    const albumId = c.req.param('albumId')
+    const query = c.req.query('q') || undefined
+    try {
+        const editions = await albumCompleter.searchEditionsForAlbum(albumId, query, userId)
+        if (!editions) return c.json({ error: 'Album not found' }, 404)
+        return c.json({ editions })
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        return c.json({ error: message }, 502)
+    }
+})
+
+app.put('/api/music/complete-albums/:albumId/edition', async (c) => {
+    const userId = c.get('userId')
+    const albumId = c.req.param('albumId')
+    const body = await c.req.json<{ mbReleaseId?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    if (typeof body.mbReleaseId !== 'string' || !body.mbReleaseId.trim()) {
+        return c.json({ error: 'mbReleaseId is required' }, 400)
+    }
+    try {
+        const detail = await albumCompleter.selectEdition(albumId, body.mbReleaseId.trim(), userId)
+        if (!detail) return c.json({ error: 'Album not found' }, 404)
+        return c.json(detail)
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        return c.json({ error: message }, 400)
+    }
+})
+
+app.patch('/api/music/complete-albums/:albumId/tracks', async (c) => {
+    const userId = c.get('userId')
+    const albumId = c.req.param('albumId')
+    const body = await c.req.json<{ trackKey?: unknown; owned?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    if (typeof body.trackKey !== 'string' || !body.trackKey.trim()) {
+        return c.json({ error: 'trackKey is required' }, 400)
+    }
+    const detail = await albumCompleter.toggleManualOwned(albumId, body.trackKey.trim(), Boolean(body.owned), userId)
+    if (!detail) return c.json({ error: 'Album not found or not checked yet' }, 404)
+    return c.json(detail)
+})
+
+app.patch('/api/music/complete-albums/:albumId/dismiss', async (c) => {
+    const userId = c.get('userId')
+    const albumId = c.req.param('albumId')
+    const body = await c.req.json<{ dismissed?: unknown }>().catch(() => ({} as Record<string, unknown>))
+    const detail = await albumCompleter.setDismissed(albumId, Boolean(body.dismissed), userId)
+    if (!detail) return c.json({ error: 'Album not found' }, 404)
+    return c.json(detail)
 })
 
 app.get('/api/settings/music', async (c) => {

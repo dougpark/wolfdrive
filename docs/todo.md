@@ -7,7 +7,6 @@
 
 # Login Accounts
 - store in browser local storage
-- remove token from /dashboard/?token=...
 
 # Files
 - share a file link through the action menu
@@ -21,8 +20,8 @@
 - see /docs/FTS5-ingest.md
 
 # Geneology
-- Track family tree and relationships
-- Visualize family tree and relationships in a user-friendly manner
+- DONE Track family tree and relationships
+- DONE Visualize family tree and relationships in a user-friendly manner
 
 # Kindle reader
 - NOPE read encrypted Kindle books
@@ -51,8 +50,8 @@
 - DONE 5.5 generate AI cover art for unfindable albums
 
 # Music complete my album
-- 6 Search sources for album completion recommendations.
-- 6.1 link to albums on online shopping like Amazon mp3 to purchase non-DRM songs
+- DONE 6 Search sources for album completion recommendations.
+- DONE 6.1 link to albums on online shopping like Amazon mp3 to purchase non-DRM songs
 
 # Music Song Lyrics
 - DONE 7.1 Identify tracks as containing Vocals or instrumental only.
