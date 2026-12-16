@@ -20,6 +20,7 @@ import {
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import EditionPickerModal from '@/components/common/EditionPickerModal.vue'
+import AlbumCdPhotosCard from '@/components/common/AlbumCdPhotosCard.vue'
 import {
     useAlbumCompletion,
     type AlbumCompletionFilter,
@@ -657,6 +658,14 @@ onBeforeUnmount(() => {
                                     </li>
                                 </ul>
                             </div>
+
+                            <!-- Linked Physical CD Photos -->
+                            <AlbumCdPhotosCard
+                                :album-id="album.albumId"
+                                :artist="album.artist"
+                                :album="album.album"
+                                compact
+                            />
 
                             <!-- Album-level Store Links & Edition Controls -->
                             <div class="flex flex-col gap-4 border-t border-gemini-border pt-4">

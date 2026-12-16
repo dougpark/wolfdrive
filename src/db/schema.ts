@@ -16,6 +16,13 @@ import type {
     VoiceSpeakerStat,
     VoiceWorkflowStatus,
 } from '../types/voice'
+import type {
+    CdExtractionResult,
+    CdPhotoViewType,
+    CdTracklistSource,
+    CdTrackResult,
+    CdVerdict,
+} from '../types/cdCheck'
 
 export const statusJobs = sqliteTable('status_jobs', {
     id: text('id').primaryKey(),
@@ -766,6 +773,53 @@ export const voiceRecordings = sqliteTable('voice_recordings', {
     uniqueIndex('voice_recordings_slug_idx').on(table.slug),
     index('voice_recordings_status_idx').on(table.status),
     index('voice_recordings_workflow_status_idx').on(table.workflowStatus),
+])
+
+export const cdScans = sqliteTable('cd_scans', {
+    id: text('id').primaryKey(),
+    artist: text('artist'),
+    albumTitle: text('album_title'),
+    year: text('year'),
+    label: text('label'),
+    catalogNumber: text('catalog_number'),
+    barcode: text('barcode'),
+    modelUsed: text('model_used'),
+    verdict: text('verdict').$type<CdVerdict>().notNull().default('unknown'),
+    verdictReason: text('verdict_reason'),
+    totalTracks: integer('total_tracks').notNull().default(0),
+    ownedOnAlbumCount: integer('owned_on_album_count').notNull().default(0),
+    ownedByArtistCount: integer('owned_by_artist_count').notNull().default(0),
+    ownedOtherArtistCount: integer('owned_other_artist_count').notNull().default(0),
+    missingCount: integer('missing_count').notNull().default(0),
+    linkedAlbumId: text('linked_album_id'),
+    linkedAlbumName: text('linked_album_name'),
+    linkedAlbumArtist: text('linked_album_artist'),
+    mbReleaseId: text('mb_release_id'),
+    tracklistSource: text('tracklist_source').$type<CdTracklistSource>().notNull().default('photo'),
+    extractionJson: text('extraction_json', { mode: 'json' }).$type<CdExtractionResult | null>(),
+    tracksJson: text('tracks_json', { mode: 'json' }).$type<CdTrackResult[] | null>(),
+    notes: text('notes'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('cd_scans_linked_album_idx').on(table.linkedAlbumId),
+    index('cd_scans_created_at_idx').on(table.createdAt),
+])
+
+export const cdScanPhotos = sqliteTable('cd_scan_photos', {
+    id: text('id').primaryKey(),
+    scanId: text('scan_id').notNull().references(() => cdScans.id, { onDelete: 'cascade' }),
+    linkedAlbumId: text('linked_album_id'),
+    viewType: text('view_type').$type<CdPhotoViewType>().notNull().default('unknown'),
+    originalFilename: text('original_filename').notNull(),
+    storedFilename: text('stored_filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: integer('size_bytes').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('cd_scan_photos_scan_idx').on(table.scanId),
+    index('cd_scan_photos_linked_album_idx').on(table.linkedAlbumId),
 ])
 
 // 3. Example: User-bound eBook Progress

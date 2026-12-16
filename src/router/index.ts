@@ -11,6 +11,7 @@ import ProjectsView from '../views/ProjectsView.vue'
 import ProjectView from '../views/ProjectView.vue'
 import MusicPlayerView from '../views/MusicPlayerView.vue'
 import CompleteAlbumsView from '../views/CompleteAlbumsView.vue'
+import CdCheckerView from '../views/CdCheckerView.vue'
 import PlaylistsView from '../views/PlaylistsView.vue'
 import PlaylistDetailView from '../views/PlaylistDetailView.vue'
 import ResearchView from '../views/ResearchView.vue'
@@ -32,6 +33,7 @@ export const router = createRouter({
         { path: '/music/play/:id', name: 'music-play', component: MusicPlayerView },
         { path: '/music/playlist/:playlistId', name: 'music-playlist', component: MusicPlayerView },
         { path: '/music/complete-albums', name: 'music-complete-albums', component: CompleteAlbumsView },
+        { path: '/music/cd-check', name: 'music-cd-check', component: CdCheckerView },
         { path: '/swatches', component: SwatchesView },
         { path: '/settings', component: SettingsView },
         { path: '/about', component: AboutView },

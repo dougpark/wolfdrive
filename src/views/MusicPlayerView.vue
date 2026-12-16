@@ -25,6 +25,7 @@ import PlaylistPickerModal from '@/components/common/PlaylistPickerModal.vue'
 import SongInfoModal from '@/components/common/SongInfoModal.vue'
 import SongSleevePanel from '@/components/common/SongSleevePanel.vue'
 import SongActionsMenu from '@/components/common/SongActionsMenu.vue'
+import AlbumCdPhotosCard from '@/components/common/AlbumCdPhotosCard.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import { useCategories } from '@/composables/useCategories'
 import { getRating, setRating } from '@/composables/useFileRating'
@@ -818,6 +819,14 @@ onBeforeUnmount(() => {
                     </div>
                 </div>
             </div>
+
+            <AlbumCdPhotosCard
+                v-if="currentTrack()?.id"
+                :track-file-id="currentTrack()?.id ?? null"
+                :artist="trackMeta?.artist ?? currentTrack()?.audioArtist ?? null"
+                :album="trackMeta?.album ?? currentTrack()?.audioAlbum ?? null"
+                compact
+            />
                 </div>
 
                 <div v-if="showSleevePanel" class="sleeve-panel-column lg:sticky lg:top-8 lg:col-span-5">
