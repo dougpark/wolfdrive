@@ -72,6 +72,7 @@ import { createReplayGainAnalyzer } from './services/replayGainAnalyzer'
 import { createGenealogyApp } from './routes/genealogy'
 import { createVoiceApp } from './routes/voice'
 import { createCdCheckApp } from './routes/cdCheck'
+import { createInboxApp } from './routes/inbox'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
@@ -3200,6 +3201,9 @@ app.route('/api/voice', createVoiceApp(db))
 
 // CD Cover Photo Checker & Album CD Photo Gallery API
 app.route('/api/music/cd-check', createCdCheckApp(db))
+
+// Universal Share-Sheet Inbox & Bookmarks API
+app.route('/api/inbox', createInboxApp(db))
 
 // OpenSubsonic API Settings (used by Settings -> Account & Security)
 app.get('/api/settings/opensubsonic', async (c) => {

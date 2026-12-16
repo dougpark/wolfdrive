@@ -23,6 +23,7 @@ import type {
     CdTrackResult,
     CdVerdict,
 } from '../types/cdCheck'
+import type { InboxItemKind } from '../types/inbox'
 
 export const statusJobs = sqliteTable('status_jobs', {
     id: text('id').primaryKey(),
@@ -820,6 +821,31 @@ export const cdScanPhotos = sqliteTable('cd_scan_photos', {
 }, (table) => [
     index('cd_scan_photos_scan_idx').on(table.scanId),
     index('cd_scan_photos_linked_album_idx').on(table.linkedAlbumId),
+])
+
+export const inboxItems = sqliteTable('inbox_items', {
+    id: text('id').primaryKey(),
+    kind: text('kind').$type<InboxItemKind>().notNull().default('bookmark'),
+    title: text('title'),
+    url: text('url'),
+    content: text('content'),
+    siteName: text('site_name'),
+    faviconUrl: text('favicon_url'),
+    previewImageUrl: text('preview_image_url'),
+    storedFilename: text('stored_filename'),
+    originalFilename: text('original_filename'),
+    mimeType: text('mime_type'),
+    sizeBytes: integer('size_bytes'),
+    tags: text('tags', { mode: 'json' }).$type<string[]>().notNull().default(sql`'[]'`),
+    source: text('source').notNull().default('ios-shortcut'),
+    isPinned: integer('is_pinned', { mode: 'boolean' }).notNull().default(false),
+    isArchived: integer('is_archived', { mode: 'boolean' }).notNull().default(false),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('inbox_items_kind_idx').on(table.kind),
+    index('inbox_items_archived_idx').on(table.isArchived),
+    index('inbox_items_created_at_idx').on(table.createdAt),
 ])
 
 // 3. Example: User-bound eBook Progress

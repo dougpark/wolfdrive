@@ -281,6 +281,13 @@
       "when": 1797447494213,
       "tag": "0039_busy_dagger",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1797451590755,
+      "tag": "0040_curvy_yellow_claw",
+      "breakpoints": true
     }
   ]
 }
