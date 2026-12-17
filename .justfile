@@ -2,6 +2,11 @@
 default:
 	@just --list
 
+
+# *************************
+# Dev server frontend and backend commands
+# *************************
+
 # Run both Hono backend (port 3005) and Vite dev server (port 5173) concurrently
 dev:
 	bun run --parallel start dev
@@ -14,8 +19,12 @@ backend:
 frontend:
 	bun run dev
 
+# *************************
+# Production Docker server commands
+# *************************
+
 # Build and deploy the production Docker container in the background
-prod-up:
+deploy-prod:
 	docker compose up --build -d
 	date
 
@@ -31,6 +40,10 @@ prod-down:
 prod-status:
 	docker compose ps
 
+# *************************
+# Services (replaced by wolf-services to auto start as needed)
+# *************************
+
 # cover-gen album art image generatorservice commands
 # Useful service commands anytime:
 # systemctl --user status wolfdrive-cover-gen
@@ -40,6 +53,10 @@ prod-status:
 # Start voice service
 voice-start:
 	./services/voice-transcribe/.venv/bin/python ./services/voice-transcribe/server.py
+
+# *************************
+# Family project and genealogy export settings
+# *************************
 
 family_project := "/home/dougpark/world/Production/Projects/family"
 genealogy_export_out := "./data-prod/genealogy/family-archive.html"
@@ -54,6 +71,10 @@ deploy-genealogy: export-genealogy
 	mkdir -p "{{family_project}}/data"
 	cp "{{genealogy_export_out}}" "{{family_project}}/data/family-archive.html"
 	just --justfile "{{family_project}}/justfile" --working-directory "{{family_project}}" deploy
+
+# *************************
+# Import playlist settings
+# *************************
 
 # import playlist options
 # --dry-run: simulate the import without making changes
