@@ -383,6 +383,48 @@ export interface CreateInboxItemInput {
     fetchFn?: typeof fetch
 }
 
+const MAX_REMOTE_IMAGE_BYTES = 20 * 1024 * 1024
+
+function looksLikeImageUrl(urlStr: string): boolean {
+    try {
+        const pathname = new URL(urlStr).pathname.toLowerCase()
+        return /\.(jpe?g|png|gif|webp|avif)$/i.test(pathname)
+    } catch {
+        return false
+    }
+}
+
+async function downloadRemoteImage(
+    urlStr: string,
+    fetchFn: typeof fetch = fetch,
+): Promise<{ bytes: Buffer; filename: string; mimeType: string } | null> {
+    try {
+        const res = await fetchFn(urlStr, {
+            redirect: 'follow',
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; WolfDriveBot/1.0)' },
+            signal: AbortSignal.timeout(8000),
+        })
+        if (!res.ok) return null
+        const ct = (res.headers.get('content-type') || '').toLowerCase().split(';')[0]?.trim() || ''
+        if (!ct.startsWith('image/')) return null
+        const cl = Number(res.headers.get('content-length') || 0)
+        if (cl > MAX_REMOTE_IMAGE_BYTES) return null
+        const arr = await res.arrayBuffer()
+        if (arr.byteLength === 0 || arr.byteLength > MAX_REMOTE_IMAGE_BYTES) return null
+
+        let filename = 'image.jpg'
+        try {
+            const base = basename(new URL(urlStr).pathname)
+            if (base && base.includes('.')) filename = base
+        } catch {
+            // keep fallback
+        }
+        return { bytes: Buffer.from(arr), filename, mimeType: ct }
+    } catch {
+        return null
+    }
+}
+
 export async function createInboxItem(db: DbClient, input: CreateInboxItemInput): Promise<InboxItem> {
     const id = randomUUID()
     const now = new Date().toISOString()
@@ -392,31 +434,42 @@ export async function createInboxItem(db: DbClient, input: CreateInboxItemInput)
     let mimeType: string | null = null
     let sizeBytes: number | null = null
 
+    // If iOS Safari shared a direct image URL (long-press image -> Share), download the image bytes
+    // so it is stored locally as a real Image item while preserving the source URL.
+    let effectiveFile = input.file ?? null
+    const candidateUrl = extractFirstUrl(input.url) || extractFirstUrl(input.content)
+    if (!effectiveFile && candidateUrl && looksLikeImageUrl(candidateUrl) && !input.skipMetadataFetch) {
+        const downloaded = await downloadRemoteImage(candidateUrl, input.fetchFn)
+        if (downloaded) {
+            effectiveFile = downloaded
+        }
+    }
+
     // macOS Safari Share Sheet -> Run Shell Script exports web pages as .html (or .webloc) files;
     // unwrap them into clean bookmarks with URL + OG metadata extracted straight from the HTML.
     let unwrappedHtmlBookmark: ReturnType<typeof extractBookmarkFromHtmlOrWebloc> = null
-    if (input.file && input.file.bytes.byteLength > 0) {
+    if (effectiveFile && effectiveFile.bytes.byteLength > 0) {
         unwrappedHtmlBookmark = extractBookmarkFromHtmlOrWebloc(
-            input.file.bytes,
-            basename(input.file.filename || 'attachment.bin'),
-            input.file.mimeType,
+            effectiveFile.bytes,
+            basename(effectiveFile.filename || 'attachment.bin'),
+            effectiveFile.mimeType,
         )
     }
 
-    if (input.file && input.file.bytes.byteLength > 0 && !unwrappedHtmlBookmark) {
+    if (effectiveFile && effectiveFile.bytes.byteLength > 0 && !unwrappedHtmlBookmark) {
         const dir = resolveInboxDir(input.inboxDir)
         const itemDir = join(dir, id)
         mkdirSync(itemDir, { recursive: true })
-        originalFilename = basename(input.file.filename || 'attachment.bin')
+        originalFilename = basename(effectiveFile.filename || 'attachment.bin')
 
-        const isImg = (input.file.mimeType || '').toLowerCase().startsWith('image/')
+        const isImg = (effectiveFile.mimeType || '').toLowerCase().startsWith('image/')
             || /\.(jpe?g|png|webp|heic|heif)$/i.test(originalFilename)
-        let bytesToSave = input.file.bytes
+        let bytesToSave = effectiveFile.bytes
         let ext = extname(originalFilename).toLowerCase() || '.bin'
-        mimeType = input.file.mimeType || 'application/octet-stream'
+        mimeType = effectiveFile.mimeType || 'application/octet-stream'
 
         if (isImg) {
-            const converted = await convertHeicBufferToJpeg(input.file.bytes, originalFilename)
+            const converted = await convertHeicBufferToJpeg(effectiveFile.bytes, originalFilename)
             bytesToSave = converted.bytes
             mimeType = converted.mimeType
             ext = converted.ext
@@ -428,7 +481,7 @@ export async function createInboxItem(db: DbClient, input: CreateInboxItemInput)
     }
 
     const { kind, resolvedUrl, siteName: initialSiteName } = classifyInboxItem({
-        url: unwrappedHtmlBookmark?.url ?? input.url,
+        url: unwrappedHtmlBookmark?.url ?? input.url ?? (effectiveFile && candidateUrl ? candidateUrl : null),
         content: input.content,
         hasFile: Boolean(storedFilename),
         mimeType,

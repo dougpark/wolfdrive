@@ -115,8 +115,37 @@ async function parseIncomingShareRequest(c: Context) {
         }
     }
 
-    // Raw text/plain or urlencoded fallback (super forgiving for Apple Shortcuts)
-    const rawText = (await c.req.text()).trim()
+    // Raw binary upload (e.g., iOS Shortcuts Request Body = "File" sending image/jpeg, image/png, application/pdf, etc.)
+    const isExplicitBinaryCt =
+        ct.startsWith('image/') ||
+        ct.startsWith('audio/') ||
+        ct.startsWith('video/') ||
+        ct.includes('application/pdf') ||
+        ct.includes('application/octet-stream')
+
+    const rawBytes = Buffer.from(await c.req.arrayBuffer())
+    const detected = detectRawBinaryMagic(rawBytes)
+
+    if ((isExplicitBinaryCt || detected) && rawBytes.byteLength > 0) {
+        const mimeType = detected?.mimeType || ct.split(';')[0]?.trim() || 'application/octet-stream'
+        const ext = detected?.ext || extFromMime(mimeType)
+        const dispName = extractDispositionFilename(c.req.header('content-disposition'))
+        return {
+            title: dispName ? dispName.replace(/\.[^.]+$/, '') : null,
+            url: null,
+            content: null,
+            tags: [],
+            source: 'ios-shortcut',
+            file: {
+                bytes: rawBytes,
+                filename: dispName || `shared-file${ext}`,
+                mimeType,
+            },
+        }
+    }
+
+    // Raw text/plain fallback (super forgiving for Apple Shortcuts)
+    const rawText = rawBytes.toString('utf8').trim()
     return {
         title: null,
         url: null,
@@ -125,6 +154,47 @@ async function parseIncomingShareRequest(c: Context) {
         source: 'ios-shortcut',
         file: null,
     }
+}
+
+function detectRawBinaryMagic(bytes: Buffer): { mimeType: string; ext: string } | null {
+    if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+        return { mimeType: 'image/jpeg', ext: '.jpg' }
+    }
+    if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+        return { mimeType: 'image/png', ext: '.png' }
+    }
+    if (bytes.length >= 6 && bytes.subarray(0, 6).toString('ascii').startsWith('GIF8')) {
+        return { mimeType: 'image/gif', ext: '.gif' }
+    }
+    if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') {
+        return { mimeType: 'image/webp', ext: '.webp' }
+    }
+    if (bytes.length >= 12 && bytes.subarray(4, 8).toString('ascii') === 'ftyp') {
+        const brand = bytes.subarray(8, 12).toString('ascii').toLowerCase()
+        if (/^(heic|heix|hevc|mif1|msf1)$/.test(brand)) {
+            return { mimeType: 'image/heic', ext: '.heic' }
+        }
+    }
+    if (bytes.length >= 5 && bytes.subarray(0, 5).toString('ascii') === '%PDF-') {
+        return { mimeType: 'application/pdf', ext: '.pdf' }
+    }
+    return null
+}
+
+function extFromMime(mime: string): string {
+    if (mime === 'image/jpeg') return '.jpg'
+    if (mime === 'image/png') return '.png'
+    if (mime === 'image/webp') return '.webp'
+    if (mime === 'image/gif') return '.gif'
+    if (mime === 'image/heic' || mime === 'image/heif') return '.heic'
+    if (mime === 'application/pdf') return '.pdf'
+    return '.bin'
+}
+
+function extractDispositionFilename(header: string | undefined): string | null {
+    if (!header) return null
+    const m = header.match(/filename="?([^";]+)"?/i)
+    return m?.[1]?.trim() || null
 }
 
 export function createInboxApp(db: DbClient, options: CreateInboxAppOptions = {}) {

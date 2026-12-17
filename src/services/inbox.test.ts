@@ -174,13 +174,28 @@ describe('inbox Hono routes', () => {
         expect(htmlJson.item.previewImageUrl).toBe('https://www.tcu.edu/img/burch.jpg')
         expect(htmlJson.item.fileUrl).toBeNull()
 
+        // 5c. Accept raw binary image/jpeg body (iOS Shortcuts Request Body = "File")
+        const rawJpegRes = await app.request('/', {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'image/jpeg',
+            },
+            body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]),
+        })
+        expect(rawJpegRes.status).toBe(201)
+        const rawJpegJson = await rawJpegRes.json() as any
+        expect(rawJpegJson.item.kind).toBe('image')
+        expect(rawJpegJson.item.mimeType).toBe('image/jpeg')
+        expect(rawJpegJson.item.fileUrl).toBeTruthy()
+
         // 6. List items & counts
         const listRes = await app.request('/items')
         const listJson = await listRes.json() as any
-        expect(listJson.counts.all).toBe(5)
+        expect(listJson.counts.all).toBe(6)
         expect(listJson.counts.bookmark).toBe(3)
         expect(listJson.counts.music).toBe(1)
-        expect(listJson.counts.image).toBe(1)
+        expect(listJson.counts.image).toBe(2)
 
         // 7. Rotate token invalidates old token
         const rotRes = await app.request('/token/regenerate', { method: 'POST' })
@@ -198,5 +213,36 @@ describe('inbox Hono routes', () => {
         const delRes = await app.request(`/items/${imgJson.item.id}`, { method: 'DELETE' })
         expect(delRes.status).toBe(200)
         expect(existsSync(join(inboxDir, imgJson.item.id))).toBe(false)
+    })
+
+    it('downloads direct image URLs shared from iOS Safari into local Image items', async () => {
+        const { db } = createTestDb()
+        const inboxDir = makeTempDir()
+        const fakeFetch: typeof fetch = (async () =>
+            new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), {
+                status: 200,
+                headers: { 'Content-Type': 'image/jpeg' },
+            })) as unknown as typeof fetch
+
+        const app = createInboxApp(db as unknown as typeof import('../db').db, {
+            inboxDir,
+            fetchFn: fakeFetch,
+        })
+        const { token } = await (await app.request('/token')).json() as { token: string }
+
+        const res = await app.request('/', {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                'Content-Type': 'text/plain',
+            },
+            body: 'https://www.tcu.edu/images/subscribe-500x334.jpg',
+        })
+        expect(res.status).toBe(201)
+        const json = await res.json() as any
+        expect(json.item.kind).toBe('image')
+        expect(json.item.url).toBe('https://www.tcu.edu/images/subscribe-500x334.jpg')
+        expect(json.item.fileUrl).toBeTruthy()
+        expect(json.item.previewImageUrl).toBe(json.item.fileUrl)
     })
 })

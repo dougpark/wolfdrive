@@ -124,15 +124,45 @@ function formatSize(bytes: number | null): string {
 }
 
 async function copyText(key: string, value: string) {
+    let copied = false
     try {
-        await navigator.clipboard.writeText(value)
+        if (window.isSecureContext && navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(value)
+            copied = true
+        }
+    } catch {
+        copied = false
+    }
+
+    if (!copied) {
+        // Fallback for non-HTTPS LAN/Tailscale origins (and inside top-layer <dialog> modals)
+        const host = (document.querySelector('dialog[open]') as HTMLElement | null) || document.body
+        const textarea = document.createElement('textarea')
+        textarea.value = value
+        textarea.setAttribute('readonly', '')
+        textarea.style.position = 'fixed'
+        textarea.style.top = '0'
+        textarea.style.left = '-9999px'
+        textarea.style.opacity = '0'
+        host.appendChild(textarea)
+        textarea.focus()
+        textarea.select()
+        textarea.setSelectionRange(0, value.length)
+        try {
+            copied = document.execCommand('copy')
+        } catch {
+            copied = false
+        } finally {
+            host.removeChild(textarea)
+        }
+    }
+
+    if (copied) {
         copiedKey.value = key
         if (copyTimer) clearTimeout(copyTimer)
         copyTimer = setTimeout(() => {
             copiedKey.value = null
         }, 1800)
-    } catch {
-        // ignore clipboard permission errors
     }
 }
 
@@ -368,7 +398,7 @@ onBeforeUnmount(() => {
 
                         <p
                             v-if="item.content"
-                            class="mt-2 whitespace-pre-wrap break-words text-sm leading-relaxed text-gemini-subtext"
+                            class="mt-2 line-clamp-6 whitespace-pre-wrap break-words text-sm leading-relaxed text-gemini-subtext"
                         >
                             {{ item.content }}
                         </p>
