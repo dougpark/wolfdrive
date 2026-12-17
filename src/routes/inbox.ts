@@ -298,6 +298,7 @@ export function createInboxApp(db: DbClient, options: CreateInboxAppOptions = {}
                 folder?: string | null
                 title?: string | null
                 tags?: string[] | string
+                asMarkdown?: boolean
             }
             const target = body.target === 'bookmarks' ? 'bookmarks' : 'library'
             const tags = body.tags !== undefined ? parseTagsInput(body.tags) : undefined
@@ -307,6 +308,7 @@ export function createInboxApp(db: DbClient, options: CreateInboxAppOptions = {}
                 folder: body.folder ?? null,
                 title: body.title,
                 tags,
+                asMarkdown: body.asMarkdown,
                 inboxDir: options.inboxDir,
                 inboxLibraryDir: options.inboxLibraryDir,
             })

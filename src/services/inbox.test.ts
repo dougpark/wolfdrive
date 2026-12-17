@@ -1,11 +1,16 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { drizzle } from 'drizzle-orm/bun-sqlite'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import * as schema from '../db/schema'
-import { classifyInboxItem } from './inbox'
+import {
+    classifyInboxItem,
+    isWritableLibraryFile,
+    saveMarkdownAttachment,
+    writeWritableLibraryFile,
+} from './inbox'
 import { createInboxApp } from '../routes/inbox'
 import { createBookmarksApp } from '../routes/bookmarks'
 
@@ -387,7 +392,7 @@ describe('inbox Hono routes', () => {
         expect(bmList.bookmarks[0].url).toBe('https://example.com/guide')
         expect(bmList.bookmarks[0].tags).toEqual(['reference', 'reading'])
 
-        // 2. Share image -> file to Photos category (moves file to inboxLibraryDir/photos/YYYY-MM/ and indexes media_files)
+        // 2. Share image -> file as raw image to Photos (asMarkdown: false)
         const form = new FormData()
         form.append('file', new File([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], 'sunset.jpg', { type: 'image/jpeg' }))
         const imgShare = await (await inboxApp.request('/', {
@@ -399,7 +404,7 @@ describe('inbox Hono routes', () => {
         const fileImgRes = await inboxApp.request(`/items/${imgShare.item.id}/file`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ target: 'library', categoryId: 'cat_photos', tags: 'vacation' }),
+            body: JSON.stringify({ target: 'library', categoryId: 'cat_photos', tags: 'vacation', asMarkdown: false }),
         })
         expect(fileImgRes.status).toBe(200)
         const fileImgJson = await fileImgRes.json() as any
@@ -412,11 +417,59 @@ describe('inbox Hono routes', () => {
         expect(indexed.length).toBe(1)
         expect(indexed[0]!.categoryId).toBe('cat_photos')
         expect(indexed[0]!.categorySource).toBe('manual')
+        expect(indexed[0]!.extension).toBe('jpg')
+        expect(indexed[0]!.mediaCategory).toBe('image')
         expect(existsSync(indexed[0]!.path)).toBe(true)
         // Staging folder should be cleaned up
         expect(existsSync(join(inboxDir, imgShare.item.id))).toBe(false)
 
-        // 3. Share plain text note -> file to Documents (writes .md file)
+        // 2b. Share image -> default filing as Markdown document in Documents with ./attachments/ image + YAML frontmatter
+        const mdForm = new FormData()
+        mdForm.append('file', new File([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], 'diagram.jpg', { type: 'image/jpeg' }))
+        const imgMdShare = await (await inboxApp.request('/', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: mdForm,
+        })).json() as any
+
+        const fileImgMdRes = await inboxApp.request(`/items/${imgMdShare.item.id}/file`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: 'library', categoryId: 'cat_docs', title: 'Whiteboard Diagram', tags: 'arch,notes' }),
+        })
+        expect(fileImgMdRes.status).toBe(200)
+        const afterMd = await db.select().from(schema.mediaFiles)
+        const mdFile = afterMd[1]!
+        expect(mdFile.extension).toBe('md')
+        expect(mdFile.mediaCategory).toBe('document')
+        expect(mdFile.categoryId).toBe('cat_docs')
+        const mdText = readFileSync(mdFile.path, 'utf8')
+        expect(mdText).toContain('---')
+        expect(mdText).toContain('title: Whiteboard Diagram')
+        expect(mdText).toContain('tags: [arch, notes]')
+        expect(mdText).toContain('![Whiteboard Diagram](./attachments/')
+        const attachMatch = mdText.match(/\.\/attachments\/([^\)]+)/)
+        expect(attachMatch?.[1]).toBeTruthy()
+        expect(existsSync(join(dirname(mdFile.path), 'attachments', attachMatch![1]!))).toBe(true)
+
+        // Verify writable guard, atomic save, and extra attachment upload
+        expect(isWritableLibraryFile(mdFile.path, inboxLibraryDir)).toBe(true)
+        expect(isWritableLibraryFile('/media/personal/readonly.md', inboxLibraryDir)).toBe(false)
+        expect(isWritableLibraryFile(indexed[0]!.path, inboxLibraryDir)).toBe(false)
+
+        const savedMeta = writeWritableLibraryFile(mdFile.path, `${mdText}\nAdded follow-up notes.\n`, inboxLibraryDir)
+        expect(savedMeta.sizeBytes).toBeGreaterThan(mdText.length)
+        expect(readFileSync(mdFile.path, 'utf8')).toContain('Added follow-up notes.')
+
+        const extraAttach = await saveMarkdownAttachment(
+            mdFile.path,
+            { bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]), filename: 'extra.png', mimeType: 'image/png' },
+            inboxLibraryDir,
+        )
+        expect(extraAttach.relativeRef.startsWith('./attachments/')).toBe(true)
+        expect(existsSync(join(dirname(mdFile.path), 'attachments', extraAttach.filename))).toBe(true)
+
+        // 3. Share plain text note -> file to Documents (writes .md file with YAML frontmatter)
         const noteShare = await (await inboxApp.request('/', {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'text/plain' },
@@ -430,8 +483,9 @@ describe('inbox Hono routes', () => {
         })
         expect(fileNoteRes.status).toBe(200)
         const allMedia = await db.select().from(schema.mediaFiles)
-        expect(allMedia.length).toBe(2)
-        expect(allMedia[1]!.extension).toBe('.md')
-        expect(existsSync(allMedia[1]!.path)).toBe(true)
+        expect(allMedia.length).toBe(3)
+        expect(allMedia[2]!.extension).toBe('md')
+        expect(existsSync(allMedia[2]!.path)).toBe(true)
+        expect(readFileSync(allMedia[2]!.path, 'utf8')).toContain('Remember to renew domain next month')
     })
 })

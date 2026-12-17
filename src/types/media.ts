@@ -89,4 +89,5 @@ export interface MediaFile {
     replayGainTrackDb?: number | null
     sizeBytes: number
     mtimeMs: number
+    isWritable?: boolean
 }

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, extname, join, resolve } from 'node:path'
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { and, desc, eq } from 'drizzle-orm'
 import type { db as defaultDb } from '../db'
 import {
@@ -364,6 +364,84 @@ export function resolveInboxLibraryDir(customDir?: string): string {
     return dir
 }
 
+const EDITABLE_TEXT_EXTENSIONS = new Set(['md', 'markdown', 'txt'])
+
+/**
+ * Checks whether a file path lives inside the writable Inbox Library root
+ * and is an editable Markdown/text document (never allows editing /media read-only archives).
+ */
+export function isWritableLibraryFile(filePath: string | null | undefined, customLibraryDir?: string): boolean {
+    if (!filePath) return false
+    const ext = extname(filePath).toLowerCase().replace(/^\./, '')
+    if (!EDITABLE_TEXT_EXTENSIONS.has(ext)) return false
+
+    const root = resolve(customLibraryDir || DEFAULT_INBOX_LIBRARY_DIR)
+    const candidate = resolve(filePath)
+    const rel = relative(root, candidate)
+    if (!rel || rel.startsWith('..') || rel.startsWith(`..${sep}`) || rel === '..') {
+        return false
+    }
+
+    try {
+        accessSync(dirname(candidate), constants.W_OK)
+        return true
+    } catch {
+        return false
+    }
+}
+
+export function writeWritableLibraryFile(filePath: string, content: string, customLibraryDir?: string): { sizeBytes: number; mtimeMs: number } {
+    if (!isWritableLibraryFile(filePath, customLibraryDir)) {
+        throw new Error('This file is read-only and cannot be edited.')
+    }
+    const candidate = resolve(filePath)
+    const tmpPath = `${candidate}.tmp-${randomBytes(4).toString('hex')}`
+    writeFileSync(tmpPath, content, 'utf8')
+    renameSync(tmpPath, candidate)
+    const st = statSync(candidate)
+    return { sizeBytes: st.size, mtimeMs: Math.round(st.mtimeMs) }
+}
+
+export async function saveMarkdownAttachment(
+    mdFilePath: string,
+    attachment: { bytes: Buffer; filename: string; mimeType?: string | null },
+    customLibraryDir?: string,
+): Promise<{ relativeRef: string; filename: string; markdown: string }> {
+    if (!isWritableLibraryFile(mdFilePath, customLibraryDir)) {
+        throw new Error('This document is read-only and cannot accept attachments.')
+    }
+    const mdDir = dirname(resolve(mdFilePath))
+    const attachDir = join(mdDir, 'attachments')
+    mkdirSync(attachDir, { recursive: true })
+
+    const origName = basename(attachment.filename || 'image.jpg')
+    const isImg = (attachment.mimeType || '').toLowerCase().startsWith('image/')
+        || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(origName)
+
+    let bytesToSave = attachment.bytes
+    let ext = (extname(origName) || '.bin').toLowerCase()
+    if (isImg) {
+        const converted = await convertHeicBufferToJpeg(attachment.bytes, origName)
+        bytesToSave = converted.bytes
+        ext = converted.ext
+    }
+
+    const stem = slugifyForFilename(origName.replace(/\.[^.]+$/, ''))
+    const dateStamp = new Date().toISOString().slice(0, 10)
+    let filename = `${dateStamp}-${stem}${ext}`
+    let destPath = join(attachDir, filename)
+    if (existsSync(destPath)) {
+        filename = `${dateStamp}-${stem}-${randomBytes(3).toString('hex')}${ext}`
+        destPath = join(attachDir, filename)
+    }
+
+    writeFileSync(destPath, bytesToSave)
+    const relativeRef = `./attachments/${filename}`
+    const alt = origName.replace(/\.[^.]+$/, '').replace(/[\[\]]/g, '') || 'attachment'
+    const markdown = isImg ? `![${alt}](${relativeRef})` : `[${origName}](${relativeRef})`
+    return { relativeRef, filename, markdown }
+}
+
 function mapInboxRow(row: typeof inboxItems.$inferSelect): InboxItem {
     const fileUrl = row.storedFilename ? `/api/inbox/items/${encodeURIComponent(row.id)}/file` : null
     const filedPreview = row.filedMediaFileId && row.kind === 'image'
@@ -716,16 +794,58 @@ function slugifyForFilename(raw: string): string {
 
 function resolveMediaCategoryFromMime(mimeType: string, ext: string): string {
     const m = mimeType.toLowerCase()
-    if (m.startsWith('image/')) return 'photo'
+    const cleanExt = ext.replace(/^\./, '').toLowerCase()
+    if (m.startsWith('image/')) return 'image'
     if (m.startsWith('video/')) return 'video'
     if (m.startsWith('audio/')) return 'audio'
-    if (m === 'application/pdf' || ext === '.pdf') return 'pdf'
-    if (ext === '.epub') return 'ebook'
-    if (ext === '.md' || ext === '.markdown' || m === 'text/markdown') return 'markdown'
-    if (m.startsWith('text/') || ['.txt', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.rtf'].includes(ext)) {
+    if (m === 'application/pdf' || cleanExt === 'pdf') return 'pdf'
+    if (cleanExt === 'epub') return 'epub'
+    if (
+        cleanExt === 'md' ||
+        cleanExt === 'markdown' ||
+        m === 'text/markdown' ||
+        m.startsWith('text/') ||
+        ['txt', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'rtf'].includes(cleanExt)
+    ) {
         return 'document'
     }
     return 'other'
+}
+
+function yamlEscape(val: string): string {
+    if (/[:#\[\]{},&*?|>!%@`"'\n\r]|^\s|\s$/.test(val)) {
+        return JSON.stringify(val)
+    }
+    return val
+}
+
+function buildMarkdownDocument(input: {
+    title: string
+    createdDate: string
+    tags: string[]
+    sourceUrl?: string | null
+    imageRef?: string | null
+    body?: string | null
+}): string {
+    const lines: string[] = ['---']
+    lines.push(`title: ${yamlEscape(input.title)}`)
+    lines.push(`created: ${input.createdDate}`)
+    if (input.tags.length > 0) {
+        lines.push(`tags: [${input.tags.map(yamlEscape).join(', ')}]`)
+    }
+    if (input.sourceUrl) {
+        lines.push(`source: ${yamlEscape(input.sourceUrl)}`)
+    }
+    lines.push('---', '', `# ${input.title}`, '')
+
+    if (input.imageRef) {
+        const alt = input.title.replace(/[\[\]]/g, '')
+        lines.push(`![${alt}](${input.imageRef})`, '')
+    }
+    if (input.body && input.body.trim()) {
+        lines.push(input.body.trim(), '')
+    }
+    return lines.join('\n')
 }
 
 async function resolveDefaultUserId(db: DbClient): Promise<string> {
@@ -795,6 +915,7 @@ export interface FileInboxItemInput {
     folder?: string | null
     title?: string | null
     tags?: string[]
+    asMarkdown?: boolean
     inboxDir?: string
     inboxLibraryDir?: string
 }
@@ -880,21 +1001,73 @@ export async function fileInboxItem(
     let destFilename: string
     let destPath: string
     let mimeType: string
-    let ext: string
+    let extWithDot: string
 
-    if (row.storedFilename) {
+    const isImageItem = row.kind === 'image' || (row.mimeType || '').toLowerCase().startsWith('image/')
+    const fileAsMarkdown = input.asMarkdown !== undefined
+        ? Boolean(input.asMarkdown)
+        : (!row.storedFilename || isImageItem)
+
+    if (row.storedFilename && fileAsMarkdown && isImageItem) {
+        // Save the image into <targetDir>/attachments/ and create a Markdown note referencing it
         const stagingDir = resolveInboxDir(input.inboxDir)
         const srcPath = join(stagingDir, row.storedFilename)
         if (!existsSync(srcPath)) {
             throw new Error('Staging file for this inbox item is missing on disk.')
         }
-        ext = (extname(row.originalFilename || row.storedFilename) || '.bin').toLowerCase()
-        mimeType = row.mimeType || 'application/octet-stream'
+        const imgExt = (extname(row.originalFilename || row.storedFilename) || '.jpg').toLowerCase()
         const baseSlug = slugifyForFilename(finalTitle.replace(/\.[^.]+$/, ''))
-        destFilename = `${datePrefix}-${baseSlug}${ext}`
+
+        const attachDir = join(targetDir, 'attachments')
+        mkdirSync(attachDir, { recursive: true })
+        let imgFilename = `${datePrefix}-${baseSlug}${imgExt}`
+        let imgDestPath = join(attachDir, imgFilename)
+        if (existsSync(imgDestPath)) {
+            imgFilename = `${datePrefix}-${baseSlug}-${randomBytes(3).toString('hex')}${imgExt}`
+            imgDestPath = join(attachDir, imgFilename)
+        }
+        copyFileSync(srcPath, imgDestPath)
+
+        extWithDot = '.md'
+        mimeType = 'text/markdown'
+        destFilename = `${datePrefix}-${baseSlug}.md`
         destPath = join(targetDir, destFilename)
         if (existsSync(destPath)) {
-            destFilename = `${datePrefix}-${baseSlug}-${randomBytes(3).toString('hex')}${ext}`
+            destFilename = `${datePrefix}-${baseSlug}-${randomBytes(3).toString('hex')}.md`
+            destPath = join(targetDir, destFilename)
+        }
+
+        const mdContent = buildMarkdownDocument({
+            title: finalTitle,
+            createdDate: datePrefix,
+            tags: finalTags,
+            sourceUrl: row.url,
+            imageRef: `./attachments/${imgFilename}`,
+            body: row.content,
+        })
+        writeFileSync(destPath, mdContent, 'utf8')
+
+        const stagingItemDir = join(stagingDir, row.id)
+        if (existsSync(stagingItemDir)) {
+            try {
+                rmSync(stagingItemDir, { recursive: true, force: true })
+            } catch {
+                // ignore cleanup failure
+            }
+        }
+    } else if (row.storedFilename) {
+        const stagingDir = resolveInboxDir(input.inboxDir)
+        const srcPath = join(stagingDir, row.storedFilename)
+        if (!existsSync(srcPath)) {
+            throw new Error('Staging file for this inbox item is missing on disk.')
+        }
+        extWithDot = (extname(row.originalFilename || row.storedFilename) || '.bin').toLowerCase()
+        mimeType = row.mimeType || 'application/octet-stream'
+        const baseSlug = slugifyForFilename(finalTitle.replace(/\.[^.]+$/, ''))
+        destFilename = `${datePrefix}-${baseSlug}${extWithDot}`
+        destPath = join(targetDir, destFilename)
+        if (existsSync(destPath)) {
+            destFilename = `${datePrefix}-${baseSlug}-${randomBytes(3).toString('hex')}${extWithDot}`
             destPath = join(targetDir, destFilename)
         }
         copyFileSync(srcPath, destPath)
@@ -909,8 +1082,8 @@ export async function fileInboxItem(
             }
         }
     } else {
-        // Text note or URL clip -> save as clean Markdown document
-        ext = '.md'
+        // Text note or URL clip -> save as clean Markdown document with YAML frontmatter
+        extWithDot = '.md'
         mimeType = 'text/markdown'
         const baseSlug = slugifyForFilename(finalTitle)
         destFilename = `${datePrefix}-${baseSlug}.md`
@@ -919,17 +1092,21 @@ export async function fileInboxItem(
             destFilename = `${datePrefix}-${baseSlug}-${randomBytes(3).toString('hex')}.md`
             destPath = join(targetDir, destFilename)
         }
-        const mdLines = [`# ${finalTitle}`, '']
-        if (row.url) mdLines.push(`Source: ${row.url}`, '')
-        if (finalTags.length > 0) mdLines.push(`Tags: ${finalTags.map((t) => `#${t}`).join(' ')}`, '')
-        if (row.content) mdLines.push(row.content, '')
-        writeFileSync(destPath, mdLines.join('\n'), 'utf8')
+        const mdContent = buildMarkdownDocument({
+            title: finalTitle,
+            createdDate: datePrefix,
+            tags: finalTags,
+            sourceUrl: row.url,
+            body: row.content,
+        })
+        writeFileSync(destPath, mdContent, 'utf8')
     }
 
     const st = statSync(destPath)
     const relativePath = join(subDir, destFilename).replace(/\\/g, '/')
     const mediaFileId = `file_${randomBytes(8).toString('hex')}`
-    const mediaCategory = resolveMediaCategoryFromMime(mimeType, ext)
+    const extNoDot = extWithDot.replace(/^\./, '')
+    const mediaCategory = resolveMediaCategoryFromMime(mimeType, extNoDot)
 
     await db.insert(mediaFiles).values({
         id: mediaFileId,
@@ -938,7 +1115,7 @@ export async function fileInboxItem(
         path: destPath,
         relativePath,
         filename: destFilename,
-        extension: ext,
+        extension: extNoDot,
         mimeType,
         mediaCategory,
         sizeBytes: st.size,

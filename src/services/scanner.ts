@@ -93,6 +93,12 @@ export async function scanDirectory(directoryId: string): Promise<{ indexed: num
 
             const relPath = relative(dir.path, absolutePath)
 
+            // Skip sidecar Markdown attachments folders inside Inbox Imports so images aren't double-indexed
+            if (dir.label === 'Inbox Imports' && relPath.replace(/\\/g, '/').split('/').includes('attachments')) {
+                skippedCount++
+                continue
+            }
+
             // Check ignore list
             if (shouldIgnore(relPath, entry.name, ignorePatterns, dir.path)) {
                 skippedCount++

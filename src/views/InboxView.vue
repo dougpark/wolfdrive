@@ -67,9 +67,11 @@ const lightboxItem = ref<InboxItem | null>(null)
 // Per-item filing state (keyed by item.id)
 // Destination format: 'bookmarks' or 'cat:<categoryId>'
 const selectedDestination = ref<Record<string, string>>({})
+const selectedImageMode = ref<Record<string, 'markdown' | 'raw'>>({})
+const draftTitle = ref<Record<string, string>>({})
 const draftTags = ref<Record<string, string>>({})
 const filingIds = ref<Set<string>>(new Set())
-const filedNotice = ref<{ text: string; linkTo?: string; linkLabel?: string } | null>(null)
+const filedNotice = ref<{ text: string; linkTo?: string; linkLabel?: string; editTo?: string } | null>(null)
 
 const sortedCategoryOptions = computed(() => {
     const byId = new Map(allCategories.value.map((c) => [c.id, c]))
@@ -86,22 +88,46 @@ const sortedCategoryOptions = computed(() => {
         .sort((a, b) => a.label.localeCompare(b.label))
 })
 
+function findCategoryBySlugs(slugs: string[]) {
+    return allCategories.value.find(
+        (c) => slugs.includes(c.slug.toLowerCase()) || slugs.includes(c.name.toLowerCase()),
+    )
+}
+
+function getImageMode(item: InboxItem): 'markdown' | 'raw' {
+    return selectedImageMode.value[item.id] ?? 'markdown'
+}
+
+function setImageMode(item: InboxItem, mode: 'markdown' | 'raw') {
+    selectedImageMode.value = { ...selectedImageMode.value, [item.id]: mode }
+    // Auto-switch category suggestion between Documents (Markdown note) and Photos (raw image)
+    const targetCat = mode === 'raw'
+        ? findCategoryBySlugs(['photos', 'photo', 'images'])
+        : findCategoryBySlugs(['documents', 'docs'])
+    if (targetCat) {
+        selectedDestination.value = { ...selectedDestination.value, [item.id]: `cat:${targetCat.id}` }
+    }
+}
+
 function suggestDestination(item: InboxItem): string {
     if ((item.kind === 'bookmark' || item.kind === 'music') && item.url) {
         return 'bookmarks'
     }
-    const findCat = (slugs: string[]) =>
-        allCategories.value.find((c) => slugs.includes(c.slug.toLowerCase()) || slugs.includes(c.name.toLowerCase()))
-
     if (item.kind === 'image') {
-        const photos = findCat(['photos', 'photo', 'images'])
-        if (photos) return `cat:${photos.id}`
+        const mode = getImageMode(item)
+        if (mode === 'raw') {
+            const photos = findCategoryBySlugs(['photos', 'photo', 'images'])
+            if (photos) return `cat:${photos.id}`
+        } else {
+            const docs = findCategoryBySlugs(['documents', 'docs'])
+            if (docs) return `cat:${docs.id}`
+        }
     }
     if (item.originalFilename?.toLowerCase().endsWith('.epub')) {
-        const books = findCat(['books', 'ebooks'])
+        const books = findCategoryBySlugs(['books', 'ebooks'])
         if (books) return `cat:${books.id}`
     }
-    const docs = findCat(['documents', 'docs'])
+    const docs = findCategoryBySlugs(['documents', 'docs'])
     if (docs) return `cat:${docs.id}`
     if (allCategories.value[0]) return `cat:${allCategories.value[0].id}`
     return item.url ? 'bookmarks' : ''
@@ -113,6 +139,15 @@ function getDestination(item: InboxItem): string {
 
 function setDestination(itemId: string, val: string) {
     selectedDestination.value = { ...selectedDestination.value, [itemId]: val }
+}
+
+function getDraftTitle(item: InboxItem): string {
+    if (draftTitle.value[item.id] !== undefined) return draftTitle.value[item.id]!
+    return item.title || item.originalFilename?.replace(/\.[^.]+$/, '') || ''
+}
+
+function setDraftTitle(itemId: string, val: string) {
+    draftTitle.value = { ...draftTitle.value, [itemId]: val }
 }
 
 function getDraftTags(item: InboxItem): string {
@@ -134,15 +169,17 @@ async function handleFileItem(item: InboxItem) {
     filedNotice.value = null
 
     try {
+        const titleVal = getDraftTitle(item).trim() || undefined
         const tagsVal = getDraftTags(item)
         if (dest === 'bookmarks') {
             const res = await fileItem(item.id, {
                 target: 'bookmarks',
+                title: titleVal,
                 tags: tagsVal,
             })
             if (res?.bookmarkId) {
                 filedNotice.value = {
-                    text: `Filed "${item.title || item.url}" to Bookmarks.`,
+                    text: `Filed "${titleVal || item.title || item.url}" to Bookmarks.`,
                     linkTo: '/bookmarks',
                     linkLabel: 'View Bookmarks',
                 }
@@ -150,16 +187,22 @@ async function handleFileItem(item: InboxItem) {
         } else if (dest.startsWith('cat:')) {
             const categoryId = dest.slice(4)
             const cat = allCategories.value.find((c) => c.id === categoryId)
+            const asMarkdown = item.kind === 'image'
+                ? getImageMode(item) === 'markdown'
+                : item.kind === 'text'
             const res = await fileItem(item.id, {
                 target: 'library',
                 categoryId,
+                title: titleVal,
                 tags: tagsVal,
+                asMarkdown,
             })
             if (res?.mediaFileId) {
                 filedNotice.value = {
-                    text: `Filed "${item.title || item.originalFilename || 'item'}" to ${cat?.name || 'Library'}.`,
+                    text: `Filed "${titleVal || item.title || item.originalFilename || 'item'}" to ${cat?.name || 'Library'}${asMarkdown ? ' as Markdown' : ''}.`,
                     linkTo: cat ? `/categories/${cat.slug}` : `/preview/${res.mediaFileId}`,
                     linkLabel: cat ? `Open ${cat.name}` : 'Open File',
+                    editTo: asMarkdown ? `/preview/${res.mediaFileId}?edit=1` : undefined,
                 }
             }
         }
@@ -370,6 +413,13 @@ onBeforeUnmount(() => {
                     <span>{{ filedNotice.text }}</span>
                 </div>
                 <div class="flex items-center gap-2">
+                    <RouterLink
+                        v-if="filedNotice.editTo"
+                        :to="filedNotice.editTo"
+                        class="rounded-xl bg-gemini-blue px-3 py-1 text-xs font-medium text-white hover:opacity-90"
+                    >
+                        Edit Doc →
+                    </RouterLink>
                     <RouterLink
                         v-if="filedNotice.linkTo"
                         :to="filedNotice.linkTo"
@@ -582,39 +632,62 @@ onBeforeUnmount(() => {
                         <!-- Triage Filing Bar (untriaged items) -->
                         <div
                             v-else-if="!item.isArchived"
-                            class="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border border-gemini-border bg-gemini-surface/70 p-2.5"
+                            class="mt-3 flex flex-col gap-2 rounded-2xl border border-gemini-border bg-gemini-surface/70 p-2.5"
                         >
-                            <select
-                                :value="getDestination(item)"
-                                aria-label="Destination category"
-                                class="min-w-44 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs font-medium text-gemini-text focus:border-gemini-blue focus:outline-none"
-                                @change="setDestination(item.id, ($event.target as HTMLSelectElement).value)"
-                            >
-                                <option v-if="item.url" value="bookmarks">Bookmarks</option>
-                                <option v-for="cat in sortedCategoryOptions" :key="cat.id" :value="`cat:${cat.id}`">
-                                    {{ cat.label }}
-                                </option>
-                            </select>
-
-                            <div class="min-w-36 flex-1">
-                                <BaseInput
-                                    :model-value="getDraftTags(item)"
-                                    placeholder="Tags (comma-sep)"
-                                    class="!py-1.5 !text-xs"
-                                    @update:model-value="(val) => setDraftTags(item.id, val)"
-                                />
+                            <div class="flex flex-wrap items-center gap-2">
+                                <div class="min-w-44 flex-1">
+                                    <BaseInput
+                                        :model-value="getDraftTitle(item)"
+                                        placeholder="Document / Bookmark title"
+                                        class="!py-1.5 !text-xs"
+                                        @update:model-value="(val) => setDraftTitle(item.id, val)"
+                                    />
+                                </div>
+                                <div class="min-w-36 flex-1 sm:max-w-52">
+                                    <BaseInput
+                                        :model-value="getDraftTags(item)"
+                                        placeholder="Tags (comma-sep)"
+                                        class="!py-1.5 !text-xs"
+                                        @update:model-value="(val) => setDraftTags(item.id, val)"
+                                    />
+                                </div>
                             </div>
 
-                            <BaseButton
-                                variant="primary"
-                                class="px-3.5 py-2 text-xs"
-                                :disabled="filingIds.has(item.id) || !getDestination(item)"
-                                @click="handleFileItem(item)"
-                            >
-                                <Loader2 v-if="filingIds.has(item.id)" class="h-3.5 w-3.5 animate-spin" />
-                                <FolderInput v-else class="h-3.5 w-3.5" />
-                                {{ filingIds.has(item.id) ? 'Filing…' : 'File' }}
-                            </BaseButton>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <select
+                                    v-if="item.kind === 'image'"
+                                    :value="getImageMode(item)"
+                                    aria-label="Image filing format"
+                                    class="rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs font-medium text-gemini-text focus:border-gemini-blue focus:outline-none"
+                                    @change="setImageMode(item, ($event.target as HTMLSelectElement).value as 'markdown' | 'raw')"
+                                >
+                                    <option value="markdown">New Markdown Doc (.md + image)</option>
+                                    <option value="raw">Raw Image File</option>
+                                </select>
+
+                                <select
+                                    :value="getDestination(item)"
+                                    aria-label="Destination category"
+                                    class="min-w-44 flex-1 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs font-medium text-gemini-text focus:border-gemini-blue focus:outline-none sm:flex-none"
+                                    @change="setDestination(item.id, ($event.target as HTMLSelectElement).value)"
+                                >
+                                    <option v-if="item.url" value="bookmarks">Bookmarks</option>
+                                    <option v-for="cat in sortedCategoryOptions" :key="cat.id" :value="`cat:${cat.id}`">
+                                        {{ cat.label }}
+                                    </option>
+                                </select>
+
+                                <BaseButton
+                                    variant="primary"
+                                    class="ml-auto px-3.5 py-2 text-xs"
+                                    :disabled="filingIds.has(item.id) || !getDestination(item)"
+                                    @click="handleFileItem(item)"
+                                >
+                                    <Loader2 v-if="filingIds.has(item.id)" class="h-3.5 w-3.5 animate-spin" />
+                                    <FolderInput v-else class="h-3.5 w-3.5" />
+                                    {{ filingIds.has(item.id) ? 'Filing…' : 'File' }}
+                                </BaseButton>
+                            </div>
                         </div>
 
                         <!-- Actions -->

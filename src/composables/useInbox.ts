@@ -117,6 +117,7 @@ export function useInbox() {
             folder?: string | null
             title?: string | null
             tags?: string[] | string
+            asMarkdown?: boolean
         },
     ) {
         errorMessage.value = ''

@@ -124,6 +124,9 @@ onBeforeUnmount(() => {
             :is-text="isTextPreview" :is-text-loading="customStreamUrl ? isAttachmentTextLoading : isTextPreviewLoading"
             :text-content="customStreamUrl ? attachmentText : textContent"
             :stream-url="customStreamUrl"
-            :has-previous="hasPrevious" :has-next="hasNext" @close="closePreviewTab" />
+            :initial-edit="route.query.edit === '1'"
+            :has-previous="hasPrevious" :has-next="hasNext"
+            @content-updated="textContent = $event"
+            @close="closePreviewTab" />
     </main>
 </template>

@@ -74,6 +74,7 @@ import { createVoiceApp } from './routes/voice'
 import { createCdCheckApp } from './routes/cdCheck'
 import { createInboxApp } from './routes/inbox'
 import { createBookmarksApp } from './routes/bookmarks'
+import { isWritableLibraryFile, saveMarkdownAttachment, writeWritableLibraryFile } from './services/inbox'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
@@ -1162,6 +1163,7 @@ app.get('/api/files', async (c) => {
         ...f,
         category: f.categoryId ? (categoryById.get(f.categoryId) ?? null) : null,
         tags: tagsByFile.get(f.id) ?? [],
+        isWritable: isWritableLibraryFile(f.path),
     }))
 
     c.header('X-Total-Count', String(totalRow?.count ?? filesWithMeta.length))
@@ -1193,7 +1195,84 @@ app.get('/api/files/:id', async (c) => {
         category = cat ?? null
     }
 
-    return c.json({ ...file, category })
+    return c.json({ ...file, category, isWritable: isWritableLibraryFile(file.path) })
+})
+
+// PUT /api/files/:id/content - Save edited Markdown/text content for writable Inbox Library documents
+app.put('/api/files/:id/content', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+
+    const [file] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+        .limit(1)
+
+    if (!file) return c.json({ error: 'File not found' }, 404)
+    if (!isWritableLibraryFile(file.path)) {
+        return c.json({ error: 'This file is read-only and cannot be edited.' }, 403)
+    }
+
+    const body = await c.req.json().catch(() => null) as { content?: unknown } | null
+    if (!body || typeof body.content !== 'string') {
+        return c.json({ error: 'Request body must include string "content".' }, 400)
+    }
+
+    try {
+        const { sizeBytes, mtimeMs } = writeWritableLibraryFile(file.path, body.content)
+        const now = new Date().toISOString()
+        await db
+            .update(mediaFiles)
+            .set({ sizeBytes, mtimeMs, indexedAt: now })
+            .where(eq(mediaFiles.id, file.id))
+        return c.json({ ok: true, id: file.id, sizeBytes, mtimeMs, updatedAt: now })
+    } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to save file'
+        return c.json({ error: message }, 500)
+    }
+})
+
+// POST /api/files/:id/attachments - Upload an image/file attachment into ./attachments/ next to a writable Markdown doc
+app.post('/api/files/:id/attachments', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+
+    const [file] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+        .limit(1)
+
+    if (!file) return c.json({ error: 'File not found' }, 404)
+    if (!isWritableLibraryFile(file.path)) {
+        return c.json({ error: 'This document is read-only and cannot accept attachments.' }, 403)
+    }
+
+    try {
+        const form = await c.req.formData()
+        const entry = form.get('file') || form.get('image')
+        if (!entry || typeof entry !== 'object' || typeof (entry as File).arrayBuffer !== 'function') {
+            return c.json({ error: 'Upload a file in field "file".' }, 400)
+        }
+        const f = entry as File
+        const bytes = Buffer.from(await f.arrayBuffer())
+        if (bytes.byteLength === 0) return c.json({ error: 'Uploaded file is empty.' }, 400)
+
+        const saved = await saveMarkdownAttachment(file.path, {
+            bytes,
+            filename: f.name || 'image.jpg',
+            mimeType: f.type || null,
+        })
+        return c.json({
+            ok: true,
+            ...saved,
+            assetUrl: `/api/files/${encodeURIComponent(file.id)}/asset?ref=${encodeURIComponent(saved.relativeRef)}`,
+        }, 201)
+    } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to upload attachment'
+        return c.json({ error: message }, 500)
+    }
 })
 
 const heicConverter = createHeicConverter()

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
-import { MdPreview } from 'md-editor-v3'
+import { MdEditor, MdPreview } from 'md-editor-v3'
 import 'md-editor-v3/lib/preview.css'
-import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, File, FileCode2, Lock, X } from 'lucide-vue-next'
+import 'md-editor-v3/lib/style.css'
+import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, File, FileCode2, Loader2, Lock, Pencil, Save, X } from 'lucide-vue-next'
 import FileActionsMenu from '@/components/common/FileActionsMenu.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import SubtitlePreview from '@/components/viewers/SubtitlePreview.vue'
@@ -24,19 +25,33 @@ const props = defineProps<{
     hasPrevious: boolean
     hasNext: boolean
     streamUrl?: string
+    initialEdit?: boolean
 }>()
 
 const emit = defineEmits<{
     (e: 'close'): void
     (e: 'previous'): void
     (e: 'next'): void
+    (e: 'content-updated', content: string): void
     /** Bubbled up from the active viewer when the preview closes. */
     (e: 'progress', payload: Record<string, unknown> & { fileId: string }): void
 }>()
 
 const rootEl = ref<HTMLElement | null>(null)
-const markdownViewMode = ref<'preview' | 'raw'>('preview')
+const markdownViewMode = ref<'preview' | 'raw' | 'edit'>('preview')
 const markdownCopied = ref(false)
+const localContent = ref(props.textContent)
+const editDraft = ref(props.textContent)
+const isSaving = ref(false)
+const saveError = ref('')
+const justSaved = ref(false)
+
+const canEditMarkdown = computed(() =>
+    props.isMarkdown && Boolean(props.file.isWritable) && !props.streamUrl,
+)
+const hasUnsavedChanges = computed(() =>
+    markdownViewMode.value === 'edit' && editDraft.value !== localContent.value,
+)
 const isKindleDrmFile = computed(() => KINDLE_DRM_EXTENSIONS.has(props.file.extension.toLowerCase()))
 const isSubtitleFile = computed(() => SUBTITLE_EXTENSIONS.has(props.file.extension.toLowerCase()))
 const isPdfFile = computed(() =>
@@ -50,7 +65,7 @@ const downloadUrl = computed(() => {
     return base.includes('?') ? `${base}&download=1` : `${base}?download=1`
 })
 const renderedMarkdown = computed(() =>
-    props.isMarkdown ? rewriteMarkdownImageLinks(props.textContent, props.file.id) : props.textContent,
+    props.isMarkdown ? rewriteMarkdownImageLinks(localContent.value, props.file.id) : localContent.value,
 )
 
 function downloadFile() {
@@ -62,14 +77,78 @@ function downloadFile() {
     link.remove()
 }
 
-watch(() => props.file.id, () => {
-    markdownViewMode.value = 'preview'
-    markdownCopied.value = false
+watch(() => props.textContent, (val) => {
+    localContent.value = val
+    if (markdownViewMode.value !== 'edit') {
+        editDraft.value = val
+    }
 })
+
+watch(() => props.file.id, () => {
+    markdownViewMode.value = props.initialEdit && canEditMarkdown.value ? 'edit' : 'preview'
+    markdownCopied.value = false
+    saveError.value = ''
+    justSaved.value = false
+    localContent.value = props.textContent
+    editDraft.value = props.textContent
+}, { immediate: true })
+
+function enterEditMode() {
+    if (!canEditMarkdown.value) return
+    editDraft.value = localContent.value
+    saveError.value = ''
+    markdownViewMode.value = 'edit'
+}
+
+async function saveMarkdownChanges() {
+    if (!canEditMarkdown.value || isSaving.value) return
+    isSaving.value = true
+    saveError.value = ''
+    try {
+        const res = await fetch(`/api/files/${encodeURIComponent(props.file.id)}/content`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content: editDraft.value }),
+        })
+        const data = await res.json().catch(() => ({})) as { error?: string }
+        if (!res.ok) throw new Error(data.error || `Save failed (${res.status})`)
+        localContent.value = editDraft.value
+        emit('content-updated', editDraft.value)
+        justSaved.value = true
+        setTimeout(() => { justSaved.value = false }, 2000)
+    } catch (err) {
+        saveError.value = err instanceof Error ? err.message : 'Failed to save document'
+    } finally {
+        isSaving.value = false
+    }
+}
+
+async function handleEditorUploadImg(files: File[], callback: (urls: string[]) => void) {
+    if (!canEditMarkdown.value || files.length === 0) return
+    const uploadedRefs: string[] = []
+    for (const f of files) {
+        try {
+            const form = new FormData()
+            form.append('file', f)
+            const res = await fetch(`/api/files/${encodeURIComponent(props.file.id)}/attachments`, {
+                method: 'POST',
+                body: form,
+            })
+            if (!res.ok) continue
+            const data = await res.json() as { relativeRef?: string }
+            if (data.relativeRef) uploadedRefs.push(data.relativeRef)
+        } catch {
+            // ignore individual upload failure
+        }
+    }
+    if (uploadedRefs.length > 0) {
+        callback(uploadedRefs)
+    }
+}
 
 async function copyMarkdownSource() {
     try {
-        await navigator.clipboard.writeText(props.textContent)
+        await navigator.clipboard.writeText(localContent.value)
         markdownCopied.value = true
         setTimeout(() => { markdownCopied.value = false }, 1800)
     } catch {
@@ -95,6 +174,14 @@ function handleMarkdownClick(event: MouseEvent) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+    if (markdownViewMode.value === 'edit') {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+            event.preventDefault()
+            void saveMarkdownChanges()
+        }
+        return
+    }
+
     if (event.key === 'Escape') {
         emit('close')
     } else if (event.key === 'ArrowLeft') {
@@ -182,19 +269,66 @@ onMounted(() => {
                                 <FileCode2 class="h-3.5 w-3.5" />
                                 Raw
                             </BaseButton>
+                            <BaseButton
+                                v-if="canEditMarkdown"
+                                class="border-0 px-3 py-1.5 text-xs shadow-none"
+                                :class="markdownViewMode === 'edit'
+                                    ? 'bg-gemini-card text-gemini-blue shadow-xs'
+                                    : 'bg-transparent text-gemini-subtext hover:bg-transparent hover:text-gemini-text'"
+                                @click="enterEditMode"
+                            >
+                                <Pencil class="h-3.5 w-3.5" />
+                                Edit
+                            </BaseButton>
                         </div>
-                        <BaseButton class="px-3 py-1.5 text-xs" @click="copyMarkdownSource">
-                            <Check v-if="markdownCopied" class="h-3.5 w-3.5 text-gemini-blue" />
-                            <Copy v-else class="h-3.5 w-3.5" />
-                            {{ markdownCopied ? 'Copied' : 'Copy raw' }}
-                        </BaseButton>
+
+                        <div class="flex items-center gap-2">
+                            <span v-if="saveError" class="text-xs text-rose-600 dark:text-rose-400">
+                                {{ saveError }}
+                            </span>
+                            <span v-else-if="justSaved" class="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                                Saved
+                            </span>
+                            <span v-else-if="hasUnsavedChanges" class="text-xs text-amber-600 dark:text-amber-400">
+                                Unsaved changes
+                            </span>
+
+                            <BaseButton
+                                v-if="markdownViewMode === 'edit'"
+                                variant="primary"
+                                class="px-3.5 py-1.5 text-xs"
+                                :disabled="isSaving || !hasUnsavedChanges"
+                                @click="saveMarkdownChanges"
+                            >
+                                <Loader2 v-if="isSaving" class="h-3.5 w-3.5 animate-spin" />
+                                <Save v-else class="h-3.5 w-3.5" />
+                                {{ isSaving ? 'Saving…' : 'Save' }}
+                            </BaseButton>
+
+                            <BaseButton v-else class="px-3 py-1.5 text-xs" @click="copyMarkdownSource">
+                                <Check v-if="markdownCopied" class="h-3.5 w-3.5 text-gemini-blue" />
+                                <Copy v-else class="h-3.5 w-3.5" />
+                                {{ markdownCopied ? 'Copied' : 'Copy raw' }}
+                            </BaseButton>
+                        </div>
                     </div>
                     <div v-if="props.isTextLoading" class="min-h-0 flex-1 overflow-auto p-6 text-sm text-gemini-subtext">
                         Loading preview...
                     </div>
+                    <div v-else-if="markdownViewMode === 'edit'" class="markdown-preview-shell min-h-0 flex-1 overflow-hidden">
+                        <MdEditor
+                            v-model="editDraft"
+                            language="en-US"
+                            previewTheme="github"
+                            :theme="props.isDark ? 'dark' : 'light'"
+                            style="height: 100%"
+                            @onSave="saveMarkdownChanges"
+                            @onUploadImg="handleEditorUploadImg"
+                        />
+                    </div>
                     <div v-else-if="markdownViewMode === 'raw'"
                         class="min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8">
-                        <pre class="mx-auto max-w-4xl font-mono text-sm leading-relaxed text-gemini-text whitespace-pre-wrap">{{ props.textContent }}</pre>
+                        <pre class="mx-auto max-w-4xl font-mono text-sm leading-relaxed text-gemini-text whitespace-pre-wrap">{{ localContent }}</pre>
                     </div>
                     <div v-else
                         class="markdown-preview-shell min-h-0 flex-1 overflow-auto overscroll-contain p-6 md:p-8"
