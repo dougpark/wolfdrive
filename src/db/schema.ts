@@ -23,7 +23,7 @@ import type {
     CdTrackResult,
     CdVerdict,
 } from '../types/cdCheck'
-import type { InboxItemKind } from '../types/inbox'
+import type { InboxFiledTarget, InboxItemKind } from '../types/inbox'
 
 export const statusJobs = sqliteTable('status_jobs', {
     id: text('id').primaryKey(),
@@ -840,12 +840,41 @@ export const inboxItems = sqliteTable('inbox_items', {
     source: text('source').notNull().default('ios-shortcut'),
     isPinned: integer('is_pinned', { mode: 'boolean' }).notNull().default(false),
     isArchived: integer('is_archived', { mode: 'boolean' }).notNull().default(false),
+    filedTarget: text('filed_target').$type<InboxFiledTarget | null>(),
+    filedCategoryId: text('filed_category_id'),
+    filedCategoryName: text('filed_category_name'),
+    filedMediaFileId: text('filed_media_file_id'),
+    filedBookmarkId: text('filed_bookmark_id'),
+    filedAt: text('filed_at'),
     createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
     updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
     index('inbox_items_kind_idx').on(table.kind),
     index('inbox_items_archived_idx').on(table.isArchived),
     index('inbox_items_created_at_idx').on(table.createdAt),
+])
+
+export const bookmarks = sqliteTable('bookmarks', {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    url: text('url').notNull(),
+    description: text('description'),
+    siteName: text('site_name'),
+    faviconUrl: text('favicon_url'),
+    previewImageUrl: text('preview_image_url'),
+    folder: text('folder'),
+    tags: text('tags', { mode: 'json' }).$type<string[]>().notNull().default(sql`'[]'`),
+    isFavorite: integer('is_favorite', { mode: 'boolean' }).notNull().default(false),
+    isArchived: integer('is_archived', { mode: 'boolean' }).notNull().default(false),
+    source: text('source').notNull().default('inbox'),
+    inboxItemId: text('inbox_item_id'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('bookmarks_url_idx').on(table.url),
+    index('bookmarks_folder_idx').on(table.folder),
+    index('bookmarks_archived_idx').on(table.isArchived),
+    index('bookmarks_created_at_idx').on(table.createdAt),
 ])
 
 // 3. Example: User-bound eBook Progress

@@ -13,6 +13,8 @@ services:
       - ./data-prod:/app/data
       # Mount your actual media storage folders here (Read-Only)
       - ${MEDIA_HOST_PATH:-/mnt/world/Production}:/media:ro
+      # Read-Write mount for items filed from the WolfDrive Inbox
+      - ${INBOX_LIBRARY_HOST_PATH:-/mnt/world/Production/personal/WolfDrive-Inbox}:/inbox-library:rw
     environment:
       - PORT=3000
       - NODE_ENV=production
@@ -23,6 +25,7 @@ services:
       - COVER_GEN_URL=${COVER_GEN_URL:-http://host.docker.internal:7865}
       - VOICE_TRANSCRIBE_URL=${VOICE_TRANSCRIBE_URL:-http://host.docker.internal:7866}
       - VOICE_AUDIO_DIR=/app/data/audio
+      - INBOX_LIBRARY_DIR=/inbox-library
       - VOCAL_ANALYZER_URL=${VOCAL_ANALYZER_URL:-http://vocal-analyzer:8090}
       - MEDIA_HOST_PATH=${MEDIA_HOST_PATH:-/mnt/world/Production}
       - MEDIA_CONTAINER_PATH=/media

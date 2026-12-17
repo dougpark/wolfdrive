@@ -109,6 +109,33 @@ export function useInbox() {
         }
     }
 
+    async function fileItem(
+        id: string,
+        payload: {
+            target: 'bookmarks' | 'library'
+            categoryId?: string | null
+            folder?: string | null
+            title?: string | null
+            tags?: string[] | string
+        },
+    ) {
+        errorMessage.value = ''
+        try {
+            const res = await fetch(`/api/inbox/items/${encodeURIComponent(id)}/file`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            })
+            const data = await res.json() as { item?: InboxItem; bookmarkId?: string; mediaFileId?: string; error?: string }
+            if (!res.ok) throw new Error(data.error || `Filing failed (${res.status})`)
+            await fetchItems()
+            return data
+        } catch (err) {
+            errorMessage.value = err instanceof Error ? err.message : 'Failed to file item'
+            return null
+        }
+    }
+
     async function removeItem(id: string) {
         try {
             const res = await fetch(`/api/inbox/items/${encodeURIComponent(id)}`, {
@@ -160,6 +187,7 @@ export function useInbox() {
         fetchItems,
         quickAdd,
         patchItem,
+        fileItem,
         removeItem,
         fetchToken,
         rotateToken,

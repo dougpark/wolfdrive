@@ -4,6 +4,7 @@ import {
     createInboxItem,
     deleteInboxItem,
     extractBearerToken,
+    fileInboxItem,
     getOrCreateInboxToken,
     listInboxItems,
     readInboxItemFile,
@@ -16,6 +17,7 @@ type DbClient = typeof defaultDb
 
 export interface CreateInboxAppOptions {
     inboxDir?: string
+    inboxLibraryDir?: string
     fetchFn?: typeof fetch
     skipMetadataFetch?: boolean
 }
@@ -286,6 +288,34 @@ export function createInboxApp(db: DbClient, options: CreateInboxAppOptions = {}
         const updated = await updateInboxItem(db, c.req.param('id'), body)
         if (!updated) return c.json({ error: 'Item not found' }, 404)
         return c.json(updated)
+    })
+
+    app.post('/items/:id/file', async (c) => {
+        try {
+            const body = await c.req.json().catch(() => ({})) as {
+                target?: 'bookmarks' | 'library'
+                categoryId?: string | null
+                folder?: string | null
+                title?: string | null
+                tags?: string[] | string
+            }
+            const target = body.target === 'bookmarks' ? 'bookmarks' : 'library'
+            const tags = body.tags !== undefined ? parseTagsInput(body.tags) : undefined
+            const result = await fileInboxItem(db, c.req.param('id'), {
+                target,
+                categoryId: body.categoryId ?? null,
+                folder: body.folder ?? null,
+                title: body.title,
+                tags,
+                inboxDir: options.inboxDir,
+                inboxLibraryDir: options.inboxLibraryDir,
+            })
+            if (!result) return c.json({ error: 'Item not found' }, 404)
+            return c.json(result)
+        } catch (err) {
+            const message = err instanceof Error ? err.message : 'Failed to file item'
+            return c.json({ error: message }, 400)
+        }
     })
 
     app.delete('/items/:id', async (c) => {

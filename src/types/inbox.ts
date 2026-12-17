@@ -1,5 +1,7 @@
 export type InboxItemKind = 'bookmark' | 'text' | 'image' | 'music' | 'file'
 
+export type InboxFiledTarget = 'bookmarks' | 'library'
+
 export interface InboxItem {
     id: string
     kind: InboxItemKind
@@ -17,6 +19,12 @@ export interface InboxItem {
     source: string
     isPinned: boolean
     isArchived: boolean
+    filedTarget: InboxFiledTarget | null
+    filedCategoryId: string | null
+    filedCategoryName: string | null
+    filedMediaFileId: string | null
+    filedBookmarkId: string | null
+    filedAt: string | null
     createdAt: string
     updatedAt: string
 }

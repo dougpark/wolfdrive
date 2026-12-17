@@ -13,6 +13,7 @@ import MusicPlayerView from '../views/MusicPlayerView.vue'
 import CompleteAlbumsView from '../views/CompleteAlbumsView.vue'
 import CdCheckerView from '../views/CdCheckerView.vue'
 import InboxView from '../views/InboxView.vue'
+import BookmarksView from '../views/BookmarksView.vue'
 import PlaylistsView from '../views/PlaylistsView.vue'
 import PlaylistDetailView from '../views/PlaylistDetailView.vue'
 import ResearchView from '../views/ResearchView.vue'
@@ -36,6 +37,7 @@ export const router = createRouter({
         { path: '/music/complete-albums', name: 'music-complete-albums', component: CompleteAlbumsView },
         { path: '/music/cd-check', name: 'music-cd-check', component: CdCheckerView },
         { path: '/inbox', name: 'inbox', component: InboxView },
+        { path: '/bookmarks', name: 'bookmarks', component: BookmarksView },
         { path: '/swatches', component: SwatchesView },
         { path: '/settings', component: SettingsView },
         { path: '/about', component: AboutView },

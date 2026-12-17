@@ -1,15 +1,26 @@
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, resolve } from 'node:path'
-import { desc, eq } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import type { db as defaultDb } from '../db'
-import { appSettings, inboxItems } from '../db/schema'
-import type { InboxCounts, InboxItem, InboxItemKind, InboxTokenInfo } from '../types/inbox'
+import {
+    appSettings,
+    categories,
+    fileTags,
+    inboxItems,
+    mediaDirectories,
+    mediaFiles,
+    tags as tagsTable,
+    users,
+} from '../db/schema'
+import type { InboxCounts, InboxFiledTarget, InboxItem, InboxItemKind, InboxTokenInfo } from '../types/inbox'
 import { convertHeicBufferToJpeg } from './cdPhotoChecker'
+import { createBookmark } from './bookmarks'
 
 type DbClient = typeof defaultDb
 
 export const DEFAULT_INBOX_DIR = process.env.INBOX_DIR || './data/inbox'
+export const DEFAULT_INBOX_LIBRARY_DIR = process.env.INBOX_LIBRARY_DIR || './data/inbox-library'
 const INBOX_TOKEN_SETTING_KEY = 'inbox_api_token'
 
 const MUSIC_DOMAINS = [
@@ -347,8 +358,17 @@ export function resolveInboxDir(customDir?: string): string {
     return dir
 }
 
+export function resolveInboxLibraryDir(customDir?: string): string {
+    const dir = resolve(customDir || DEFAULT_INBOX_LIBRARY_DIR)
+    mkdirSync(dir, { recursive: true })
+    return dir
+}
+
 function mapInboxRow(row: typeof inboxItems.$inferSelect): InboxItem {
     const fileUrl = row.storedFilename ? `/api/inbox/items/${encodeURIComponent(row.id)}/file` : null
+    const filedPreview = row.filedMediaFileId && row.kind === 'image'
+        ? `/api/files/${encodeURIComponent(row.filedMediaFileId)}/stream`
+        : null
     return {
         id: row.id,
         kind: (row.kind as InboxItemKind) || 'bookmark',
@@ -357,7 +377,9 @@ function mapInboxRow(row: typeof inboxItems.$inferSelect): InboxItem {
         content: row.content ?? null,
         siteName: row.siteName ?? null,
         faviconUrl: row.faviconUrl ?? null,
-        previewImageUrl: row.kind === 'image' && fileUrl ? fileUrl : (row.previewImageUrl ?? null),
+        previewImageUrl: row.kind === 'image' && (fileUrl || filedPreview)
+            ? (fileUrl || filedPreview)
+            : (row.previewImageUrl ?? null),
         originalFilename: row.originalFilename ?? null,
         mimeType: row.mimeType ?? null,
         sizeBytes: row.sizeBytes ?? null,
@@ -366,6 +388,12 @@ function mapInboxRow(row: typeof inboxItems.$inferSelect): InboxItem {
         source: row.source || 'ios-shortcut',
         isPinned: Boolean(row.isPinned),
         isArchived: Boolean(row.isArchived),
+        filedTarget: (row.filedTarget as InboxFiledTarget | null) ?? null,
+        filedCategoryId: row.filedCategoryId ?? null,
+        filedCategoryName: row.filedCategoryName ?? null,
+        filedMediaFileId: row.filedMediaFileId ?? null,
+        filedBookmarkId: row.filedBookmarkId ?? null,
+        filedAt: row.filedAt ?? null,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
     }
@@ -673,4 +701,273 @@ export async function readInboxItemFile(
         mimeType: row.mimeType || 'application/octet-stream',
         filename: row.originalFilename || basename(full),
     }
+}
+
+function slugifyForFilename(raw: string): string {
+    const cleaned = raw
+        .normalize('NFKD')
+        .replace(/[^\w\s-]/g, '')
+        .trim()
+        .replace(/[\s_-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .toLowerCase()
+    return (cleaned || 'item').slice(0, 72)
+}
+
+function resolveMediaCategoryFromMime(mimeType: string, ext: string): string {
+    const m = mimeType.toLowerCase()
+    if (m.startsWith('image/')) return 'photo'
+    if (m.startsWith('video/')) return 'video'
+    if (m.startsWith('audio/')) return 'audio'
+    if (m === 'application/pdf' || ext === '.pdf') return 'pdf'
+    if (ext === '.epub') return 'ebook'
+    if (ext === '.md' || ext === '.markdown' || m === 'text/markdown') return 'markdown'
+    if (m.startsWith('text/') || ['.txt', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.rtf'].includes(ext)) {
+        return 'document'
+    }
+    return 'other'
+}
+
+async function resolveDefaultUserId(db: DbClient): Promise<string> {
+    const [defUser] = await db.select({ id: users.id }).from(users).where(eq(users.isDefault, true)).limit(1)
+    if (defUser) return defUser.id
+    const [firstUser] = await db.select({ id: users.id }).from(users).limit(1)
+    if (firstUser) return firstUser.id
+    return 'usr_default'
+}
+
+async function ensureInboxLibraryDirectory(db: DbClient, userId: string, libraryDir: string): Promise<string> {
+    const [existing] = await db
+        .select({ id: mediaDirectories.id })
+        .from(mediaDirectories)
+        .where(eq(mediaDirectories.path, libraryDir))
+        .limit(1)
+    if (existing) return existing.id
+
+    const dirId = `dir_inbox_${randomBytes(4).toString('hex')}`
+    await db.insert(mediaDirectories).values({
+        id: dirId,
+        userId,
+        path: libraryDir,
+        label: 'Inbox Imports',
+        enabled: true,
+        lastScannedAt: new Date().toISOString(),
+    })
+    return dirId
+}
+
+async function attachTagsToMediaFile(db: DbClient, userId: string, fileId: string, tagNames: string[]): Promise<void> {
+    const cleaned = Array.from(new Set(tagNames.map((t) => t.trim()).filter(Boolean)))
+    for (const rawName of cleaned) {
+        const slug = rawName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+        if (!slug) continue
+
+        let [tagRow] = await db
+            .select({ id: tagsTable.id })
+            .from(tagsTable)
+            .where(and(eq(tagsTable.userId, userId), eq(tagsTable.slug, slug)))
+            .limit(1)
+
+        if (!tagRow) {
+            const newId = `tag_${randomBytes(6).toString('hex')}`
+            await db.insert(tagsTable).values({
+                id: newId,
+                userId,
+                name: rawName,
+                slug,
+            })
+            tagRow = { id: newId }
+        }
+
+        await db
+            .insert(fileTags)
+            .values({ fileId, tagId: tagRow.id })
+            .onConflictDoNothing()
+    }
+}
+
+export interface FileInboxItemInput {
+    target: InboxFiledTarget
+    categoryId?: string | null
+    folder?: string | null
+    title?: string | null
+    tags?: string[]
+    inboxDir?: string
+    inboxLibraryDir?: string
+}
+
+export async function fileInboxItem(
+    db: DbClient,
+    id: string,
+    input: FileInboxItemInput,
+): Promise<{ item: InboxItem; bookmarkId?: string; mediaFileId?: string } | null> {
+    const [row] = await db.select().from(inboxItems).where(eq(inboxItems.id, id)).limit(1)
+    if (!row) return null
+
+    const now = new Date().toISOString()
+    const finalTitle = (input.title !== undefined ? input.title?.trim() : row.title?.trim()) || row.title || row.url || row.originalFilename || 'Untitled'
+    const finalTags = input.tags !== undefined
+        ? Array.from(new Set(input.tags.map((t) => t.trim().toLowerCase()).filter(Boolean)))
+        : (Array.isArray(row.tags) ? row.tags : [])
+
+    if (input.target === 'bookmarks') {
+        if (!row.url) {
+            throw new Error('Only items with a URL can be filed to Bookmarks.')
+        }
+        const bmTags = row.kind === 'music' && !finalTags.includes('music')
+            ? [...finalTags, 'music']
+            : finalTags
+
+        const created = await createBookmark(db, {
+            url: row.url,
+            title: finalTitle,
+            description: row.content,
+            siteName: row.siteName,
+            faviconUrl: row.faviconUrl,
+            previewImageUrl: row.previewImageUrl,
+            folder: input.folder ?? null,
+            tags: bmTags,
+            source: 'inbox',
+            inboxItemId: row.id,
+            skipMetadataFetch: true,
+        })
+
+        await db
+            .update(inboxItems)
+            .set({
+                title: finalTitle,
+                tags: bmTags,
+                isArchived: true,
+                filedTarget: 'bookmarks',
+                filedCategoryId: null,
+                filedCategoryName: 'Bookmarks',
+                filedBookmarkId: created.id,
+                filedAt: now,
+                updatedAt: now,
+            })
+            .where(eq(inboxItems.id, id))
+
+        const [updated] = await db.select().from(inboxItems).where(eq(inboxItems.id, id)).limit(1)
+        return { item: mapInboxRow(updated!), bookmarkId: created.id }
+    }
+
+    // Target === 'library': move/write physical file into INBOX_LIBRARY_DIR/<categorySlug>/<YYYY-MM>/ and index in media_files
+    if (!input.categoryId) {
+        throw new Error('A WolfDrive category is required to file into the library.')
+    }
+    const [cat] = await db
+        .select({ id: categories.id, name: categories.name, slug: categories.slug, userId: categories.userId })
+        .from(categories)
+        .where(eq(categories.id, input.categoryId))
+        .limit(1)
+    if (!cat) {
+        throw new Error('Selected category was not found.')
+    }
+
+    const userId = cat.userId || await resolveDefaultUserId(db)
+    const libraryDir = resolveInboxLibraryDir(input.inboxLibraryDir)
+    const directoryId = await ensureInboxLibraryDirectory(db, userId, libraryDir)
+
+    const datePrefix = now.slice(0, 10) // YYYY-MM-DD
+    const monthFolder = now.slice(0, 7) // YYYY-MM
+    const subDir = join(cat.slug || 'uncategorized', monthFolder)
+    const targetDir = join(libraryDir, subDir)
+    mkdirSync(targetDir, { recursive: true })
+
+    let destFilename: string
+    let destPath: string
+    let mimeType: string
+    let ext: string
+
+    if (row.storedFilename) {
+        const stagingDir = resolveInboxDir(input.inboxDir)
+        const srcPath = join(stagingDir, row.storedFilename)
+        if (!existsSync(srcPath)) {
+            throw new Error('Staging file for this inbox item is missing on disk.')
+        }
+        ext = (extname(row.originalFilename || row.storedFilename) || '.bin').toLowerCase()
+        mimeType = row.mimeType || 'application/octet-stream'
+        const baseSlug = slugifyForFilename(finalTitle.replace(/\.[^.]+$/, ''))
+        destFilename = `${datePrefix}-${baseSlug}${ext}`
+        destPath = join(targetDir, destFilename)
+        if (existsSync(destPath)) {
+            destFilename = `${datePrefix}-${baseSlug}-${randomBytes(3).toString('hex')}${ext}`
+            destPath = join(targetDir, destFilename)
+        }
+        copyFileSync(srcPath, destPath)
+
+        // Remove staging copy now that permanent file is safely written
+        const stagingItemDir = join(stagingDir, row.id)
+        if (existsSync(stagingItemDir)) {
+            try {
+                rmSync(stagingItemDir, { recursive: true, force: true })
+            } catch {
+                // ignore cleanup failure
+            }
+        }
+    } else {
+        // Text note or URL clip -> save as clean Markdown document
+        ext = '.md'
+        mimeType = 'text/markdown'
+        const baseSlug = slugifyForFilename(finalTitle)
+        destFilename = `${datePrefix}-${baseSlug}.md`
+        destPath = join(targetDir, destFilename)
+        if (existsSync(destPath)) {
+            destFilename = `${datePrefix}-${baseSlug}-${randomBytes(3).toString('hex')}.md`
+            destPath = join(targetDir, destFilename)
+        }
+        const mdLines = [`# ${finalTitle}`, '']
+        if (row.url) mdLines.push(`Source: ${row.url}`, '')
+        if (finalTags.length > 0) mdLines.push(`Tags: ${finalTags.map((t) => `#${t}`).join(' ')}`, '')
+        if (row.content) mdLines.push(row.content, '')
+        writeFileSync(destPath, mdLines.join('\n'), 'utf8')
+    }
+
+    const st = statSync(destPath)
+    const relativePath = join(subDir, destFilename).replace(/\\/g, '/')
+    const mediaFileId = `file_${randomBytes(8).toString('hex')}`
+    const mediaCategory = resolveMediaCategoryFromMime(mimeType, ext)
+
+    await db.insert(mediaFiles).values({
+        id: mediaFileId,
+        directoryId,
+        userId,
+        path: destPath,
+        relativePath,
+        filename: destFilename,
+        extension: ext,
+        mimeType,
+        mediaCategory,
+        sizeBytes: st.size,
+        mtimeMs: Math.round(st.mtimeMs),
+        indexedAt: now,
+        categoryId: cat.id,
+        categorySource: 'manual',
+    })
+
+    if (finalTags.length > 0) {
+        await attachTagsToMediaFile(db, userId, mediaFileId, finalTags)
+    }
+
+    await db
+        .update(inboxItems)
+        .set({
+            title: finalTitle,
+            tags: finalTags,
+            storedFilename: null,
+            isArchived: true,
+            filedTarget: 'library',
+            filedCategoryId: cat.id,
+            filedCategoryName: cat.name,
+            filedMediaFileId: mediaFileId,
+            filedAt: now,
+            updatedAt: now,
+        })
+        .where(eq(inboxItems.id, id))
+
+    const [updated] = await db.select().from(inboxItems).where(eq(inboxItems.id, id)).limit(1)
+    return { item: mapInboxRow(updated!), mediaFileId }
 }

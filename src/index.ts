@@ -73,6 +73,7 @@ import { createGenealogyApp } from './routes/genealogy'
 import { createVoiceApp } from './routes/voice'
 import { createCdCheckApp } from './routes/cdCheck'
 import { createInboxApp } from './routes/inbox'
+import { createBookmarksApp } from './routes/bookmarks'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
@@ -3204,6 +3205,7 @@ app.route('/api/music/cd-check', createCdCheckApp(db))
 
 // Universal Share-Sheet Inbox & Bookmarks API
 app.route('/api/inbox', createInboxApp(db))
+app.route('/api/bookmarks', createBookmarksApp(db))
 
 // OpenSubsonic API Settings (used by Settings -> Account & Security)
 app.get('/api/settings/opensubsonic', async (c) => {

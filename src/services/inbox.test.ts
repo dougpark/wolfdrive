@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import * as schema from '../db/schema'
 import { classifyInboxItem } from './inbox'
 import { createInboxApp } from '../routes/inbox'
+import { createBookmarksApp } from '../routes/bookmarks'
 
 const tempDirs: string[] = []
 
@@ -48,8 +49,104 @@ function createTestDb() {
             source TEXT NOT NULL DEFAULT 'ios-shortcut',
             is_pinned INTEGER NOT NULL DEFAULT 0,
             is_archived INTEGER NOT NULL DEFAULT 0,
+            filed_target TEXT,
+            filed_category_id TEXT,
+            filed_category_name TEXT,
+            filed_media_file_id TEXT,
+            filed_bookmark_id TEXT,
+            filed_at TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE bookmarks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL,
+            description TEXT,
+            site_name TEXT,
+            favicon_url TEXT,
+            preview_image_url TEXT,
+            folder TEXT,
+            tags TEXT NOT NULL DEFAULT '[]',
+            is_favorite INTEGER NOT NULL DEFAULT 0,
+            is_archived INTEGER NOT NULL DEFAULT 0,
+            source TEXT NOT NULL DEFAULT 'inbox',
+            inbox_item_id TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE users (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT,
+            avatar_url TEXT,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE categories (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            parent_id TEXT,
+            name TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            icon TEXT NOT NULL DEFAULT 'folder',
+            color TEXT,
+            default_filter TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE media_directories (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            path TEXT NOT NULL,
+            label TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            last_scanned_at TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            default_category_id TEXT
+        );
+        CREATE TABLE media_files (
+            id TEXT PRIMARY KEY,
+            directory_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            path TEXT NOT NULL UNIQUE,
+            relative_path TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            extension TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            media_category TEXT NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            mtime_ms INTEGER NOT NULL,
+            indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            ai_summary TEXT,
+            ai_tags TEXT,
+            ai_model TEXT,
+            ai_indexed_mtime_ms INTEGER,
+            category_id TEXT,
+            category_source TEXT,
+            audio_title TEXT,
+            audio_artist TEXT,
+            audio_album_artist TEXT,
+            audio_album TEXT,
+            audio_track_number INTEGER,
+            audio_disc_number INTEGER,
+            audio_year INTEGER,
+            audio_duration_sec REAL,
+            play_count INTEGER NOT NULL DEFAULT 0,
+            last_played_at TEXT
+        );
+        CREATE TABLE tags (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            color TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE file_tags (
+            file_id TEXT NOT NULL,
+            tag_id TEXT NOT NULL,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
         );
     `)
     return { sqlite, db: drizzle(sqlite, { schema }) }
@@ -244,5 +341,97 @@ describe('inbox Hono routes', () => {
         expect(json.item.url).toBe('https://www.tcu.edu/images/subscribe-500x334.jpg')
         expect(json.item.fileUrl).toBeTruthy()
         expect(json.item.previewImageUrl).toBe(json.item.fileUrl)
+    })
+
+    it('files bookmarks to /api/bookmarks and photos/notes into library directory + media_files, archiving inbox rows', async () => {
+        const { db } = createTestDb()
+        const inboxDir = makeTempDir()
+        const inboxLibraryDir = makeTempDir()
+
+        await db.insert(schema.users).values({ id: 'usr_default', name: 'Doug', isDefault: true })
+        await db.insert(schema.categories).values([
+            { id: 'cat_photos', userId: 'usr_default', name: 'Photos', slug: 'photos', icon: 'image' },
+            { id: 'cat_docs', userId: 'usr_default', name: 'Documents', slug: 'documents', icon: 'file-text' },
+        ])
+
+        const inboxApp = createInboxApp(db as unknown as typeof import('../db').db, {
+            inboxDir,
+            inboxLibraryDir,
+            skipMetadataFetch: true,
+        })
+        const bookmarksApp = createBookmarksApp(db as unknown as typeof import('../db').db, {
+            skipMetadataFetch: true,
+        })
+        const { token } = await (await inboxApp.request('/token')).json() as { token: string }
+
+        // 1. Share bookmark -> file to Bookmarks
+        const bmShare = await (await inboxApp.request('/', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: 'https://example.com/guide', title: 'Guide' }),
+        })).json() as any
+
+        const fileBmRes = await inboxApp.request(`/items/${bmShare.item.id}/file`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: 'bookmarks', tags: 'reference,reading' }),
+        })
+        expect(fileBmRes.status).toBe(200)
+        const fileBmJson = await fileBmRes.json() as any
+        expect(fileBmJson.item.isArchived).toBe(true)
+        expect(fileBmJson.item.filedTarget).toBe('bookmarks')
+        expect(fileBmJson.bookmarkId).toBeTruthy()
+
+        const bmList = await (await bookmarksApp.request('/')).json() as any
+        expect(bmList.counts.all).toBe(1)
+        expect(bmList.bookmarks[0].url).toBe('https://example.com/guide')
+        expect(bmList.bookmarks[0].tags).toEqual(['reference', 'reading'])
+
+        // 2. Share image -> file to Photos category (moves file to inboxLibraryDir/photos/YYYY-MM/ and indexes media_files)
+        const form = new FormData()
+        form.append('file', new File([Buffer.from([0xff, 0xd8, 0xff, 0xd9])], 'sunset.jpg', { type: 'image/jpeg' }))
+        const imgShare = await (await inboxApp.request('/', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+            body: form,
+        })).json() as any
+
+        const fileImgRes = await inboxApp.request(`/items/${imgShare.item.id}/file`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: 'library', categoryId: 'cat_photos', tags: 'vacation' }),
+        })
+        expect(fileImgRes.status).toBe(200)
+        const fileImgJson = await fileImgRes.json() as any
+        expect(fileImgJson.item.isArchived).toBe(true)
+        expect(fileImgJson.item.filedTarget).toBe('library')
+        expect(fileImgJson.item.filedCategoryName).toBe('Photos')
+        expect(fileImgJson.mediaFileId).toBeTruthy()
+
+        const indexed = await db.select().from(schema.mediaFiles)
+        expect(indexed.length).toBe(1)
+        expect(indexed[0]!.categoryId).toBe('cat_photos')
+        expect(indexed[0]!.categorySource).toBe('manual')
+        expect(existsSync(indexed[0]!.path)).toBe(true)
+        // Staging folder should be cleaned up
+        expect(existsSync(join(inboxDir, imgShare.item.id))).toBe(false)
+
+        // 3. Share plain text note -> file to Documents (writes .md file)
+        const noteShare = await (await inboxApp.request('/', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'text/plain' },
+            body: 'Remember to renew domain next month',
+        })).json() as any
+
+        const fileNoteRes = await inboxApp.request(`/items/${noteShare.item.id}/file`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: 'library', categoryId: 'cat_docs' }),
+        })
+        expect(fileNoteRes.status).toBe(200)
+        const allMedia = await db.select().from(schema.mediaFiles)
+        expect(allMedia.length).toBe(2)
+        expect(allMedia[1]!.extension).toBe('.md')
+        expect(existsSync(allMedia[1]!.path)).toBe(true)
     })
 })

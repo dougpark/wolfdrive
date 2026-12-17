@@ -8,6 +8,7 @@ import { buildCategoryTree, type CategoryTreeNode } from '@/composables/category
 import { resolveCategoryIcon } from '@/config/libraryCategories'
 import type { Category } from '@/types/media'
 import {
+    Bookmark,
     Camera,
     ChevronRight,
     Disc3,
@@ -259,11 +260,18 @@ onUnmounted(() => {
                 <span class="hidden md:inline">Homelab Status</span>
             </RouterLink>
 
-            <RouterLink to="/inbox" aria-label="Inbox & Bookmarks" title="Inbox & Bookmarks"
+            <RouterLink to="/inbox" aria-label="Inbox" title="Inbox"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
                 :class="route.path.startsWith('/inbox') ? 'bg-gemini-blue/10 text-gemini-blue font-semibold' : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'">
                 <Inbox class="h-4 w-4 shrink-0" />
                 <span class="hidden md:inline">Inbox</span>
+            </RouterLink>
+
+            <RouterLink to="/bookmarks" aria-label="Bookmarks" title="Bookmarks"
+                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
+                :class="route.path.startsWith('/bookmarks') ? 'bg-gemini-blue/10 text-gemini-blue font-semibold' : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'">
+                <Bookmark class="h-4 w-4 shrink-0" />
+                <span class="hidden md:inline">Bookmarks</span>
             </RouterLink>
 
             <div class="flex flex-col gap-1">

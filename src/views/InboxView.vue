@@ -5,14 +5,17 @@ import {
     ArchiveRestore,
     Bookmark,
     Check,
+    CheckCircle2,
     Copy,
     Download,
     ExternalLink,
     Eye,
     EyeOff,
     FileText,
+    FolderInput,
     Image as ImageIcon,
     Inbox,
+    Loader2,
     Music,
     Paperclip,
     Pin,
@@ -27,6 +30,7 @@ import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import ModalShell from '@/components/ModalShell.vue'
 import { useInbox, type InboxFilterTab } from '@/composables/useInbox'
+import { useCategories } from '@/composables/useCategories'
 import type { InboxItem, InboxItemKind } from '@/types/inbox'
 
 const {
@@ -42,10 +46,13 @@ const {
     fetchItems,
     quickAdd,
     patchItem,
+    fileItem,
     removeItem,
     fetchToken,
     rotateToken,
 } = useInbox()
+
+const { allCategories, fetchCategories } = useCategories()
 
 const quickText = ref('')
 const quickTags = ref('')
@@ -56,6 +63,112 @@ const showShortcutModal = ref(false)
 const revealToken = ref(false)
 const copiedKey = ref<string | null>(null)
 const lightboxItem = ref<InboxItem | null>(null)
+
+// Per-item filing state (keyed by item.id)
+// Destination format: 'bookmarks' or 'cat:<categoryId>'
+const selectedDestination = ref<Record<string, string>>({})
+const draftTags = ref<Record<string, string>>({})
+const filingIds = ref<Set<string>>(new Set())
+const filedNotice = ref<{ text: string; linkTo?: string; linkLabel?: string } | null>(null)
+
+const sortedCategoryOptions = computed(() => {
+    const byId = new Map(allCategories.value.map((c) => [c.id, c]))
+    return allCategories.value
+        .map((c) => {
+            const parent = c.parentId ? byId.get(c.parentId) : null
+            return {
+                id: c.id,
+                slug: c.slug,
+                name: c.name,
+                label: parent ? `${parent.name} / ${c.name}` : c.name,
+            }
+        })
+        .sort((a, b) => a.label.localeCompare(b.label))
+})
+
+function suggestDestination(item: InboxItem): string {
+    if ((item.kind === 'bookmark' || item.kind === 'music') && item.url) {
+        return 'bookmarks'
+    }
+    const findCat = (slugs: string[]) =>
+        allCategories.value.find((c) => slugs.includes(c.slug.toLowerCase()) || slugs.includes(c.name.toLowerCase()))
+
+    if (item.kind === 'image') {
+        const photos = findCat(['photos', 'photo', 'images'])
+        if (photos) return `cat:${photos.id}`
+    }
+    if (item.originalFilename?.toLowerCase().endsWith('.epub')) {
+        const books = findCat(['books', 'ebooks'])
+        if (books) return `cat:${books.id}`
+    }
+    const docs = findCat(['documents', 'docs'])
+    if (docs) return `cat:${docs.id}`
+    if (allCategories.value[0]) return `cat:${allCategories.value[0].id}`
+    return item.url ? 'bookmarks' : ''
+}
+
+function getDestination(item: InboxItem): string {
+    return selectedDestination.value[item.id] ?? suggestDestination(item)
+}
+
+function setDestination(itemId: string, val: string) {
+    selectedDestination.value = { ...selectedDestination.value, [itemId]: val }
+}
+
+function getDraftTags(item: InboxItem): string {
+    if (draftTags.value[item.id] !== undefined) return draftTags.value[item.id]!
+    return item.tags.join(', ')
+}
+
+function setDraftTags(itemId: string, val: string) {
+    draftTags.value = { ...draftTags.value, [itemId]: val }
+}
+
+async function handleFileItem(item: InboxItem) {
+    const dest = getDestination(item)
+    if (!dest) return
+
+    const next = new Set(filingIds.value)
+    next.add(item.id)
+    filingIds.value = next
+    filedNotice.value = null
+
+    try {
+        const tagsVal = getDraftTags(item)
+        if (dest === 'bookmarks') {
+            const res = await fileItem(item.id, {
+                target: 'bookmarks',
+                tags: tagsVal,
+            })
+            if (res?.bookmarkId) {
+                filedNotice.value = {
+                    text: `Filed "${item.title || item.url}" to Bookmarks.`,
+                    linkTo: '/bookmarks',
+                    linkLabel: 'View Bookmarks',
+                }
+            }
+        } else if (dest.startsWith('cat:')) {
+            const categoryId = dest.slice(4)
+            const cat = allCategories.value.find((c) => c.id === categoryId)
+            const res = await fileItem(item.id, {
+                target: 'library',
+                categoryId,
+                tags: tagsVal,
+            })
+            if (res?.mediaFileId) {
+                filedNotice.value = {
+                    text: `Filed "${item.title || item.originalFilename || 'item'}" to ${cat?.name || 'Library'}.`,
+                    linkTo: cat ? `/categories/${cat.slug}` : `/preview/${res.mediaFileId}`,
+                    linkLabel: cat ? `Open ${cat.name}` : 'Open File',
+                }
+            }
+        }
+    } finally {
+        const after = new Set(filingIds.value)
+        after.delete(item.id)
+        filingIds.value = after
+    }
+}
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null
 let copyTimer: ReturnType<typeof setTimeout> | null = null
@@ -195,6 +308,7 @@ async function openShortcutSetup() {
 
 onMounted(() => {
     void fetchItems()
+    void fetchCategories()
 })
 
 onBeforeUnmount(() => {
@@ -243,6 +357,30 @@ onBeforeUnmount(() => {
                 <BaseButton variant="secondary" @click="errorMessage = ''">
                     <X class="h-4 w-4" />
                 </BaseButton>
+            </div>
+
+            <!-- Filed Confirmation Banner -->
+            <div
+                v-if="filedNotice"
+                role="status"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300"
+            >
+                <div class="flex items-center gap-2">
+                    <CheckCircle2 class="h-4 w-4 shrink-0" />
+                    <span>{{ filedNotice.text }}</span>
+                </div>
+                <div class="flex items-center gap-2">
+                    <RouterLink
+                        v-if="filedNotice.linkTo"
+                        :to="filedNotice.linkTo"
+                        class="rounded-xl border border-emerald-500/40 bg-gemini-card px-3 py-1 text-xs font-medium text-gemini-text hover:bg-gemini-surface"
+                    >
+                        {{ filedNotice.linkLabel }}
+                    </RouterLink>
+                    <BaseButton variant="secondary" class="px-2 py-1 text-xs" @click="filedNotice = null">
+                        <X class="h-3.5 w-3.5" />
+                    </BaseButton>
+                </div>
             </div>
 
             <!-- Quick Add Card -->
@@ -414,6 +552,69 @@ onBeforeUnmount(() => {
                             <span v-if="item.sizeBytes" class="text-[11px] text-gemini-subtext">
                                 {{ formatSize(item.sizeBytes) }}
                             </span>
+                        </div>
+
+                        <!-- Filed Audit Badge (Archived / History view) -->
+                        <div
+                            v-if="item.filedTarget"
+                            class="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+                        >
+                            <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
+                            <span>
+                                Filed to <strong>{{ item.filedCategoryName || (item.filedTarget === 'bookmarks' ? 'Bookmarks' : 'Library') }}</strong>
+                            </span>
+                            <RouterLink
+                                v-if="item.filedTarget === 'bookmarks'"
+                                to="/bookmarks"
+                                class="ml-auto font-medium underline"
+                            >
+                                Open Bookmarks →
+                            </RouterLink>
+                            <RouterLink
+                                v-else-if="item.filedMediaFileId"
+                                :to="`/preview/${item.filedMediaFileId}`"
+                                class="ml-auto font-medium underline"
+                            >
+                                Open File →
+                            </RouterLink>
+                        </div>
+
+                        <!-- Triage Filing Bar (untriaged items) -->
+                        <div
+                            v-else-if="!item.isArchived"
+                            class="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border border-gemini-border bg-gemini-surface/70 p-2.5"
+                        >
+                            <select
+                                :value="getDestination(item)"
+                                aria-label="Destination category"
+                                class="min-w-44 rounded-xl border border-gemini-border bg-gemini-card px-3 py-2 text-xs font-medium text-gemini-text focus:border-gemini-blue focus:outline-none"
+                                @change="setDestination(item.id, ($event.target as HTMLSelectElement).value)"
+                            >
+                                <option v-if="item.url" value="bookmarks">Bookmarks</option>
+                                <option v-for="cat in sortedCategoryOptions" :key="cat.id" :value="`cat:${cat.id}`">
+                                    {{ cat.label }}
+                                </option>
+                            </select>
+
+                            <div class="min-w-36 flex-1">
+                                <BaseInput
+                                    :model-value="getDraftTags(item)"
+                                    placeholder="Tags (comma-sep)"
+                                    class="!py-1.5 !text-xs"
+                                    @update:model-value="(val) => setDraftTags(item.id, val)"
+                                />
+                            </div>
+
+                            <BaseButton
+                                variant="primary"
+                                class="px-3.5 py-2 text-xs"
+                                :disabled="filingIds.has(item.id) || !getDestination(item)"
+                                @click="handleFileItem(item)"
+                            >
+                                <Loader2 v-if="filingIds.has(item.id)" class="h-3.5 w-3.5 animate-spin" />
+                                <FolderInput v-else class="h-3.5 w-3.5" />
+                                {{ filingIds.has(item.id) ? 'Filing…' : 'File' }}
+                            </BaseButton>
                         </div>
 
                         <!-- Actions -->
