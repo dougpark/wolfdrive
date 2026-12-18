@@ -127,6 +127,7 @@ onBeforeUnmount(() => {
             :initial-edit="route.query.edit === '1'"
             :has-previous="hasPrevious" :has-next="hasNext"
             @content-updated="textContent = $event"
+            @renamed="({ filename }) => { document.title = filename }"
             @close="closePreviewTab" />
     </main>
 </template>

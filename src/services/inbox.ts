@@ -442,6 +442,89 @@ export async function saveMarkdownAttachment(
     return { relativeRef, filename, markdown }
 }
 
+export function renameWritableLibraryFile(
+    currentPath: string,
+    rawNewName: string,
+    options: { customLibraryDir?: string; updateFrontmatter?: boolean } = {},
+): {
+    newPath: string
+    newFilename: string
+    sizeBytes: number
+    mtimeMs: number
+    updatedContent?: string
+} {
+    if (!isWritableLibraryFile(currentPath, options.customLibraryDir)) {
+        throw new Error('This file is read-only and cannot be renamed.')
+    }
+
+    const oldPath = resolve(currentPath)
+    if (!existsSync(oldPath)) {
+        throw new Error('File does not exist on disk.')
+    }
+
+    const oldFilename = basename(oldPath)
+    const oldExt = extname(oldPath).toLowerCase() || '.md'
+    const trimmed = rawNewName.trim().replace(/[\\/]+/g, ' ')
+    if (!trimmed) {
+        throw new Error('New filename cannot be empty.')
+    }
+
+    // Strip any trailing .md/.markdown/.txt the user typed so we normalize cleanly
+    const stripped = trimmed.replace(/\.(md|markdown|txt)$/i, '').trim()
+    if (!stripped) {
+        throw new Error('New filename cannot be empty.')
+    }
+
+    // Preserve existing YYYY-MM-DD- date prefix unless the user explicitly supplied a date prefix
+    const existingDatePrefix = oldFilename.match(/^(\d{4}-\d{2}-\d{2})-/)?.[1] || null
+    const userHasDatePrefix = /^\d{4}-\d{2}-\d{2}[-\s]/.test(stripped)
+    const slug = slugifyForFilename(stripped)
+    const newFilename = existingDatePrefix && !userHasDatePrefix
+        ? `${existingDatePrefix}-${slug}${oldExt}`
+        : `${slug}${oldExt}`
+
+    const newPath = join(dirname(oldPath), newFilename)
+    if (newPath !== oldPath && existsSync(newPath)) {
+        const err = new Error(`A file named "${newFilename}" already exists in this folder.`) as Error & { statusCode?: number }
+        err.statusCode = 409
+        throw err
+    }
+
+    if (newPath !== oldPath) {
+        renameSync(oldPath, newPath)
+    }
+
+    let updatedContent: string | undefined
+    if (options.updateFrontmatter && (oldExt === '.md' || oldExt === '.markdown')) {
+        const humanTitle = stripped.replace(/^\d{4}-\d{2}-\d{2}[-\s]+/, '').trim() || stripped
+        try {
+            const current = readFileSync(newPath, 'utf8')
+            let next = current
+            if (/^---\r?\n[\s\S]*?\r?\n---/.test(next)) {
+                next = next.replace(/^(---\r?\n[\s\S]*?^title:\s*).*$/m, `$1${yamlEscape(humanTitle)}`)
+            }
+            next = next.replace(/^#\s+.+$/m, `# ${humanTitle}`)
+            if (next !== current) {
+                const tmpPath = `${newPath}.tmp-${randomBytes(4).toString('hex')}`
+                writeFileSync(tmpPath, next, 'utf8')
+                renameSync(tmpPath, newPath)
+                updatedContent = next
+            }
+        } catch {
+            // Non-fatal if frontmatter update fails
+        }
+    }
+
+    const st = statSync(newPath)
+    return {
+        newPath,
+        newFilename,
+        sizeBytes: st.size,
+        mtimeMs: Math.round(st.mtimeMs),
+        updatedContent,
+    }
+}
+
 function mapInboxRow(row: typeof inboxItems.$inferSelect): InboxItem {
     const fileUrl = row.storedFilename ? `/api/inbox/items/${encodeURIComponent(row.id)}/file` : null
     const filedPreview = row.filedMediaFileId && row.kind === 'image'

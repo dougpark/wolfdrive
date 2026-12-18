@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ChevronLeft, Download, ExternalLink, Info, ListPlus, MessageSquareText, MoreVertical, PlayCircle, Sparkles, Star, Tag as TagIcon, Tags, X } from 'lucide-vue-next'
+import { ChevronLeft, Download, ExternalLink, Info, ListPlus, MessageSquareText, MoreVertical, Pencil, PlayCircle, Sparkles, Star, Tag as TagIcon, Tags, X } from 'lucide-vue-next'
 import { useAiChatPanel } from '@/composables/useAiChatPanel'
 import { getRating, setRating } from '@/composables/useFileRating'
 import { usePlaylists } from '@/composables/usePlaylists'
 import { getCategoryIcon } from '@/config/libraryCategories'
 import StarRating from '@/components/common/StarRating.vue'
+import BaseButton from '@/components/ui/BaseButton.vue'
+import BaseInput from '@/components/ui/BaseInput.vue'
+import ModalShell from '@/components/ModalShell.vue'
 import type { MediaFile } from '@/types/media'
 
 const props = withDefaults(defineProps<{
@@ -59,6 +62,43 @@ const currentRating = computed(() => getRating(props.file))
 const { open: openAiPanel } = useAiChatPanel()
 const { createInstantPlaylist } = usePlaylists()
 const isCreatingInstant = ref(false)
+
+const showRenameModal = ref(false)
+const renameDraft = ref('')
+const isRenaming = ref(false)
+const renameError = ref('')
+
+function openRenameModal() {
+    closeMenu()
+    renameDraft.value = props.file.filename.replace(/\.(md|markdown|txt)$/i, '').replace(/^\d{4}-\d{2}-\d{2}-/, '')
+    renameError.value = ''
+    showRenameModal.value = true
+}
+
+async function submitRename() {
+    const nextName = renameDraft.value.trim()
+    if (!nextName || isRenaming.value) return
+    isRenaming.value = true
+    renameError.value = ''
+    try {
+        const res = await fetch(`/api/files/${encodeURIComponent(props.file.id)}/rename`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: nextName, updateFrontmatter: true }),
+        })
+        const data = await res.json().catch(() => ({})) as { filename?: string; relativePath?: string; error?: string }
+        if (!res.ok) throw new Error(data.error || `Rename failed (${res.status})`)
+        if (data.filename && data.relativePath) {
+            props.file.filename = data.filename
+            props.file.relativePath = data.relativePath
+        }
+        showRenameModal.value = false
+    } catch (err) {
+        renameError.value = err instanceof Error ? err.message : 'Rename failed'
+    } finally {
+        isRenaming.value = false
+    }
+}
 
 function positionMenu() {
     const trigger = triggerEl.value
@@ -298,6 +338,12 @@ onBeforeUnmount(() => {
                             <ExternalLink class="h-4 w-4 text-gemini-subtext" />
                             <span>Open in new tab</span>
                         </button>
+                        <button v-if="props.file.isWritable" type="button"
+                            class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
+                            role="menuitem" @click="openRenameModal">
+                            <Pencil class="h-4 w-4 text-gemini-subtext" />
+                            <span>Rename…</span>
+                        </button>
                         <button type="button"
                             class="flex w-full cursor-pointer items-center gap-3.5 px-5 py-3 text-left transition-colors hover:bg-gemini-surface"
                             role="menuitem" @click="editCategories">
@@ -370,6 +416,12 @@ onBeforeUnmount(() => {
                     </span>
                     <ChevronLeft class="h-3.5 w-3.5 text-gemini-subtext" />
                 </button>
+                <button v-if="props.file.isWritable" type="button"
+                    class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"
+                    role="menuitem" @click="openRenameModal">
+                    <Pencil class="h-4 w-4 text-gemini-subtext" />
+                    <span>Rename…</span>
+                </button>
                 <button type="button"
                     class="flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-gemini-surface"
                     role="menuitem" @click="editCategories">
@@ -403,5 +455,30 @@ onBeforeUnmount(() => {
                 </button>
             </div>
         </Teleport>
+
+        <ModalShell v-if="showRenameModal" title="Rename Document" @close="showRenameModal = false">
+            <template #body>
+                <form class="flex flex-col gap-4" @submit.prevent="submitRename">
+                    <div>
+                        <p class="mb-2 text-xs text-gemini-subtext">
+                            Current file: <code class="font-mono text-gemini-text">{{ props.file.filename }}</code>
+                        </p>
+                        <BaseInput v-model="renameDraft" placeholder="Enter a new document title…" />
+                        <p class="mt-1.5 text-xs text-gemini-subtext">
+                            Date prefix and <code class="font-mono">.md</code> extension are preserved automatically, and the document's frontmatter title &amp; heading are updated.
+                        </p>
+                    </div>
+                    <p v-if="renameError" class="text-xs text-rose-600 dark:text-rose-400">{{ renameError }}</p>
+                    <div class="flex justify-end gap-2">
+                        <BaseButton variant="secondary" :disabled="isRenaming" @click="showRenameModal = false">
+                            Cancel
+                        </BaseButton>
+                        <BaseButton type="submit" variant="primary" :disabled="isRenaming || !renameDraft.trim()">
+                            {{ isRenaming ? 'Renaming…' : 'Rename' }}
+                        </BaseButton>
+                    </div>
+                </form>
+            </template>
+        </ModalShell>
     </div>
 </template>

@@ -132,15 +132,18 @@ async function parseIncomingShareRequest(c: Context) {
         const mimeType = detected?.mimeType || ct.split(';')[0]?.trim() || 'application/octet-stream'
         const ext = detected?.ext || extFromMime(mimeType)
         const dispName = extractDispositionFilename(c.req.header('content-disposition'))
+        const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16)
+        const prefix = mimeType.startsWith('image/') ? 'photo' : 'file'
+        const fallbackFilename = `${prefix}-${stamp}${ext}`
         return {
-            title: dispName ? dispName.replace(/\.[^.]+$/, '') : null,
+            title: dispName ? dispName.replace(/\.[^.]+$/, '') : `${prefix === 'photo' ? 'Photo' : 'File'} ${stamp}`,
             url: null,
             content: null,
             tags: [],
             source: 'ios-shortcut',
             file: {
                 bytes: rawBytes,
-                filename: dispName || `shared-file${ext}`,
+                filename: dispName || fallbackFilename,
                 mimeType,
             },
         }

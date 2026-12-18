@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { serveStatic } from 'hono/bun'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, relative } from 'node:path'
 import { parseFile } from 'music-metadata'
 import { db } from './db'
 import { eq, and, like, or, sql, inArray, asc, desc, isNull, type SQL } from 'drizzle-orm'
@@ -74,7 +74,7 @@ import { createVoiceApp } from './routes/voice'
 import { createCdCheckApp } from './routes/cdCheck'
 import { createInboxApp } from './routes/inbox'
 import { createBookmarksApp } from './routes/bookmarks'
-import { isWritableLibraryFile, saveMarkdownAttachment, writeWritableLibraryFile } from './services/inbox'
+import { isWritableLibraryFile, renameWritableLibraryFile, saveMarkdownAttachment, writeWritableLibraryFile } from './services/inbox'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
 import { createArtworkFetcher } from './services/artworkFetcher'
@@ -1230,6 +1230,69 @@ app.put('/api/files/:id/content', async (c) => {
     } catch (err) {
         const message = err instanceof Error ? err.message : 'Failed to save file'
         return c.json({ error: message }, 500)
+    }
+})
+
+// PATCH /api/files/:id/rename - Rename a writable Inbox Library Markdown/text file in place
+app.patch('/api/files/:id/rename', async (c) => {
+    const userId = c.get('userId')
+    const id = c.req.param('id')
+
+    const [file] = await db
+        .select()
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.id, id), eq(mediaFiles.userId, userId)))
+        .limit(1)
+
+    if (!file) return c.json({ error: 'File not found' }, 404)
+    if (!isWritableLibraryFile(file.path)) {
+        return c.json({ error: 'This file is read-only and cannot be renamed.' }, 403)
+    }
+
+    const body = await c.req.json().catch(() => null) as { filename?: unknown; updateFrontmatter?: unknown } | null
+    const rawName = typeof body?.filename === 'string' ? body.filename.trim() : ''
+    if (!rawName) return c.json({ error: 'Provide a non-empty "filename".' }, 400)
+
+    const [dir] = await db
+        .select({ path: mediaDirectories.path })
+        .from(mediaDirectories)
+        .where(eq(mediaDirectories.id, file.directoryId))
+        .limit(1)
+
+    try {
+        const renamed = renameWritableLibraryFile(file.path, rawName, {
+            updateFrontmatter: body?.updateFrontmatter !== false,
+        })
+        const nextRelPath = dir?.path
+            ? relative(dir.path, renamed.newPath).replace(/\\/g, '/')
+            : file.relativePath.replace(/[^/]+$/, renamed.newFilename)
+        const now = new Date().toISOString()
+
+        await db
+            .update(mediaFiles)
+            .set({
+                path: renamed.newPath,
+                relativePath: nextRelPath,
+                filename: renamed.newFilename,
+                sizeBytes: renamed.sizeBytes,
+                mtimeMs: renamed.mtimeMs,
+                indexedAt: now,
+            })
+            .where(eq(mediaFiles.id, file.id))
+
+        return c.json({
+            ok: true,
+            id: file.id,
+            filename: renamed.newFilename,
+            relativePath: nextRelPath,
+            sizeBytes: renamed.sizeBytes,
+            mtimeMs: renamed.mtimeMs,
+            updatedContent: renamed.updatedContent,
+        })
+    } catch (err) {
+        const status = (err as { statusCode?: number }).statusCode === 409 ? 409 : 400
+        const message = err instanceof Error ? err.message : 'Failed to rename file'
+        return c.json({ error: message }, status)
     }
 })
 

@@ -8,6 +8,7 @@ import * as schema from '../db/schema'
 import {
     classifyInboxItem,
     isWritableLibraryFile,
+    renameWritableLibraryFile,
     saveMarkdownAttachment,
     writeWritableLibraryFile,
 } from './inbox'
@@ -468,6 +469,19 @@ describe('inbox Hono routes', () => {
         )
         expect(extraAttach.relativeRef.startsWith('./attachments/')).toBe(true)
         expect(existsSync(join(dirname(mdFile.path), 'attachments', extraAttach.filename))).toBe(true)
+
+        // Verify rename preserves date prefix, updates frontmatter + heading, and leaves attachments intact
+        const renamed = renameWritableLibraryFile(mdFile.path, 'Kitchen Remodel Notes', {
+            customLibraryDir: inboxLibraryDir,
+            updateFrontmatter: true,
+        })
+        expect(renamed.newFilename).toMatch(/^\d{4}-\d{2}-\d{2}-kitchen-remodel-notes\.md$/)
+        expect(existsSync(renamed.newPath)).toBe(true)
+        expect(existsSync(mdFile.path)).toBe(false)
+        const renamedText = readFileSync(renamed.newPath, 'utf8')
+        expect(renamedText).toContain('title: Kitchen Remodel Notes')
+        expect(renamedText).toContain('# Kitchen Remodel Notes')
+        expect(existsSync(join(dirname(renamed.newPath), 'attachments', attachMatch![1]!))).toBe(true)
 
         // 3. Share plain text note -> file to Documents (writes .md file with YAML frontmatter)
         const noteShare = await (await inboxApp.request('/', {

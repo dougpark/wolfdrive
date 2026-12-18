@@ -33,6 +33,7 @@ const emit = defineEmits<{
     (e: 'previous'): void
     (e: 'next'): void
     (e: 'content-updated', content: string): void
+    (e: 'renamed', payload: { filename: string; relativePath: string }): void
     /** Bubbled up from the active viewer when the preview closes. */
     (e: 'progress', payload: Record<string, unknown> & { fileId: string }): void
 }>()
@@ -45,6 +46,60 @@ const editDraft = ref(props.textContent)
 const isSaving = ref(false)
 const saveError = ref('')
 const justSaved = ref(false)
+
+// Inline rename state (writable library docs only)
+const isRenaming = ref(false)
+const renameDraft = ref('')
+const isSavingRename = ref(false)
+const renameError = ref('')
+
+function startInlineRename() {
+    if (!canEditMarkdown.value) return
+    renameDraft.value = props.file.filename.replace(/\.(md|markdown|txt)$/i, '').replace(/^\d{4}-\d{2}-\d{2}-/, '')
+    renameError.value = ''
+    isRenaming.value = true
+}
+
+function cancelInlineRename() {
+    isRenaming.value = false
+    renameError.value = ''
+}
+
+async function submitInlineRename() {
+    const nextName = renameDraft.value.trim()
+    if (!nextName || isSavingRename.value) return
+    isSavingRename.value = true
+    renameError.value = ''
+    try {
+        const res = await fetch(`/api/files/${encodeURIComponent(props.file.id)}/rename`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: nextName, updateFrontmatter: true }),
+        })
+        const data = await res.json().catch(() => ({})) as {
+            filename?: string
+            relativePath?: string
+            updatedContent?: string
+            error?: string
+        }
+        if (!res.ok) throw new Error(data.error || `Rename failed (${res.status})`)
+        if (data.filename && data.relativePath) {
+            props.file.filename = data.filename
+            props.file.relativePath = data.relativePath
+            emit('renamed', { filename: data.filename, relativePath: data.relativePath })
+        }
+        if (typeof data.updatedContent === 'string') {
+            localContent.value = data.updatedContent
+            editDraft.value = data.updatedContent
+            emit('content-updated', data.updatedContent)
+        }
+        isRenaming.value = false
+    } catch (err) {
+        renameError.value = err instanceof Error ? err.message : 'Rename failed'
+    } finally {
+        isSavingRename.value = false
+    }
+}
 
 const canEditMarkdown = computed(() =>
     props.isMarkdown && Boolean(props.file.isWritable) && !props.streamUrl,
@@ -174,6 +229,13 @@ function handleMarkdownClick(event: MouseEvent) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+    if (isRenaming.value) {
+        if (event.key === 'Escape') {
+            event.preventDefault()
+            cancelInlineRename()
+        }
+        return
+    }
     if (markdownViewMode.value === 'edit') {
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
             event.preventDefault()
@@ -212,9 +274,39 @@ onMounted(() => {
         role="dialog" aria-modal="true" :aria-label="`Preview ${props.file.filename}`" tabindex="-1"
         @keydown="handleKeydown">
         <header class="flex shrink-0 items-center justify-between gap-4 border-b border-gemini-border px-6 py-4">
-            <div class="min-w-0">
-                <h2 class="truncate text-base font-semibold">{{ props.file.filename }}</h2>
-                <p class="truncate text-xs text-gemini-subtext">{{ props.file.relativePath }}</p>
+            <div class="min-w-0 flex-1">
+                <form v-if="isRenaming" class="flex flex-wrap items-center gap-2" @submit.prevent="submitInlineRename">
+                    <input
+                        v-model="renameDraft"
+                        type="text"
+                        aria-label="New document name"
+                        placeholder="New document title"
+                        class="w-full max-w-sm rounded-xl border border-gemini-blue bg-gemini-card px-3 py-1.5 text-sm font-medium text-gemini-text focus:outline-none"
+                    />
+                    <BaseButton type="submit" variant="primary" class="px-3 py-1.5 text-xs" :disabled="isSavingRename || !renameDraft.trim()">
+                        {{ isSavingRename ? 'Renaming…' : 'Save' }}
+                    </BaseButton>
+                    <BaseButton variant="secondary" class="px-3 py-1.5 text-xs" :disabled="isSavingRename" @click="cancelInlineRename">
+                        Cancel
+                    </BaseButton>
+                    <span v-if="renameError" class="text-xs text-rose-600 dark:text-rose-400">{{ renameError }}</span>
+                </form>
+                <template v-else>
+                    <div class="flex items-center gap-1.5">
+                        <h2 class="truncate text-base font-semibold">{{ props.file.filename }}</h2>
+                        <button
+                            v-if="canEditMarkdown"
+                            type="button"
+                            class="shrink-0 cursor-pointer rounded-lg p-1 text-gemini-subtext transition-colors hover:bg-gemini-surface hover:text-gemini-blue"
+                            title="Rename document"
+                            aria-label="Rename document"
+                            @click="startInlineRename"
+                        >
+                            <Pencil class="h-3.5 w-3.5" />
+                        </button>
+                    </div>
+                    <p class="truncate text-xs text-gemini-subtext">{{ props.file.relativePath }}</p>
+                </template>
             </div>
             <div class="flex shrink-0 items-center gap-1">
                 <FileActionsMenu :file="props.file" />
