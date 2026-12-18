@@ -12,6 +12,10 @@ export type HomepageLinkIcon =
     | 'music'
     | 'terminal'
     | 'bookmark'
+    | 'cloud'
+    | 'shield'
+    | 'home'
+    | 'wrench'
     | 'link'
 
 export interface HomepageLink {
@@ -22,6 +26,7 @@ export interface HomepageLink {
     category: string
     icon: HomepageLinkIcon
     openInNewTab: boolean
+    isPinned: boolean
     isVisible: boolean
     sortOrder: number
     createdAt: string
@@ -35,6 +40,7 @@ export interface HomepageLinkInput {
     category?: string | null
     icon?: HomepageLinkIcon
     openInNewTab?: boolean
+    isPinned?: boolean
     isVisible?: boolean
     sortOrder?: number
 }

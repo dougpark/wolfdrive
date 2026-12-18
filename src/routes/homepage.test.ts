@@ -21,6 +21,7 @@ function createTestDb() {
             category TEXT DEFAULT 'Homelab' NOT NULL,
             icon TEXT DEFAULT 'link' NOT NULL,
             open_in_new_tab INTEGER DEFAULT 1 NOT NULL,
+            is_pinned INTEGER DEFAULT 0 NOT NULL,
             is_visible INTEGER DEFAULT 1 NOT NULL,
             sort_order INTEGER DEFAULT 0 NOT NULL,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP NOT NULL,
@@ -99,5 +100,22 @@ describe('Homepage Links API', () => {
         // Delete link
         const delRes = await app.request(`/links/${created.id}`, { method: 'DELETE' })
         expect(delRes.status).toBe(200)
+
+        // Bulk import skips duplicates (including :3000 vs http://aistation.local:3000) and imports new links
+        const importRes = await app.request('/links/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                links: [
+                    { title: 'Duplicate WebUI', url: 'http://aistation.local:3000', category: 'AIStation Services' },
+                    { title: 'Pi-hole', url: 'http://pihole.local/admin', category: 'Home Network', icon: 'shield' },
+                ],
+            }),
+        })
+        expect(importRes.status).toBe(201)
+        const importData = (await importRes.json()) as { imported: HomepageLink[]; skipped: number }
+        expect(importData.imported).toHaveLength(1)
+        expect(importData.imported[0]!.title).toBe('Pi-hole')
+        expect(importData.skipped).toBe(1)
     })
 })

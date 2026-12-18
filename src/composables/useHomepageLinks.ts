@@ -6,15 +6,19 @@ import {
     BookOpen,
     Bookmark,
     Bot,
+    Cloud,
     Folder,
     Gauge,
     Globe,
+    Home,
     LayoutDashboard,
     Link2,
     Music,
     RefreshCw,
     Server,
+    Shield,
     Terminal,
+    Wrench,
 } from 'lucide-vue-next'
 
 export const HOMEPAGE_ICON_OPTIONS: Array<{ value: HomepageLinkIcon; label: string; component: Component }> = [
@@ -31,6 +35,10 @@ export const HOMEPAGE_ICON_OPTIONS: Array<{ value: HomepageLinkIcon; label: stri
     { value: 'sync', label: 'Sync', component: RefreshCw },
     { value: 'music', label: 'Music', component: Music },
     { value: 'bookmark', label: 'Bookmark', component: Bookmark },
+    { value: 'cloud', label: 'Cloud', component: Cloud },
+    { value: 'shield', label: 'Network', component: Shield },
+    { value: 'home', label: 'Home', component: Home },
+    { value: 'wrench', label: 'Tools', component: Wrench },
     { value: 'link', label: 'Link', component: Link2 },
 ]
 
@@ -168,6 +176,30 @@ export function useHomepageLinks() {
         return true
     }
 
+    async function importLinks(
+        inputs: HomepageLinkInput[],
+        skipDuplicates = true,
+    ): Promise<{ importedCount: number; skipped: number } | null> {
+        error.value = null
+        const res = await fetch('/api/homepage/links/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ links: inputs, skipDuplicates }),
+        })
+        if (!res.ok) {
+            const body = (await res.json().catch(() => ({}))) as { error?: string }
+            error.value = body.error || 'Failed to import links'
+            return null
+        }
+        const data = (await res.json()) as {
+            imported: HomepageLink[]
+            skipped: number
+            links: HomepageLink[]
+        }
+        links.value = data.links
+        return { importedCount: data.imported.length, skipped: data.skipped }
+    }
+
     return {
         links,
         loading,
@@ -177,5 +209,6 @@ export function useHomepageLinks() {
         updateLink,
         reorderLinks,
         deleteLink,
+        importLinks,
     }
 }

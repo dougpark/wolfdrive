@@ -309,6 +309,13 @@
       "when": 1797561813102,
       "tag": "0043_naive_stick",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1797563773861,
+      "tag": "0044_careless_hercules",
+      "breakpoints": true
     }
   ]
 }

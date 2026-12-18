@@ -4,6 +4,7 @@ import {
     createHomepageLink,
     deleteHomepageLink,
     HomepageLinkError,
+    importHomepageLinks,
     listHomepageLinks,
     reorderHomepageLinks,
     updateHomepageLink,
@@ -31,6 +32,7 @@ export function createHomepageApp(db: DbClient) {
                 category: typeof body.category === 'string' ? body.category : undefined,
                 icon: body.icon as HomepageLinkIcon | undefined,
                 openInNewTab: typeof body.openInNewTab === 'boolean' ? body.openInNewTab : undefined,
+                isPinned: typeof body.isPinned === 'boolean' ? body.isPinned : undefined,
                 isVisible: typeof body.isVisible === 'boolean' ? body.isVisible : undefined,
                 sortOrder: typeof body.sortOrder === 'number' ? body.sortOrder : undefined,
             })
@@ -42,6 +44,35 @@ export function createHomepageApp(db: DbClient) {
             const message = err instanceof Error ? err.message : 'Failed to create link'
             return c.json({ error: message }, 500)
         }
+    })
+
+    app.post('/links/import', async (c) => {
+        const body = await c.req.json<{
+            links?: unknown
+            skipDuplicates?: unknown
+        }>().catch(() => ({} as Record<string, unknown>))
+
+        if (!Array.isArray(body.links)) {
+            return c.json({ error: 'links array is required' }, 400)
+        }
+
+        const inputs: HomepageLinkInput[] = body.links
+            .filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null)
+            .map((entry) => ({
+                title: typeof entry.title === 'string' ? entry.title : '',
+                url: typeof entry.url === 'string' ? entry.url : '',
+                description: typeof entry.description === 'string' ? entry.description : null,
+                category: typeof entry.category === 'string' ? entry.category : undefined,
+                icon: entry.icon as HomepageLinkIcon | undefined,
+                openInNewTab: typeof entry.openInNewTab === 'boolean' ? entry.openInNewTab : undefined,
+                isPinned: typeof entry.isPinned === 'boolean' ? entry.isPinned : undefined,
+                isVisible: typeof entry.isVisible === 'boolean' ? entry.isVisible : undefined,
+            }))
+
+        const result = await importHomepageLinks(db, inputs, {
+            skipDuplicates: body.skipDuplicates !== false,
+        })
+        return c.json(result, 201)
     })
 
     app.put('/links/reorder', async (c) => {

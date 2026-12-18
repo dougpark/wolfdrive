@@ -22,6 +22,10 @@ export const VALID_HOMEPAGE_ICONS: readonly HomepageLinkIcon[] = [
     'music',
     'terminal',
     'bookmark',
+    'cloud',
+    'shield',
+    'home',
+    'wrench',
     'link',
 ]
 
@@ -35,6 +39,7 @@ const DEFAULT_SEED_LINKS: Array<Omit<HomepageLinkInput, 'sortOrder'>> = [
         category: 'Essentials',
         icon: 'share',
         openInNewTab: false,
+        isPinned: true,
         isVisible: true,
     },
     {
@@ -44,6 +49,7 @@ const DEFAULT_SEED_LINKS: Array<Omit<HomepageLinkInput, 'sortOrder'>> = [
         category: 'Essentials',
         icon: 'folder',
         openInNewTab: false,
+        isPinned: true,
         isVisible: true,
     },
     {
@@ -53,87 +59,97 @@ const DEFAULT_SEED_LINKS: Array<Omit<HomepageLinkInput, 'sortOrder'>> = [
         category: 'Essentials',
         icon: 'dashboard',
         openInNewTab: true,
+        isPinned: true,
         isVisible: true,
     },
     {
         title: 'Open WebUI',
         url: ':3000',
         description: 'Web interface for local Ollama AI models',
-        category: 'Homelab',
+        category: 'AIStation Services',
         icon: 'bot',
         openInNewTab: true,
+        isPinned: true,
         isVisible: true,
     },
     {
-        title: 'Gopher',
+        title: 'Lumin Gopher',
         url: ':3030',
         description: 'Lumin Gopher dashboard',
-        category: 'Homelab',
+        category: 'AIStation Services',
         icon: 'server',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
     {
         title: 'Gopher Scheduler',
         url: ':3030/dashboard',
         description: 'Lumin Gopher scheduler',
-        category: 'Homelab',
+        category: 'AIStation Services',
         icon: 'terminal',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
     {
         title: 'Kavita',
         url: ':8200',
         description: 'Digital library manager',
-        category: 'Media & Reading',
+        category: 'AIStation Services',
         icon: 'book',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
     {
         title: 'Kiwix',
         url: ':8100',
         description: 'Offline Wikipedia reader',
-        category: 'Media & Reading',
+        category: 'AIStation Services',
         icon: 'globe',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
     {
         title: 'OpenSpeedTest',
         url: ':3020',
         description: 'Local network speed test',
-        category: 'Monitoring & Tools',
+        category: 'AIStation Services',
         icon: 'gauge',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
     {
         title: 'Bun Monitor',
         url: ':90',
         description: 'System and LLM monitor',
-        category: 'Monitoring & Tools',
+        category: 'AIStation Services',
         icon: 'activity',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
     {
         title: 'Glances',
         url: ':61208',
         description: 'System monitoring dashboard',
-        category: 'Monitoring & Tools',
+        category: 'AIStation Services',
         icon: 'activity',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
     {
         title: 'Syncthing',
         url: ':8384',
         description: 'File synchronization service',
-        category: 'Monitoring & Tools',
+        category: 'AIStation Services',
         icon: 'sync',
         openInNewTab: true,
+        isPinned: false,
         isVisible: true,
     },
 ]
@@ -180,6 +196,7 @@ function toHomepageLink(row: typeof homepageLinks.$inferSelect): HomepageLink {
         category: row.category,
         icon: normalizeIcon(row.icon),
         openInNewTab: Boolean(row.openInNewTab),
+        isPinned: Boolean(row.isPinned),
         isVisible: Boolean(row.isVisible),
         sortOrder: row.sortOrder,
         createdAt: row.createdAt,
@@ -215,6 +232,7 @@ export async function ensureInitialHomepageLinks(db: DbClient): Promise<void> {
                 category: item.category || 'Homelab',
                 icon: normalizeIcon(item.icon),
                 openInNewTab: item.openInNewTab ?? true,
+                isPinned: item.isPinned ?? false,
                 isVisible: item.isVisible ?? true,
                 sortOrder: idx,
                 createdAt: now,
@@ -290,6 +308,7 @@ export async function createHomepageLink(
             category,
             icon: normalizeIcon(input.icon),
             openInNewTab: input.openInNewTab ?? !url.startsWith('/'),
+            isPinned: input.isPinned ?? false,
             isVisible: input.isVisible ?? true,
             sortOrder,
             createdAt: now,
@@ -334,6 +353,7 @@ export async function updateHomepageLink(
             category: nextCategory,
             icon: patch.icon !== undefined ? normalizeIcon(patch.icon) : existing.icon,
             openInNewTab: patch.openInNewTab !== undefined ? Boolean(patch.openInNewTab) : existing.openInNewTab,
+            isPinned: patch.isPinned !== undefined ? Boolean(patch.isPinned) : existing.isPinned,
             isVisible: patch.isVisible !== undefined ? Boolean(patch.isVisible) : existing.isVisible,
             sortOrder: typeof patch.sortOrder === 'number' && Number.isFinite(patch.sortOrder)
                 ? Math.trunc(patch.sortOrder)
@@ -372,4 +392,93 @@ export async function deleteHomepageLink(db: DbClient, id: string): Promise<bool
     if (!existing) return false
     await db.delete(homepageLinks).where(eq(homepageLinks.id, id))
     return true
+}
+
+function canonicalUrlKey(raw: string): string {
+    const trimmed = raw.trim().replace(/\/+$/, '')
+    if (trimmed.startsWith('/') || trimmed.startsWith(':')) {
+        return trimmed.toLowerCase()
+    }
+    try {
+        const parsed = new URL(trimmed)
+        const path = parsed.pathname.replace(/\/+$/, '')
+        return `${parsed.hostname.toLowerCase()}${parsed.port ? ':' + parsed.port : ''}${path}${parsed.search}`
+    } catch {
+        return trimmed.toLowerCase()
+    }
+}
+
+function extractPortPathKey(raw: string): string | null {
+    const trimmed = raw.trim().replace(/\/+$/, '')
+    if (/^:\d+(\/.*)?$/.test(trimmed)) {
+        return trimmed.toLowerCase()
+    }
+    try {
+        const parsed = new URL(trimmed)
+        if (parsed.port) {
+            const path = parsed.pathname.replace(/\/+$/, '')
+            return `:${parsed.port}${path}`.toLowerCase()
+        }
+    } catch {
+        return null
+    }
+    return null
+}
+
+export async function importHomepageLinks(
+    db: DbClient,
+    inputs: HomepageLinkInput[],
+    options: { skipDuplicates?: boolean } = {},
+): Promise<{ imported: HomepageLink[]; skipped: number; links: HomepageLink[] }> {
+    const skipDuplicates = options.skipDuplicates ?? true
+    const existing = await listHomepageLinks(db, { includeHidden: true })
+
+    const existingKeys = new Set<string>()
+    const existingPortKeys = new Set<string>()
+    for (const item of existing) {
+        existingKeys.add(canonicalUrlKey(item.url))
+        if (item.url.startsWith(':')) {
+            const portKey = extractPortPathKey(item.url)
+            if (portKey) existingPortKeys.add(portKey)
+        }
+    }
+
+    const imported: HomepageLink[] = []
+    let skipped = 0
+
+    for (const entry of inputs) {
+        let normalizedUrl: string
+        try {
+            normalizedUrl = normalizeHomepageUrl(entry.url || '')
+        } catch {
+            skipped++
+            continue
+        }
+        const title = (entry.title || '').trim()
+        if (!title) {
+            skipped++
+            continue
+        }
+
+        const key = canonicalUrlKey(normalizedUrl)
+        const portKey = extractPortPathKey(normalizedUrl)
+        if (skipDuplicates && (existingKeys.has(key) || (portKey && existingPortKeys.has(portKey)))) {
+            skipped++
+            continue
+        }
+
+        const created = await createHomepageLink(db, {
+            ...entry,
+            title,
+            url: normalizedUrl,
+        })
+        imported.push(created)
+        existingKeys.add(key)
+        if (created.url.startsWith(':') && portKey) {
+            existingPortKeys.add(portKey)
+        }
+    }
+
+    const links = await listHomepageLinks(db, { includeHidden: true })
+    return { imported, skipped, links }
 }

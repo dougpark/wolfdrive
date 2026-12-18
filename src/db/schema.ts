@@ -914,6 +914,7 @@ export const homepageLinks = sqliteTable('homepage_links', {
     category: text('category').notNull().default('Homelab'),
     icon: text('icon').$type<HomepageLinkIcon>().notNull().default('link'),
     openInNewTab: integer('open_in_new_tab', { mode: 'boolean' }).notNull().default(true),
+    isPinned: integer('is_pinned', { mode: 'boolean' }).notNull().default(false),
     isVisible: integer('is_visible', { mode: 'boolean' }).notNull().default(true),
     sortOrder: integer('sort_order').notNull().default(0),
     createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
