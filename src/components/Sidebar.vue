@@ -246,6 +246,12 @@ onUnmounted(() => {
                                 Server Admin
                             </RouterLink>
 
+                            <RouterLink to="/status" @click="isSettingsOpen = false"
+                                class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
+                                <Activity class="h-4 w-4 text-gemini-subtext" />
+                                Homelab Status
+                            </RouterLink>
+
                             <a href="/share" target="_blank" rel="noopener noreferrer"
                                 @click="isSettingsOpen = false"
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
@@ -269,13 +275,6 @@ onUnmounted(() => {
 
         <!-- Category Nav Links -->
         <nav class="flex flex-col gap-1">
-            <RouterLink to="/status" aria-label="Homelab Status" title="Homelab Status"
-                class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
-                :class="route.path.startsWith('/status') ? 'bg-gemini-blue/10 text-gemini-blue font-semibold' : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'">
-                <Activity class="h-4 w-4 shrink-0" />
-                <span class="hidden md:inline">Homelab Status</span>
-            </RouterLink>
-
             <RouterLink to="/inbox" aria-label="Inbox" title="Inbox"
                 class="flex items-center justify-center gap-3 rounded-xl px-2 py-2.5 text-sm font-medium transition-colors md:justify-start md:px-3.5"
                 :class="route.path.startsWith('/inbox') ? 'bg-gemini-blue/10 text-gemini-blue font-semibold' : 'text-gemini-subtext hover:bg-gemini-surface hover:text-gemini-text'">
