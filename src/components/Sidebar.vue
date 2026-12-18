@@ -229,7 +229,7 @@ onUnmounted(() => {
                             <RouterLink to="/settings/homepage" @click="isSettingsOpen = false"
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
                                 <Home class="h-4 w-4 text-gemini-subtext" />
-                                Homepage Links
+                                Manage Homepage
                             </RouterLink>
 
                             <RouterLink to="/settings/account" @click="isSettingsOpen = false"
