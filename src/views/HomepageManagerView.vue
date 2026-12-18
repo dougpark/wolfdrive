@@ -45,6 +45,7 @@ const formTitle = ref('')
 const formUrl = ref('')
 const formDescription = ref('')
 const formCategory = ref('Homelab')
+const showCategorySuggestions = ref(false)
 const formIcon = ref<HomepageLinkIcon>('link')
 const formOpenInNewTab = ref(true)
 const formIsPinned = ref(false)
@@ -73,10 +74,170 @@ const categories = computed(() => {
     return list
 })
 
-const displayedLinks = computed(() => {
-    if (selectedCategory.value === 'All') return links.value
-    return links.value.filter((item) => (item.category || 'Homelab') === selectedCategory.value)
+const pinnedGroup = computed(() => links.value.filter((item) => item.isPinned))
+
+const categoryGroups = computed(() => {
+    const groups: Array<{ category: string; items: HomepageLink[] }> = []
+    const byCategory = new Map<string, HomepageLink[]>()
+    for (const item of links.value) {
+        if (item.isPinned) continue
+        const key = item.category || 'Homelab'
+        let bucket = byCategory.get(key)
+        if (!bucket) {
+            bucket = []
+            byCategory.set(key, bucket)
+            groups.push({ category: key, items: bucket })
+        }
+        bucket.push(item)
+    }
+    return groups
 })
+
+interface ManagerGroup {
+    key: string
+    label: string
+    isPinnedGroup: boolean
+    categoryIndex: number
+    items: HomepageLink[]
+}
+
+const visibleGroups = computed<ManagerGroup[]>(() => {
+    const result: ManagerGroup[] = []
+    const filter = selectedCategory.value
+
+    if (filter === 'All') {
+        if (pinnedGroup.value.length > 0) {
+            result.push({
+                key: '__pinned__',
+                label: 'Pinned (Top Row)',
+                isPinnedGroup: true,
+                categoryIndex: -1,
+                items: pinnedGroup.value,
+            })
+        }
+        categoryGroups.value.forEach((group, idx) => {
+            result.push({
+                key: group.category,
+                label: group.category,
+                isPinnedGroup: false,
+                categoryIndex: idx,
+                items: group.items,
+            })
+        })
+        return result
+    }
+
+    const pinnedInCategory = pinnedGroup.value.filter((item) => (item.category || 'Homelab') === filter)
+    if (pinnedInCategory.length > 0) {
+        result.push({
+            key: '__pinned__',
+            label: `Pinned · ${filter}`,
+            isPinnedGroup: true,
+            categoryIndex: -1,
+            items: pinnedInCategory,
+        })
+    }
+    const catIdx = categoryGroups.value.findIndex((g) => g.category === filter)
+    if (catIdx >= 0) {
+        const group = categoryGroups.value[catIdx]!
+        result.push({
+            key: group.category,
+            label: group.category,
+            isPinnedGroup: false,
+            categoryIndex: catIdx,
+            items: group.items,
+        })
+    }
+    return result
+})
+
+function buildOrderedIds(
+    pinnedIds: string[],
+    groups: Array<{ category: string; items: HomepageLink[] }>,
+): string[] {
+    return [
+        ...pinnedIds,
+        ...groups.flatMap((g) => g.items.map((item) => item.id)),
+    ]
+}
+
+async function handleMoveCategory(categoryIndex: number, direction: -1 | 1) {
+    const target = categoryIndex + direction
+    if (categoryIndex < 0 || target < 0 || target >= categoryGroups.value.length) return
+    const nextGroups = [...categoryGroups.value]
+    const [moved] = nextGroups.splice(categoryIndex, 1)
+    if (!moved) return
+    nextGroups.splice(target, 0, moved)
+    const orderedIds = buildOrderedIds(
+        pinnedGroup.value.map((item) => item.id),
+        nextGroups,
+    )
+    await reorderLinks(orderedIds)
+}
+
+async function handleMoveInGroup(group: ManagerGroup, itemId: string, direction: -1 | 1) {
+    if (group.isPinnedGroup) {
+        const ids = pinnedGroup.value.map((item) => item.id)
+        const index = ids.indexOf(itemId)
+        const target = index + direction
+        if (index < 0 || target < 0 || target >= ids.length) return
+        const [moved] = ids.splice(index, 1)
+        if (!moved) return
+        ids.splice(target, 0, moved)
+        await reorderLinks(buildOrderedIds(ids, categoryGroups.value))
+        return
+    }
+
+    const nextGroups = categoryGroups.value.map((g) => ({
+        category: g.category,
+        items: [...g.items],
+    }))
+    const targetGroup = nextGroups[group.categoryIndex]
+    if (!targetGroup) return
+    const index = targetGroup.items.findIndex((item) => item.id === itemId)
+    const target = index + direction
+    if (index < 0 || target < 0 || target >= targetGroup.items.length) return
+    const [moved] = targetGroup.items.splice(index, 1)
+    if (!moved) return
+    targetGroup.items.splice(target, 0, moved)
+
+    await reorderLinks(
+        buildOrderedIds(
+            pinnedGroup.value.map((item) => item.id),
+            nextGroups,
+        ),
+    )
+}
+
+const filteredCategorySuggestions = computed(() => {
+    const q = formCategory.value.trim().toLowerCase()
+    if (!q) return categories.value
+    const matches = categories.value.filter((cat) => cat.toLowerCase().includes(q))
+    // When editing a link whose category is already an exact match, still show all existing
+    // categories so switching to another existing category is one click away.
+    const isExactMatch = categories.value.some((cat) => cat.toLowerCase() === q)
+    if (isExactMatch && matches.length === 1) {
+        return categories.value
+    }
+    return matches
+})
+
+const isNewCategory = computed(() => {
+    const q = formCategory.value.trim().toLowerCase()
+    if (!q) return false
+    return !categories.value.some((cat) => cat.toLowerCase() === q)
+})
+
+function selectCategory(cat: string) {
+    formCategory.value = cat
+    showCategorySuggestions.value = false
+}
+
+function handleCategoryBlur() {
+    setTimeout(() => {
+        showCategorySuggestions.value = false
+    }, 120)
+}
 
 function openCreateModal() {
     editingId.value = null
@@ -143,17 +304,6 @@ async function handleTogglePinned(item: HomepageLink) {
 
 async function handleToggleVisible(item: HomepageLink) {
     await updateLink(item.id, { isVisible: !item.isVisible })
-}
-
-async function handleMove(item: HomepageLink, direction: -1 | 1) {
-    const index = links.value.findIndex((l) => l.id === item.id)
-    const target = index + direction
-    if (index < 0 || target < 0 || target >= links.value.length) return
-    const nextOrder = links.value.map((l) => l.id)
-    const [moved] = nextOrder.splice(index, 1)
-    if (!moved) return
-    nextOrder.splice(target, 0, moved)
-    await reorderLinks(nextOrder)
 }
 
 function parseImportText(raw: string): HomepageLinkInput[] {
@@ -306,7 +456,7 @@ onMounted(() => {
             </div>
 
             <div
-                v-else-if="displayedLinks.length === 0"
+                v-else-if="visibleGroups.length === 0"
                 class="rounded-2xl bg-gemini-surface px-6 py-12 text-center"
             >
                 <p class="text-sm font-medium text-gemini-text">No links yet</p>
@@ -315,110 +465,157 @@ onMounted(() => {
                 </p>
             </div>
 
-            <div v-else class="flex flex-col gap-2.5">
+            <div v-else class="flex flex-col gap-6">
                 <div
-                    v-for="item in displayedLinks"
-                    :key="item.id"
-                    class="flex flex-col gap-3 rounded-xl border border-gemini-border bg-gemini-card p-4 transition-colors hover:border-gemini-blue/40 sm:flex-row sm:items-center sm:justify-between"
-                    :class="{ 'opacity-60': !item.isVisible }"
+                    v-for="group in visibleGroups"
+                    :key="group.key"
+                    class="flex flex-col gap-2.5 rounded-2xl border border-gemini-border bg-gemini-surface p-4"
                 >
-                    <div class="flex min-w-0 items-center gap-3.5">
-                        <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gemini-surface text-gemini-blue">
-                            <component :is="resolveHomepageIcon(item.icon)" class="h-5 w-5" />
+                    <!-- Group Header with Whole-Category Reorder -->
+                    <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+                        <div class="flex items-center gap-2">
+                            <Pin v-if="group.isPinnedGroup" class="h-3.5 w-3.5 text-gemini-blue" />
+                            <h2 class="text-xs font-semibold uppercase tracking-wider text-gemini-text">
+                                {{ group.label }}
+                            </h2>
+                            <span class="rounded-full bg-gemini-card px-2 py-0.5 text-xs text-gemini-subtext">
+                                {{ group.items.length }}
+                            </span>
                         </div>
-                        <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <span class="truncate text-sm font-medium text-gemini-text">
-                                    {{ item.title }}
-                                </span>
-                                <span class="rounded-full bg-gemini-surface px-2.5 py-0.5 text-xs text-gemini-subtext">
-                                    {{ item.category }}
-                                </span>
-                                <span
-                                    v-if="item.isPinned"
-                                    class="rounded-full bg-gemini-blue/10 px-2.5 py-0.5 text-xs font-medium text-gemini-blue"
-                                >
-                                    Pinned
-                                </span>
-                                <span
-                                    v-if="!item.isVisible"
-                                    class="rounded-full bg-gemini-surface px-2.5 py-0.5 text-xs font-medium text-gemini-subtext"
-                                >
-                                    Hidden
-                                </span>
-                            </div>
-                            <p v-if="item.description" class="truncate text-xs text-gemini-subtext">
-                                {{ item.description }}
-                            </p>
-                            <a
-                                :href="resolveHomepageHref(item.url)"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                class="inline-block truncate font-mono text-xs text-gemini-blue hover:underline"
+
+                        <div
+                            v-if="!group.isPinnedGroup && selectedCategory === 'All' && categoryGroups.length > 1"
+                            class="flex items-center gap-1.5"
+                        >
+                            <span class="text-xs text-gemini-subtext">Move category</span>
+                            <BaseButton
+                                variant="secondary"
+                                aria-label="Move category up"
+                                title="Move entire category up"
+                                class="!px-2.5 !py-1 !text-xs"
+                                :disabled="group.categoryIndex === 0"
+                                @click="handleMoveCategory(group.categoryIndex, -1)"
                             >
-                                {{ formatDisplayTarget(item.url) }}
-                            </a>
+                                <ArrowUp class="h-3.5 w-3.5" />
+                            </BaseButton>
+                            <BaseButton
+                                variant="secondary"
+                                aria-label="Move category down"
+                                title="Move entire category down"
+                                class="!px-2.5 !py-1 !text-xs"
+                                :disabled="group.categoryIndex === categoryGroups.length - 1"
+                                @click="handleMoveCategory(group.categoryIndex, 1)"
+                            >
+                                <ArrowDown class="h-3.5 w-3.5" />
+                            </BaseButton>
                         </div>
                     </div>
 
-                    <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-                        <BaseButton
-                            :variant="item.isPinned ? 'primary' : 'secondary'"
-                            :aria-label="item.isPinned ? 'Unpin link' : 'Pin link to top row'"
-                            :title="item.isPinned ? 'Unpin from top row' : 'Pin to top row'"
-                            class="!px-2.5 !py-1.5"
-                            @click="handleTogglePinned(item)"
+                    <!-- Links in Group -->
+                    <div class="flex flex-col gap-2">
+                        <div
+                            v-for="(item, itemIdx) in group.items"
+                            :key="item.id"
+                            class="flex flex-col gap-3 rounded-xl border border-gemini-border bg-gemini-card p-3.5 transition-colors hover:border-gemini-blue/40 sm:flex-row sm:items-center sm:justify-between"
+                            :class="{ 'opacity-60': !item.isVisible }"
                         >
-                            <Pin class="h-3.5 w-3.5" />
-                        </BaseButton>
-                        <BaseButton
-                            variant="secondary"
-                            aria-label="Move up"
-                            title="Move up"
-                            class="!px-2.5 !py-1.5"
-                            :disabled="links[0]?.id === item.id"
-                            @click="handleMove(item, -1)"
-                        >
-                            <ArrowUp class="h-3.5 w-3.5" />
-                        </BaseButton>
-                        <BaseButton
-                            variant="secondary"
-                            aria-label="Move down"
-                            title="Move down"
-                            class="!px-2.5 !py-1.5"
-                            :disabled="links[links.length - 1]?.id === item.id"
-                            @click="handleMove(item, 1)"
-                        >
-                            <ArrowDown class="h-3.5 w-3.5" />
-                        </BaseButton>
-                        <BaseButton
-                            variant="secondary"
-                            :aria-label="item.isVisible ? 'Hide link' : 'Show link'"
-                            :title="item.isVisible ? 'Hide from start page' : 'Show on start page'"
-                            class="!px-2.5 !py-1.5"
-                            @click="handleToggleVisible(item)"
-                        >
-                            <Eye v-if="item.isVisible" class="h-3.5 w-3.5" />
-                            <EyeOff v-else class="h-3.5 w-3.5" />
-                        </BaseButton>
-                        <BaseButton
-                            variant="secondary"
-                            aria-label="Edit link"
-                            title="Edit link"
-                            class="!px-2.5 !py-1.5"
-                            @click="openEditModal(item)"
-                        >
-                            <Pencil class="h-3.5 w-3.5" />
-                        </BaseButton>
-                        <BaseButton
-                            variant="secondary"
-                            aria-label="Delete link"
-                            title="Delete link"
-                            class="!px-2.5 !py-1.5"
-                            @click="deletingLink = item"
-                        >
-                            <Trash2 class="h-3.5 w-3.5" />
-                        </BaseButton>
+                            <div class="flex min-w-0 flex-1 items-center gap-3.5">
+                                <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gemini-surface text-gemini-blue">
+                                    <component :is="resolveHomepageIcon(item.icon)" class="h-4 w-4" />
+                                </div>
+                                <div class="min-w-0 flex-1">
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <span class="truncate text-sm font-medium text-gemini-text">
+                                            {{ item.title }}
+                                        </span>
+                                        <span
+                                            v-if="group.isPinnedGroup"
+                                            class="rounded-full bg-gemini-surface px-2 py-0.5 text-xs text-gemini-subtext"
+                                        >
+                                            {{ item.category }}
+                                        </span>
+                                        <span
+                                            v-if="!item.isVisible"
+                                            class="rounded-full bg-gemini-surface px-2 py-0.5 text-xs font-medium text-gemini-subtext"
+                                        >
+                                            Hidden
+                                        </span>
+                                    </div>
+                                    <p v-if="item.description" class="truncate text-xs text-gemini-subtext">
+                                        {{ item.description }}
+                                    </p>
+                                    <a
+                                        :href="resolveHomepageHref(item.url)"
+                                        :title="item.url"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="block max-w-full truncate font-mono text-xs text-gemini-blue hover:underline"
+                                    >
+                                        {{ formatDisplayTarget(item.url) }}
+                                    </a>
+                                </div>
+                            </div>
+
+                            <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                                <BaseButton
+                                    :variant="item.isPinned ? 'primary' : 'secondary'"
+                                    :aria-label="item.isPinned ? 'Unpin link' : 'Pin link to top row'"
+                                    :title="item.isPinned ? 'Unpin from top row' : 'Pin to top row'"
+                                    class="!px-2.5 !py-1.5"
+                                    @click="handleTogglePinned(item)"
+                                >
+                                    <Pin class="h-3.5 w-3.5" />
+                                </BaseButton>
+                                <BaseButton
+                                    variant="secondary"
+                                    aria-label="Move link up"
+                                    title="Move up within group"
+                                    class="!px-2.5 !py-1.5"
+                                    :disabled="itemIdx === 0"
+                                    @click="handleMoveInGroup(group, item.id, -1)"
+                                >
+                                    <ArrowUp class="h-3.5 w-3.5" />
+                                </BaseButton>
+                                <BaseButton
+                                    variant="secondary"
+                                    aria-label="Move link down"
+                                    title="Move down within group"
+                                    class="!px-2.5 !py-1.5"
+                                    :disabled="itemIdx === group.items.length - 1"
+                                    @click="handleMoveInGroup(group, item.id, 1)"
+                                >
+                                    <ArrowDown class="h-3.5 w-3.5" />
+                                </BaseButton>
+                                <BaseButton
+                                    variant="secondary"
+                                    :aria-label="item.isVisible ? 'Hide link' : 'Show link'"
+                                    :title="item.isVisible ? 'Hide from start page' : 'Show on start page'"
+                                    class="!px-2.5 !py-1.5"
+                                    @click="handleToggleVisible(item)"
+                                >
+                                    <Eye v-if="item.isVisible" class="h-3.5 w-3.5" />
+                                    <EyeOff v-else class="h-3.5 w-3.5" />
+                                </BaseButton>
+                                <BaseButton
+                                    variant="secondary"
+                                    aria-label="Edit link"
+                                    title="Edit link"
+                                    class="!px-2.5 !py-1.5"
+                                    @click="openEditModal(item)"
+                                >
+                                    <Pencil class="h-3.5 w-3.5" />
+                                </BaseButton>
+                                <BaseButton
+                                    variant="secondary"
+                                    aria-label="Delete link"
+                                    title="Delete link"
+                                    class="!px-2.5 !py-1.5"
+                                    @click="deletingLink = item"
+                                >
+                                    <Trash2 class="h-3.5 w-3.5" />
+                                </BaseButton>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -445,9 +642,45 @@ onMounted(() => {
                             <BaseInput id="hp-title" v-model="formTitle" placeholder="e.g. Open WebUI" autofocus />
                         </div>
 
-                        <div class="flex flex-col gap-1.5">
+                        <div class="relative flex flex-col gap-1.5">
                             <label for="hp-category" class="text-sm font-medium text-gemini-text">Category</label>
-                            <BaseInput id="hp-category" v-model="formCategory" placeholder="e.g. Essentials, Homelab" />
+                            <BaseInput
+                                id="hp-category"
+                                v-model="formCategory"
+                                placeholder="e.g. Essentials, Homelab"
+                                autocomplete="off"
+                                @focus="showCategorySuggestions = true"
+                                @input="showCategorySuggestions = true"
+                                @blur="handleCategoryBlur"
+                                @keydown.escape.stop="showCategorySuggestions = false"
+                            />
+                            <div
+                                v-if="showCategorySuggestions && (filteredCategorySuggestions.length > 0 || isNewCategory)"
+                                class="absolute top-full right-0 left-0 z-30 mt-1 flex max-h-52 flex-col gap-1 overflow-y-auto rounded-xl border border-gemini-border bg-gemini-card p-1.5 shadow-md"
+                            >
+                                <div
+                                    v-if="filteredCategorySuggestions.length > 0"
+                                    class="px-2.5 py-1 text-xs font-semibold uppercase tracking-wider text-gemini-subtext"
+                                >
+                                    Existing categories
+                                </div>
+                                <BaseButton
+                                    v-for="cat in filteredCategorySuggestions"
+                                    :key="cat"
+                                    :variant="cat.toLowerCase() === formCategory.trim().toLowerCase() ? 'primary' : 'secondary'"
+                                    class="!justify-start !border-0 !px-2.5 !py-1.5 !text-xs"
+                                    @mousedown.prevent="selectCategory(cat)"
+                                >
+                                    {{ cat }}
+                                </BaseButton>
+                                <div
+                                    v-if="isNewCategory"
+                                    class="mt-0.5 border-t border-gemini-border px-2.5 pt-1.5 pb-1 text-xs text-gemini-subtext"
+                                >
+                                    Create new category:
+                                    <span class="font-medium text-gemini-text">{{ formCategory.trim() }}</span>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
