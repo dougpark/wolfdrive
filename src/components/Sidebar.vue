@@ -15,6 +15,7 @@ import {
     Disc3,
     Folder,
     FolderCog,
+    Home,
     Inbox,
     Info,
     ListMusic,
@@ -223,6 +224,12 @@ onUnmounted(() => {
                                 class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
                                 <SlidersHorizontal class="h-4 w-4 text-gemini-subtext" />
                                 Settings
+                            </RouterLink>
+
+                            <RouterLink to="/settings/homepage" @click="isSettingsOpen = false"
+                                class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
+                                <Home class="h-4 w-4 text-gemini-subtext" />
+                                Homepage Links
                             </RouterLink>
 
                             <RouterLink to="/settings/account" @click="isSettingsOpen = false"

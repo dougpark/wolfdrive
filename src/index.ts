@@ -75,6 +75,7 @@ import { createCdCheckApp } from './routes/cdCheck'
 import { createInboxApp } from './routes/inbox'
 import { createBookmarksApp } from './routes/bookmarks'
 import { createShareApp } from './routes/share'
+import { createHomepageApp } from './routes/homepage'
 import { DEFAULT_SHARE_MAX_FILE_BYTES } from './services/share'
 import { isWritableLibraryFile, renameWritableLibraryFile, saveMarkdownAttachment, writeWritableLibraryFile } from './services/inbox'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
@@ -3351,6 +3352,7 @@ app.route('/api/music/cd-check', createCdCheckApp(db))
 app.route('/api/inbox', createInboxApp(db))
 app.route('/api/bookmarks', createBookmarksApp(db))
 app.route('/api/share', createShareApp(db))
+app.route('/api/homepage', createHomepageApp(db))
 
 // OpenSubsonic API Settings (used by Settings -> Account & Security)
 app.get('/api/settings/opensubsonic', async (c) => {

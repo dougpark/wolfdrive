@@ -302,6 +302,13 @@
       "when": 1797559821667,
       "tag": "0042_high_saracen",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1797561813102,
+      "tag": "0043_naive_stick",
+      "breakpoints": true
     }
   ]
 }

@@ -25,6 +25,7 @@ import type {
 } from '../types/cdCheck'
 import type { InboxFiledTarget, InboxItemKind } from '../types/inbox'
 import type { ShareItemKind } from '../types/share'
+import type { HomepageLinkIcon } from '../types/homepage'
 
 export const statusJobs = sqliteTable('status_jobs', {
     id: text('id').primaryKey(),
@@ -903,6 +904,22 @@ export const shareItems = sqliteTable('share_items', {
     createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
 }, (table) => [
     index('share_items_session_created_idx').on(table.sessionId, table.createdAt),
+])
+
+export const homepageLinks = sqliteTable('homepage_links', {
+    id: text('id').primaryKey(),
+    title: text('title').notNull(),
+    url: text('url').notNull(),
+    description: text('description'),
+    category: text('category').notNull().default('Homelab'),
+    icon: text('icon').$type<HomepageLinkIcon>().notNull().default('link'),
+    openInNewTab: integer('open_in_new_tab', { mode: 'boolean' }).notNull().default(true),
+    isVisible: integer('is_visible', { mode: 'boolean' }).notNull().default(true),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('homepage_links_sort_order_idx').on(table.sortOrder),
 ])
 
 // 3. Example: User-bound eBook Progress

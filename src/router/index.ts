@@ -22,11 +22,13 @@ import DashboardView from '../views/DashboardView.vue'
 import GenealogyView from '../views/GenealogyView.vue'
 import VoiceStoriesView from '../views/VoiceStoriesView.vue'
 import ShareView from '../views/ShareView.vue'
+import HomeView from '../views/HomeView.vue'
+import HomepageManagerView from '../views/HomepageManagerView.vue'
 
 export const router = createRouter({
     history: createWebHistory(),
     routes: [
-        { path: '/', redirect: '/files' },
+        { path: '/', name: 'home', component: HomeView, meta: { standalone: true } },
         { path: '/files', component: FilesView },
         { path: '/categories', component: CategoriesView },
         { path: '/categories/:slug', component: CategoryView },
@@ -41,6 +43,7 @@ export const router = createRouter({
         { path: '/bookmarks', name: 'bookmarks', component: BookmarksView },
         { path: '/swatches', component: SwatchesView },
         { path: '/settings', component: SettingsView },
+        { path: '/settings/homepage', name: 'homepage-manager', component: HomepageManagerView },
         { path: '/about', component: AboutView },
         { path: '/preview/attachment', component: PreviewView },
         { path: '/preview/:id', component: PreviewView },

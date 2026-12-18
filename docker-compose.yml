@@ -7,7 +7,8 @@ services:
     container_name: wolfdrive-prod
     restart: unless-stopped
     ports:
-      - "3050:3000" # host port 3050
+      - "80:3000"   # host port 80 (primary LAN start page & /share)
+      - "3050:3000" # legacy host port 3050 (kept for existing clients/tunnels)
     volumes:
       # Maps local ./data-prod host folder -> container /app/data volume
       - ./data-prod:/app/data
