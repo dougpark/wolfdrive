@@ -74,6 +74,8 @@ import { createVoiceApp } from './routes/voice'
 import { createCdCheckApp } from './routes/cdCheck'
 import { createInboxApp } from './routes/inbox'
 import { createBookmarksApp } from './routes/bookmarks'
+import { createShareApp } from './routes/share'
+import { DEFAULT_SHARE_MAX_FILE_BYTES } from './services/share'
 import { isWritableLibraryFile, renameWritableLibraryFile, saveMarkdownAttachment, writeWritableLibraryFile } from './services/inbox'
 import { createMusicBrainzSyncer } from './services/musicBrainzGraph'
 import { computeTrackEntityIds, createArtworkManager } from './services/artworkStore'
@@ -3345,9 +3347,10 @@ app.route('/api/voice', createVoiceApp(db))
 // CD Cover Photo Checker & Album CD Photo Gallery API
 app.route('/api/music/cd-check', createCdCheckApp(db))
 
-// Universal Share-Sheet Inbox & Bookmarks API
+// Universal Share-Sheet Inbox, Bookmarks & Quick Share API
 app.route('/api/inbox', createInboxApp(db))
 app.route('/api/bookmarks', createBookmarksApp(db))
+app.route('/api/share', createShareApp(db))
 
 // OpenSubsonic API Settings (used by Settings -> Account & Security)
 app.get('/api/settings/opensubsonic', async (c) => {
@@ -3924,5 +3927,6 @@ export default {
     port: Number(process.env.PORT) || 3005,
     hostname: process.env.HOST || '0.0.0.0',
     idleTimeout: 120,
+    maxRequestBodySize: DEFAULT_SHARE_MAX_FILE_BYTES + 10 * 1024 * 1024,
     fetch: app.fetch,
 }

@@ -8,6 +8,7 @@ import { buildCategoryTree, type CategoryTreeNode } from '@/composables/category
 import { resolveCategoryIcon } from '@/config/libraryCategories'
 import type { Category } from '@/types/media'
 import {
+    ArrowLeftRight,
     Bookmark,
     Camera,
     ChevronRight,
@@ -237,6 +238,14 @@ onUnmounted(() => {
                                 <Shield class="h-4 w-4 text-gemini-subtext" />
                                 Server Admin
                             </RouterLink>
+
+                            <a href="/share" target="_blank" rel="noopener noreferrer"
+                                @click="isSettingsOpen = false"
+                                class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium text-gemini-text hover:bg-gemini-surface transition-colors">
+                                <ArrowLeftRight class="h-4 w-4 text-gemini-subtext" />
+                                <span>Quick Share</span>
+                                <ExternalLink class="ml-auto h-3.5 w-3.5 text-gemini-subtext" />
+                            </a>
 
                             <a :href="wolfServicesUrl" target="_blank" rel="noopener noreferrer"
                                 @click="isSettingsOpen = false"

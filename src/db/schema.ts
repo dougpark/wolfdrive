@@ -24,6 +24,7 @@ import type {
     CdVerdict,
 } from '../types/cdCheck'
 import type { InboxFiledTarget, InboxItemKind } from '../types/inbox'
+import type { ShareItemKind } from '../types/share'
 
 export const statusJobs = sqliteTable('status_jobs', {
     id: text('id').primaryKey(),
@@ -875,6 +876,33 @@ export const bookmarks = sqliteTable('bookmarks', {
     index('bookmarks_folder_idx').on(table.folder),
     index('bookmarks_archived_idx').on(table.isArchived),
     index('bookmarks_created_at_idx').on(table.createdAt),
+])
+
+export const shareSessions = sqliteTable('share_sessions', {
+    id: text('id').primaryKey(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    isDefault: integer('is_default', { mode: 'boolean' }).notNull().default(false),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+    updatedAt: text('updated_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    uniqueIndex('share_sessions_slug_idx').on(table.slug),
+    index('share_sessions_updated_at_idx').on(table.updatedAt),
+])
+
+export const shareItems = sqliteTable('share_items', {
+    id: text('id').primaryKey(),
+    sessionId: text('session_id').notNull().references(() => shareSessions.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<ShareItemKind>().notNull(),
+    content: text('content'),
+    originalFilename: text('original_filename'),
+    storedFilename: text('stored_filename'),
+    mimeType: text('mime_type'),
+    sizeBytes: integer('size_bytes'),
+    senderLabel: text('sender_label'),
+    createdAt: text('created_at').notNull().default(sql`CURRENT_TIMESTAMP`),
+}, (table) => [
+    index('share_items_session_created_idx').on(table.sessionId, table.createdAt),
 ])
 
 // 3. Example: User-bound eBook Progress

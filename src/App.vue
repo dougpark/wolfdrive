@@ -34,5 +34,5 @@ watch(() => route.meta.theme, initRouteTheme)
       </keep-alive>
     </router-view>
   </AppLayout>
-  <MiniMusicPlayer />
+  <MiniMusicPlayer v-if="!route.meta.standalone" />
 </template>

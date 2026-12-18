@@ -21,6 +21,7 @@ import StatusView from '../views/StatusView.vue'
 import DashboardView from '../views/DashboardView.vue'
 import GenealogyView from '../views/GenealogyView.vue'
 import VoiceStoriesView from '../views/VoiceStoriesView.vue'
+import ShareView from '../views/ShareView.vue'
 
 export const router = createRouter({
     history: createWebHistory(),
@@ -51,5 +52,7 @@ export const router = createRouter({
         { path: '/voice', name: 'voice', component: VoiceStoriesView },
         { path: '/status', component: StatusView },
         { path: '/dashboard', component: DashboardView, meta: { standalone: true, theme: 'dark' } },
+        { path: '/share', name: 'share', component: ShareView, meta: { standalone: true } },
+        { path: '/share/:slug', name: 'share-session', component: ShareView, meta: { standalone: true } },
     ],
 })
